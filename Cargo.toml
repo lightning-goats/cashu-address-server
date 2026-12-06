@@ -24,3 +24,11 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "jso
 
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }
+
+[dependencies.lightning-invoice]
+version = "=0.34.1"
+features = ["std"]
+
+[dependencies.bitcoin]
+version = "=0.32.102"
+default-features = false
