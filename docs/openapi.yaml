@@ -1,0 +1,97 @@
+openapi: 3.1.0
+info:
+  title: Cashu Address Server
+  version: 0.1.0
+  description: Enrollment interface for an isolated environment. Enrollment is disabled by default.
+paths:
+  /healthz:
+    get:
+      summary: Check HTTP liveness
+      responses:
+        "204":
+          description: The HTTP process responds
+  /api/v1/account/challenge:
+    post:
+      summary: Allocate a short-lived enrollment challenge
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sign_url]
+                properties:
+                  sign_url:
+                    type: string
+                    format: uri
+        "404":
+          description: Enrollment disabled
+        "503":
+          description: Enrollment unavailable
+  /api/v1/account/route:
+    post:
+      summary: Create or version a wallet route
+      security:
+        - Nostr: []
+      parameters:
+        - name: challenge
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [wallet_request, expected_version, disclose_direct_request]
+              properties:
+                wallet_request:
+                  type: string
+                  maxLength: 8192
+                expected_version:
+                  type: integer
+                  minimum: 0
+                disclose_direct_request:
+                  type: boolean
+      responses:
+        "200":
+          description: Address and newly committed wallet route version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, route_version]
+                properties:
+                  address:
+                    type: string
+                  route_version:
+                    type: integer
+                    minimum: 1
+        "400":
+          description: Invalid query encoding
+        "401":
+          description: Invalid, expired or consumed authorization
+        "403":
+          description: Account suspended
+        "404":
+          description: Enrollment disabled
+        "409":
+          description: Route version conflict or reserved address
+        "413":
+          description: Body exceeds the request budget
+        "422":
+          description: Invalid wallet request or enrollment terms
+        "503":
+          description: Enrollment unavailable
+components:
+  securitySchemes:
+    Nostr:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Nostr followed by a space and a Base64-encoded NIP-98 event binding the exact URL, POST method and SHA-256 body digest.

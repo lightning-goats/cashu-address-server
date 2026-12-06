@@ -220,3 +220,59 @@ async fn reserved_name_does_not_get_assigned(pool: PgPool) {
         .unwrap();
     assert_eq!(accounts, 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use cashu_address_server::web::router;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let app = router(Some(Arc::new(service(pool))));
+    let challenge_endpoint = "/api/v1/account/challenge";
+    let route_endpoint = "/api/v1/account/route";
+    let disabled = router(None)
+        .oneshot(
+            Request::post(challenge_endpoint)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(challenge_endpoint)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    let target: Url = json["sign_url"].as_str().unwrap().parse().unwrap();
+    assert_eq!(target.host_str(), Some("addresses.example.com"));
+
+    let content = form(0, false);
+    let authorization = authorization(&signer(23), &target, "POST", &content, now(), false);
+    let uri = format!("{route_endpoint}?{}", target.query().unwrap());
+    let encoded = uri.replacen("challenge=", "%63hallenge=", 1);
+    let request = |uri: &str| {
+        Request::post(uri)
+            .header(header::AUTHORIZATION, &authorization)
+            .body(Body::from(content.clone()))
+            .unwrap()
+    };
+    let alternate = app.clone().oneshot(request(&encoded)).await.unwrap();
+    assert_eq!(alternate.status(), StatusCode::UNAUTHORIZED);
+    let response = app.clone().oneshot(request(&uri)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+    let response = app.oneshot(request(&uri)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
