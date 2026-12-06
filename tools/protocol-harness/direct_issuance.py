@@ -9,19 +9,12 @@ import threading
 import time
 from uuid import uuid4
 
-import bolt11
 from coincurve import PrivateKey
 from mnemonic import Mnemonic
 
-from cashu.core.base import BlindedMessage
-from cashu.core.crypto import b_dhke
-from cashu.core.crypto.secp import PrivateKey as DhkeSecret, PublicKey
-from cashu.core.nuts import nut20
-
 from mint_acceptance import (
-    Fixture, PROJECT_TOKEN, encode_outputs, expect, new_outputs, proof, start_mint, wallet_state,
+    Fixture, PROJECT_TOKEN, TEST_SIGNER, encode_outputs, expect, new_outputs, start_mint, wallet_state,
 )
-from project_quote import prepare_outputs
 
 FIXTURE_MINT = "https://mint.example.com"
 REQUEST_ID = "reusable-fixture"
@@ -62,38 +55,53 @@ try {
     return decoded["proofs"]
 
 
+def rust(command, *, succeeds=True, **fields):
+    result = subprocess.run(
+        [sys.argv[2]], capture_output=True, text=True,
+        input=json.dumps({"command": command, **fields}),
+    )
+    if not succeeds:
+        assert result.returncode != 0
+        return
+    result.check_returncode()
+    return json.loads(result.stdout)
+
+
 def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport, keyset, keys, support):
-    claim_key = PrivateKey()
-    frozen = prepare_outputs(FACE, keyset, recipient=recipient.public_key.format().hex())
+    recipient_key = recipient.public_key.format().hex()
+    fixture_keys = {"id": keyset, "denominations": keys, "input_fee_ppk": FEE_PPK}
+    frozen = rust("prepare", amount=FACE, recipient=recipient_key, keys=fixture_keys)
+    assert frozen["fee"] == FACE - NET
+    description = "fixture address metadata"
     request = {
         "request_id": str(uuid4()), "amount_sat": FACE,
-        "description_hash": hashlib.sha256(b"fixture address metadata").hexdigest(),
-        "claim_pubkey": claim_key.public_key.format().hex(),
+        "description_hash": hashlib.sha256(description.encode()).hexdigest(),
+        "claim_pubkey": frozen["claim_pubkey"],
     }
     frozen_file = root / request["request_id"]
-    frozen_file.write_text(json.dumps({"material": frozen, "claim_key": claim_key.secret.hex()}))
+    frozen_file.write_text(json.dumps(frozen["plan"]))
     headers = {"Authorization": "Bearer " + PROJECT_TOKEN}
     expect(mint.post(QUOTE_PATH, json=request), 401)
     quote = expect(mint.post(QUOTE_PATH, json=request, headers=headers))
     assert quote["quote"] == "goats-" + request["request_id"]
     assert quote["pubkey"] == request["claim_pubkey"]
     assert expect(mint.post(QUOTE_PATH, json=request, headers=headers))["request"] == quote["request"]
-    invoice = bolt11.decode(quote["request"])
-    assert invoice.amount_msat == FACE * 1000
-    assert invoice.description_hash == request["description_hash"]
-    assert invoice.currency == "bc" and invoice.expiry_time > time.time()
+    terms = {
+        "invoice": quote["request"], "amount_msat": FACE * 1000, "description": description,
+        "invoice_key": PrivateKey(bytes.fromhex(TEST_SIGNER)).public_key.format().hex(),
+        "now": int(time.time()),
+    }
+    invoice = rust("invoice", **terms)
+    for bad_terms in [
+        {"description": "wrong metadata"}, {"amount_msat": FACE * 1000 + 1},
+        {"invoice_key": recipient_key}, {"now": invoice["expiry"]},
+    ]:
+        rust("invoice", succeeds=False, **{**terms, **bad_terms})
 
     restored = json.loads(frozen_file.read_text())
-    outputs = [
-        BlindedMessage(id=item["id"], amount=item["amount"], B_=item["B_"])
-        for item in restored["material"]
-    ]
-    claim = {
-        "quote": quote["quote"], "outputs": encode_outputs(outputs),
-        "signature": nut20.sign_mint_quote(quote["quote"], outputs, restored["claim_key"]),
-    }
+    claim = {"quote": quote["quote"], **rust("sign", quote=quote["quote"], plan=restored)}
     expect(mint.post("/v1/mint/bolt11", json=claim), 400)
-    reserve.paid.add(invoice.payment_hash)
+    reserve.paid.add(invoice["payment_hash"])
     for _ in range(30):
         status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
         if status["state"].upper() == "PAID":
@@ -105,27 +113,21 @@ def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport,
     # Treat a successful HTTP response as lost, then ask only about frozen outputs.
     assert mint.post("/v1/mint/bolt11", json=claim).status_code == 200
     promises = expect(mint.post("/v1/restore", json={"outputs": claim["outputs"]}))
-    assert [item["B_"] for item in promises["outputs"]] == [item.B_ for item in outputs]
-    locked = []
-    for item, sig in zip(restored["material"], promises["signatures"], strict=True):
-        assert (item["id"], item["amount"]) == (sig["id"], sig["amount"])
-        factor = DhkeSecret(bytes.fromhex(item["blind"]))
-        mint_key = PublicKey(bytes.fromhex(keys[str(sig["amount"])]))
-        assert b_dhke.alice_verify_dleq(
-            PublicKey(bytes.fromhex(item["B_"])), PublicKey(bytes.fromhex(sig["C_"])),
-            DhkeSecret(bytes.fromhex(sig["dleq"]["e"])), DhkeSecret(bytes.fromhex(sig["dleq"]["s"])),
-            mint_key,
-        )
-        result = proof(sig, (item["secret"], factor), keys)
-        kind, fields = json.loads(result["secret"])
-        assert kind == "P2PK" and set(fields) == {"nonce", "data"}
-        assert fields["data"] == recipient.public_key.format().hex()
-        assert wallet_state(mint, result) == "UNSPENT"
-        result["dleq"] = {**sig["dleq"], "r": item["blind"]}
-        locked.append(result)
+    assert [item["B_"] for item in promises["outputs"]] == [item["B_"] for item in claim["outputs"]]
+    signatures = promises["signatures"]
+    locked = rust("recover", plan=restored, keys=fixture_keys, signatures=signatures)
+    rust("recover", succeeds=False, plan=restored, keys=fixture_keys, signatures=signatures[:-1])
+    rust("recover", succeeds=False, plan=restored, keys=fixture_keys, signatures=signatures[::-1])
+    tampered = [item.copy() for item in signatures]
+    tampered[0]["dleq"] = signatures[1]["dleq"]
+    rust("recover", succeeds=False, plan=restored, keys=fixture_keys, signatures=tampered)
+    for proof in locked:
+        kind, fields = json.loads(proof["secret"])
+        assert kind == "P2PK" and set(fields) == {"nonce", "data"} and fields["data"] == recipient_key
+        assert wallet_state(mint, proof) == "UNSPENT"
     assert sum(item["amount"] for item in locked) == FACE
     payload = {"id": REQUEST_ID, "mint": FIXTURE_MINT, "unit": "sat", "proofs": locked}
-    return invoice.payment_hash, unpack(support, payload, transport, wrong_transport)
+    return invoice["payment_hash"], unpack(support, payload, transport, wrong_transport)
 
 
 def redeem(mint, keyset, proofs, recipient, wrong_recipient):

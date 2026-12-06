@@ -7,6 +7,12 @@ goats=$(realpath -- "$goats")
 nutshell=$(realpath -- "$nutshell")
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 reserve="$goats/deploy/breez-reserve"
+project=$(realpath -- "$here/../..")
+cargo build --manifest-path "$project/Cargo.toml" --locked --example issuance_fixture
+target=$(cargo metadata --manifest-path "$project/Cargo.toml" --locked --no-deps --format-version=1 |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+fixture="$target/debug/examples/issuance_fixture"
+
 [[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 git -C "$nutshell" apply --reverse --check "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
@@ -22,4 +28,4 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
 # Exclude inherited mint and reserve settings. The whole run uses a disposable
 # database, independently generated secrets, and local Unix sockets.
 env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
-    "$nutshell/.venv/bin/python" -B "$here/direct_issuance.py" "$support"
+    "$nutshell/.venv/bin/python" -B "$here/direct_issuance.py" "$support" "$fixture"
