@@ -233,11 +233,79 @@ impl Enrollment {
         })
     }
 
-    fn domain(&self) -> &str {
+    /// Resolve a currently payable address into an immutable wallet snapshot.
+    pub(crate) async fn payment_route(&self, name: &str) -> Result<PaymentRoute, EnrollmentError> {
+        let selected = sqlx::query_as::<_, RouteRow>(
+            "SELECT a.owner, r.version, r.key_id, r.nonce, r.encrypted_request
+             FROM address a JOIN account u ON u.pubkey = a.owner
+             JOIN LATERAL (
+                 SELECT version, key_id, nonce, encrypted_request FROM wallet_route
+                 WHERE owner = a.owner AND domain = a.domain ORDER BY version DESC LIMIT 1
+             ) r ON true
+             WHERE a.domain = $1 AND a.name = $2 AND a.active AND u.suspended_at IS NULL",
+        )
+        .bind(self.domain())
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?
+        .ok_or(EnrollmentError::AddressUnavailable)?;
+        let key_id = selected.key_id;
+        if key_id != self.route_key_id {
+            return Err(EnrollmentError::Storage);
+        }
+        let owner = selected
+            .owner
+            .try_into()
+            .map_err(|_| EnrollmentError::Storage)?;
+        let nonce = selected
+            .nonce
+            .try_into()
+            .map_err(|_| EnrollmentError::Storage)?;
+        let aad = route_aad(self.domain(), &owner, selected.version, &key_id);
+        let mut ciphertext = selected.encrypted_request;
+        let decrypted = self
+            .route_key
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&aad),
+                &mut ciphertext,
+            )
+            .map_err(|_| EnrollmentError::Storage)?;
+        let encoded = std::str::from_utf8(decrypted).map_err(|_| EnrollmentError::Storage)?;
+        let request = LockedRequest::parse(encoded, &self.mint, &self.relays)
+            .map_err(|_| EnrollmentError::Storage)?;
+        Ok(PaymentRoute {
+            domain: self.domain().into(),
+            owner,
+            version: selected.version,
+            mint: self.mint.clone(),
+            request,
+        })
+    }
+
+    pub(crate) fn domain(&self) -> &str {
         self.origin
             .domain()
             .expect("constructor validates canonical domain")
     }
+}
+
+pub(crate) struct PaymentRoute {
+    pub domain: String,
+    pub owner: [u8; 32],
+    pub version: i64,
+    pub mint: Url,
+    pub request: LockedRequest,
+}
+
+#[derive(sqlx::FromRow)]
+struct RouteRow {
+    owner: Vec<u8>,
+    version: i64,
+    key_id: String,
+    nonce: Vec<u8>,
+    encrypted_request: Vec<u8>,
 }
 
 fn configured_https(url: &Url) -> bool {

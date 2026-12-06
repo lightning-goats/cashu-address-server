@@ -1,0 +1,599 @@
+//! Durable personal payment admission. The mint and journal adapters own remote
+//! authentication and are required before any public invoice can be exposed.
+
+use std::sync::Arc;
+
+use lightning_invoice::Currency;
+use ring::aead::{self, Aad, LessSafeKey, Nonce};
+use secp256k1::PublicKey;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::{
+    enrollment::{Enrollment, EnrollmentError},
+    invoice::{InvoiceTerms, VerifiedInvoice, verify_invoice},
+    issuance::{BlindSignature, ClaimPlan, Keyset},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PaymentError {
+    Terms,
+    Unavailable,
+    Conflict,
+    Durability,
+    Storage,
+}
+
+pub struct PaymentStore {
+    db: PgPool,
+    enrollment: Arc<Enrollment>,
+    key_id: String,
+    key: LessSafeKey,
+}
+
+pub struct PaymentIntent<'a> {
+    pub operation: Uuid,
+    pub name: &'a str,
+    pub amount_msat: u64,
+    pub exact_description: &'a str,
+    /// Only use an event ID returned by authenticated NIP-57 validation.
+    pub verified_zap: Option<[u8; 32]>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PaymentRow {
+    operation: Uuid,
+    name: String,
+    amount_msat: i64,
+    description_hash: Vec<u8>,
+    zap_event: Option<Vec<u8>>,
+    journal_key_id: String,
+    journal_nonce: Vec<u8>,
+    encrypted_capsule: Vec<u8>,
+    journal_digest: Vec<u8>,
+    journaled: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JournalCapsule {
+    operation: Uuid,
+    domain: String,
+    name: String,
+    owner: [u8; 32],
+    route_version: i64,
+    request: String,
+    mint: String,
+    amount_msat: u64,
+    exact_description: String,
+    zap_event: Option<[u8; 32]>,
+    plan: ClaimPlan,
+}
+
+pub struct MintInvoicePolicy {
+    pub signer: PublicKey,
+    pub currency: Currency,
+    pub now: u64,
+    pub max_lifetime: u64,
+}
+
+pub struct PreparedPayment {
+    capsule: JournalCapsule,
+    record: JournalRecord,
+    journaled: bool,
+}
+
+/// Store the complete record, including key ID and nonce, at the recovery site.
+#[derive(Serialize)]
+pub struct JournalRecord {
+    pub operation: Uuid,
+    pub key_id: String,
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+}
+
+impl JournalRecord {
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"cas-personal-payment-record-v1");
+        hash.update(self.operation.as_bytes());
+        hash.update((self.key_id.len() as u32).to_be_bytes());
+        hash.update(self.key_id.as_bytes());
+        hash.update(self.nonce);
+        hash.update(&self.ciphertext);
+        hash.finalize().into()
+    }
+}
+
+impl PreparedPayment {
+    pub fn operation(&self) -> Uuid {
+        self.capsule.operation
+    }
+    pub fn journal_record(&self) -> &JournalRecord {
+        &self.record
+    }
+
+    pub fn claim_plan(&self) -> Result<&ClaimPlan, PaymentError> {
+        if !self.journaled {
+            return Err(PaymentError::Durability);
+        }
+        Ok(&self.capsule.plan)
+    }
+}
+
+impl PaymentStore {
+    pub fn new(
+        db: PgPool,
+        enrollment: Arc<Enrollment>,
+        key_id: String,
+        key: &[u8; 32],
+    ) -> Result<Self, PaymentError> {
+        if key_id.is_empty() || key_id.len() > 64 {
+            return Err(PaymentError::Terms);
+        }
+        let key =
+            aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| PaymentError::Terms)?;
+        Ok(Self {
+            db,
+            enrollment,
+            key_id,
+            key: LessSafeKey::new(key),
+        })
+    }
+
+    pub async fn prepare(
+        &self,
+        intent: PaymentIntent<'_>,
+        keyset: &Keyset,
+    ) -> Result<PreparedPayment, PaymentError> {
+        if intent.operation.is_nil()
+            || intent.amount_msat > 1_000_000_000
+            || intent.amount_msat < 1000
+            || !intent.amount_msat.is_multiple_of(1000)
+            || intent.exact_description.is_empty()
+            || intent.exact_description.len() > 8192
+        {
+            return Err(PaymentError::Terms);
+        }
+        if let Some(row) = self.find_existing(&intent).await? {
+            return self.reopen(row, &intent);
+        }
+        let route =
+            self.enrollment
+                .payment_route(intent.name)
+                .await
+                .map_err(|error| match error {
+                    EnrollmentError::AddressUnavailable => PaymentError::Unavailable,
+                    _ => PaymentError::Storage,
+                })?;
+        let plan = ClaimPlan::prepare(
+            intent.amount_msat / 1000,
+            route.request.spending_key(),
+            keyset,
+        )
+        .map_err(|_| PaymentError::Terms)?;
+        let fee = plan.redemption_fee();
+        let capsule = JournalCapsule {
+            operation: intent.operation,
+            domain: route.domain,
+            name: intent.name.into(),
+            owner: route.owner,
+            route_version: route.version,
+            request: route.request.direct_request().into(),
+            mint: route.mint.into(),
+            amount_msat: intent.amount_msat,
+            exact_description: intent.exact_description.into(),
+            zap_event: intent.verified_zap,
+            plan,
+        };
+        let record = self.seal(&capsule)?;
+        let digest = record.digest();
+        let terms_hash = Sha256::digest(intent.exact_description.as_bytes());
+        let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
+        // Serialize with wallet rotation, suspension, and address activation changes.
+        let active: Option<bool> = sqlx::query_scalar(
+            "SELECT a.active AND u.suspended_at IS NULL FROM address a
+             JOIN account u ON u.pubkey = a.owner WHERE a.domain = $1 AND a.name = $2
+             AND a.owner = $3 FOR SHARE OF a, u",
+        )
+        .bind(&capsule.domain)
+        .bind(&capsule.name)
+        .bind(capsule.owner.as_slice())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        let latest: Option<i64> = sqlx::query_scalar(
+            "SELECT max(version) FROM wallet_route WHERE owner = $1 AND domain = $2",
+        )
+        .bind(capsule.owner.as_slice())
+        .bind(&capsule.domain)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        if active != Some(true) || latest != Some(capsule.route_version) {
+            return Err(PaymentError::Unavailable);
+        }
+
+        let inserted = sqlx::query(
+            "INSERT INTO personal_payment
+             (operation, domain, name, owner, route_version, mint, amount_msat, keyset_id, redemption_fee,
+              description_hash, zap_event, journal_key_id, journal_nonce, encrypted_capsule, journal_digest)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
+        ).bind(intent.operation).bind(&capsule.domain).bind(&capsule.name).bind(capsule.owner.as_slice())
+          .bind(capsule.route_version).bind(&capsule.mint).bind(intent.amount_msat as i64)
+          .bind(&keyset.id).bind(fee as i64).bind(terms_hash.as_slice())
+          .bind(intent.verified_zap.as_ref().map(<[u8; 32]>::as_slice))
+          .bind(&record.key_id).bind(record.nonce.as_slice()).bind(&record.ciphertext).bind(digest.as_slice())
+          .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        tx.commit().await.map_err(|_| PaymentError::Storage)?;
+        if inserted.rows_affected() != 1 {
+            let row = self
+                .find_existing(&intent)
+                .await?
+                .ok_or(PaymentError::Conflict)?;
+            return self.reopen(row, &intent);
+        }
+        Ok(PreparedPayment {
+            capsule,
+            record,
+            journaled: false,
+        })
+    }
+
+    async fn find_existing(
+        &self,
+        intent: &PaymentIntent<'_>,
+    ) -> Result<Option<PaymentRow>, PaymentError> {
+        let mut rows = sqlx::query_as::<_, PaymentRow>(
+            "SELECT operation, name, amount_msat, description_hash, zap_event, journal_key_id, journal_nonce,
+                    encrypted_capsule, journal_digest, journal_confirmed_at IS NOT NULL AS journaled
+             FROM personal_payment WHERE domain = $1 AND (operation = $2 OR zap_event = $3)",
+        ).bind(self.enrollment.domain()).bind(intent.operation)
+          .bind(intent.verified_zap.as_ref().map(<[u8; 32]>::as_slice))
+          .fetch_all(&self.db).await.map_err(|_| PaymentError::Storage)?;
+        if rows.len() > 1 {
+            return Err(PaymentError::Conflict);
+        }
+        Ok(rows.pop())
+    }
+
+    fn reopen(
+        &self,
+        row: PaymentRow,
+        intent: &PaymentIntent<'_>,
+    ) -> Result<PreparedPayment, PaymentError> {
+        let expected = Sha256::digest(intent.exact_description.as_bytes());
+        if row.name != intent.name
+            || row.amount_msat != intent.amount_msat as i64
+            || row.description_hash != expected.as_slice()
+            || row.zap_event.as_deref() != intent.verified_zap.as_ref().map(<[u8; 32]>::as_slice)
+        {
+            return Err(PaymentError::Conflict);
+        }
+        let payment = self.open(row)?;
+        let capsule = &payment.capsule;
+        if capsule.name != intent.name
+            || capsule.amount_msat != intent.amount_msat
+            || capsule.exact_description != intent.exact_description
+            || capsule.zap_event != intent.verified_zap
+        {
+            return Err(PaymentError::Durability);
+        }
+        Ok(payment)
+    }
+
+    fn open(&self, row: PaymentRow) -> Result<PreparedPayment, PaymentError> {
+        let record = JournalRecord {
+            operation: row.operation,
+            key_id: row.journal_key_id,
+            nonce: row
+                .journal_nonce
+                .try_into()
+                .map_err(|_| PaymentError::Storage)?,
+            ciphertext: row.encrypted_capsule,
+        };
+        if row.journal_digest != record.digest() || record.key_id != self.key_id {
+            return Err(PaymentError::Durability);
+        }
+        let mut ciphertext = record.ciphertext.clone();
+        let aad = journal_aad(record.operation, &record.key_id);
+        let clear = self
+            .key
+            .open_in_place(
+                Nonce::assume_unique_for_key(record.nonce),
+                Aad::from(&aad),
+                &mut ciphertext,
+            )
+            .map_err(|_| PaymentError::Durability)?;
+        let capsule: JournalCapsule =
+            serde_json::from_slice(clear).map_err(|_| PaymentError::Durability)?;
+        if capsule.operation != row.operation || capsule.domain != self.enrollment.domain() {
+            return Err(PaymentError::Durability);
+        }
+        Ok(PreparedPayment {
+            capsule,
+            record,
+            journaled: row.journaled,
+        })
+    }
+
+    fn seal(&self, capsule: &JournalCapsule) -> Result<JournalRecord, PaymentError> {
+        let nonce = rand::random();
+        let aad = journal_aad(capsule.operation, &self.key_id);
+        let mut ciphertext = serde_json::to_vec(capsule).map_err(|_| PaymentError::Storage)?;
+        self.key
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&aad),
+                &mut ciphertext,
+            )
+            .map_err(|_| PaymentError::Storage)?;
+        Ok(JournalRecord {
+            operation: capsule.operation,
+            key_id: self.key_id.clone(),
+            nonce,
+            ciphertext,
+        })
+    }
+
+    /// Accept only an authenticated recovery-site acknowledgment after its durable write.
+    /// This method is for the private journal worker, with no public HTTP route.
+    pub async fn confirm_journal(
+        &self,
+        payment: &mut PreparedPayment,
+        ack: [u8; 32],
+    ) -> Result<(), PaymentError> {
+        if ack != payment.record.digest() {
+            return Err(PaymentError::Durability);
+        }
+        let changed = sqlx::query(
+            "UPDATE personal_payment SET journal_confirmed_at = COALESCE(journal_confirmed_at, clock_timestamp())
+             WHERE operation = $1 AND journal_digest = $2",
+        ).bind(payment.operation()).bind(ack.as_slice()).execute(&self.db).await.map_err(|_| PaymentError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(PaymentError::Durability);
+        }
+        payment.journaled = true;
+        Ok(())
+    }
+
+    pub async fn record_invoice(
+        &self,
+        payment: &PreparedPayment,
+        quote: &str,
+        encoded: &str,
+        policy: MintInvoicePolicy,
+    ) -> Result<VerifiedInvoice, PaymentError> {
+        payment.claim_plan()?;
+        if quote != format!("cas-{}", payment.operation()) {
+            return Err(PaymentError::Terms);
+        }
+        let verified = verify_invoice(
+            encoded,
+            InvoiceTerms {
+                amount_msat: payment.capsule.amount_msat,
+                description: payment.capsule.exact_description.as_bytes(),
+                currency: policy.currency,
+                mint_invoice_key: policy.signer,
+                current_time: policy.now,
+                maximum_lifetime: policy.max_lifetime,
+            },
+        )
+        .map_err(|_| PaymentError::Terms)?;
+        let expires = i64::try_from(verified.expires_at).map_err(|_| PaymentError::Terms)?;
+        let changed = sqlx::query(
+            "UPDATE personal_payment SET quote_id = $2, invoice = $3, payment_hash = $4, invoice_expires_at = $5
+             WHERE operation = $1 AND domain = $6 AND journal_digest = $7 AND journal_confirmed_at IS NOT NULL AND (invoice IS NULL OR
+                (quote_id = $2 AND invoice = $3 AND payment_hash = $4 AND invoice_expires_at = $5))",
+        )
+        .bind(payment.operation())
+        .bind(quote)
+        .bind(encoded)
+        .bind(verified.payment_hash.as_slice())
+        .bind(expires)
+        .bind(self.enrollment.domain())
+        .bind(payment.record.digest().as_slice())
+          .execute(&self.db).await.map_err(|_| PaymentError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(PaymentError::Conflict);
+        }
+        Ok(verified)
+    }
+
+    /// Call after authenticated mint confirmation. Preserve late settlement and
+    /// enqueue each logical job in the same database transaction.
+    pub async fn record_paid(
+        &self,
+        operation: Uuid,
+        quote: &str,
+        hash: [u8; 32],
+    ) -> Result<(), PaymentError> {
+        let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
+        let zap: Option<bool> = sqlx::query_scalar(
+            "UPDATE personal_payment SET paid_at = COALESCE(paid_at, clock_timestamp())
+             WHERE operation = $1 AND quote_id = $2 AND payment_hash = $3 AND domain = $4 RETURNING zap_event IS NOT NULL",
+        ).bind(operation).bind(quote).bind(hash.as_slice()).bind(self.enrollment.domain()).fetch_optional(&mut *tx)
+          .await.map_err(|_| PaymentError::Storage)?;
+        let zap = zap.ok_or(PaymentError::Conflict)?;
+        sqlx::query(
+            "INSERT INTO personal_payment_job (operation, kind)
+             SELECT $1, kind FROM (VALUES ('issue', true), ('zap_receipt', $2)) AS jobs(kind, enabled)
+             WHERE enabled ON CONFLICT DO NOTHING",
+        ).bind(operation).bind(zap).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        tx.commit().await.map_err(|_| PaymentError::Storage)
+    }
+}
+
+fn journal_aad(operation: Uuid, key_id: &str) -> Vec<u8> {
+    let mut aad = b"cas-personal-payment-capsule-v1".to_vec();
+    aad.extend(operation.as_bytes());
+    aad.extend(key_id.as_bytes());
+    aad
+}
+
+#[derive(Clone, Copy)]
+pub enum PaymentJobKind {
+    Issue,
+    ZapReceipt,
+    PrivateDelivery,
+}
+
+impl PaymentJobKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::ZapReceipt => "zap_receipt",
+            Self::PrivateDelivery => "private_delivery",
+        }
+    }
+}
+
+pub struct PaymentLease {
+    operation: Uuid,
+    kind: PaymentJobKind,
+    token: Uuid,
+    attempts: u64,
+}
+
+impl PaymentLease {
+    pub fn operation(&self) -> Uuid {
+        self.operation
+    }
+    pub fn attempts(&self) -> u64 {
+        self.attempts
+    }
+}
+
+impl PaymentStore {
+    /// Atomically lease one due job. Workers may share a queue across processes.
+    pub async fn lease(&self, kind: PaymentJobKind) -> Result<Option<PaymentLease>, PaymentError> {
+        let token = Uuid::new_v4();
+        let row: Option<(Uuid, i64)> = sqlx::query_as(
+            "WITH due AS (
+                SELECT j.operation, j.kind FROM personal_payment_job j JOIN personal_payment p
+                    ON p.operation = j.operation AND p.domain = $3
+                WHERE kind = $1 AND next_attempt_at <= clock_timestamp() AND finished_at IS NULL
+                    AND (lease_until IS NULL OR lease_until <= clock_timestamp())
+                ORDER BY next_attempt_at, j.operation LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+             )
+             UPDATE personal_payment_job j SET lease_token = $2,
+                 lease_until = clock_timestamp() + interval '60 seconds', attempts = j.attempts + 1
+             FROM due WHERE j.operation = due.operation AND j.kind = due.kind
+             RETURNING j.operation, j.attempts",
+        )
+        .bind(kind.as_str())
+        .bind(token)
+        .bind(self.enrollment.domain())
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        row.map(|(operation, attempts)| {
+            Ok(PaymentLease {
+                operation,
+                kind,
+                token,
+                attempts: u64::try_from(attempts).map_err(|_| PaymentError::Storage)?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Reschedule an ambiguous operation without discarding its frozen input.
+    pub async fn defer(
+        &self,
+        lease: &PaymentLease,
+        delay_seconds: i32,
+    ) -> Result<(), PaymentError> {
+        if !(0..=3600).contains(&delay_seconds) {
+            return Err(PaymentError::Terms);
+        }
+        let changed = sqlx::query(
+            "UPDATE personal_payment_job SET lease_token = NULL, lease_until = NULL,
+               next_attempt_at = clock_timestamp() + make_interval(secs => $4::integer)
+             WHERE operation = $1 AND kind = $2 AND lease_token = $3
+               AND lease_until > clock_timestamp() AND finished_at IS NULL",
+        )
+        .bind(lease.operation)
+        .bind(lease.kind.as_str())
+        .bind(lease.token)
+        .bind(delay_seconds)
+        .execute(&self.db)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(PaymentError::Conflict);
+        }
+        Ok(())
+    }
+}
+
+impl PaymentStore {
+    pub async fn load_leased_payment(
+        &self,
+        lease: &PaymentLease,
+    ) -> Result<PreparedPayment, PaymentError> {
+        let row = sqlx::query_as::<_, PaymentRow>(
+            "SELECT p.operation, p.name, amount_msat, description_hash, zap_event, journal_key_id,
+                    journal_nonce, encrypted_capsule, journal_digest, journal_confirmed_at IS NOT NULL AS journaled
+             FROM personal_payment p JOIN personal_payment_job j ON p.operation = j.operation
+             WHERE p.operation = $1 AND p.domain = $2 AND p.paid_at IS NOT NULL AND j.kind = $3
+               AND j.lease_token = $4 AND j.lease_until > clock_timestamp() AND j.finished_at IS NULL",
+        ).bind(lease.operation).bind(self.enrollment.domain()).bind(lease.kind.as_str()).bind(lease.token)
+          .fetch_optional(&self.db).await.map_err(|_| PaymentError::Storage)?
+          .ok_or(PaymentError::Conflict)?;
+        self.open(row)
+    }
+
+    /// Verify recovered promises and persist the unique issuance and delivery
+    /// job atomically. Expired or replaced leases cannot publish their result.
+    pub async fn complete_issuance(
+        &self,
+        lease: &PaymentLease,
+        keys: &Keyset,
+        signatures: &[BlindSignature],
+    ) -> Result<(), PaymentError> {
+        if !matches!(lease.kind, PaymentJobKind::Issue) {
+            return Err(PaymentError::Conflict);
+        }
+        let payment = self.load_leased_payment(lease).await?;
+        let proofs = payment
+            .claim_plan()?
+            .verify_issuance(keys, signatures)
+            .map_err(|_| PaymentError::Terms)?;
+        let nonce = rand::random::<[u8; 12]>();
+        let mut aad = b"cas-personal-issued-proofs-v1".to_vec();
+        aad.extend(lease.operation.as_bytes());
+        aad.extend(self.key_id.as_bytes());
+        let mut ciphertext = serde_json::to_vec(&proofs).map_err(|_| PaymentError::Storage)?;
+        self.key
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&aad),
+                &mut ciphertext,
+            )
+            .map_err(|_| PaymentError::Storage)?;
+
+        let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
+        let changed = sqlx::query(
+            "UPDATE personal_payment_job SET lease_token = NULL, lease_until = NULL, finished_at = clock_timestamp()
+             WHERE operation = $1 AND kind = 'issue' AND lease_token = $2
+               AND lease_until > clock_timestamp() AND finished_at IS NULL",
+        ).bind(lease.operation).bind(lease.token).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(PaymentError::Conflict);
+        }
+        sqlx::query(
+            "INSERT INTO personal_issuance (operation, key_id, nonce, encrypted_proofs) VALUES ($1, $2, $3, $4)",
+        ).bind(lease.operation).bind(&self.key_id).bind(nonce.as_slice()).bind(ciphertext)
+          .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        sqlx::query(
+            "INSERT INTO personal_payment_job (operation, kind) VALUES ($1, 'private_delivery')",
+        )
+        .bind(lease.operation)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        tx.commit().await.map_err(|_| PaymentError::Storage)
+    }
+}

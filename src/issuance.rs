@@ -35,6 +35,7 @@ pub struct BlindedOutput {
 pub struct ClaimPlan {
     claim_key: String,
     outputs: Vec<FrozenOutput>,
+    denomination_keys: BTreeMap<u64, String>,
     #[serde(with = "compressed")]
     recipient: PublicKey,
     face_value: u64,
@@ -103,10 +104,13 @@ impl ClaimPlan {
             return Err(IssuanceError::Uneconomic);
         }
         let mut outputs = Vec::new();
+        let mut denomination_keys = BTreeMap::new();
         for denom in denominations {
-            if !keys.denominations.contains_key(&denom) {
-                return Err(IssuanceError::Keyset);
-            }
+            let key = keys
+                .denominations
+                .get(&denom)
+                .ok_or(IssuanceError::Keyset)?;
+            denomination_keys.insert(denom, key.to_string());
             let nonce = hex::encode(rand::random::<[u8; 32]>());
             let secret = serde_json::to_string(&(
                 "P2PK",
@@ -131,6 +135,7 @@ impl ClaimPlan {
         Ok(Self {
             claim_key: random_secret().display_secret().to_string(),
             outputs,
+            denomination_keys,
             recipient,
             face_value: amount,
             redemption_fee: fee,
@@ -212,6 +217,9 @@ impl ClaimPlan {
                 .denominations
                 .get(&signed.amount)
                 .ok_or(IssuanceError::Keyset)?;
+            if self.denomination_keys.get(&signed.amount) != Some(&key.to_string()) {
+                return Err(IssuanceError::Keyset);
+            }
             let blind = secret_key(&frozen.blind)?;
             let blinded = point(&output.blinded)?;
             if blind_point(&frozen.secret, blind)? != blinded {
