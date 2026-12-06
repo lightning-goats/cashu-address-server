@@ -8,3 +8,5 @@ pub mod web;
 
 pub mod invoice;
 pub mod issuance;
+
+pub mod payment;

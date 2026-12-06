@@ -18,6 +18,7 @@
 - [ ] CAS-specific adapter agreement. [Proposed contract](mint-interface.md)
 - [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.
+- [x] Payment journal, route freezing, late settlement, issuance leases and encrypted proof outbox verified against disposable PostgreSQL. [Payment state](payment-state.md)
 - [ ] Enrollment UI, payment application, device interoperability, load, backup and recovery.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [ ] Free and Member, then Creator and Organization.
