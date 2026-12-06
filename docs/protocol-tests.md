@@ -28,7 +28,7 @@ on PATH to regenerate fixtures. Then run these commands from the CAS repository.
 tools/wallet-fixtures/generate.sh /path/to/wallet /path/to/nutshell
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
+tools/postgres/test.sh /path/to/postgresql/bin
 tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
 ```
 

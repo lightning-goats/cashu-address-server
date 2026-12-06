@@ -15,7 +15,8 @@
 - [ ] lg1 owner acknowledgment, target information and baseline.
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
 - [ ] CAS-specific adapter agreement. [Proposed contract](mint-interface.md)
-- [ ] Payment application, device interoperability, load, backup and recovery.
+- [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
+- [ ] Enrollment HTTP and UI, payment application, device interoperability, load, backup and recovery.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [ ] Free and Member, then Creator and Organization.
 
