@@ -1,0 +1,294 @@
+//! One-use NIP-98 authorization and immutable wallet bindings.
+
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
+use bech32::{Bech32, Hrp};
+use ring::aead::{self, Aad, LessSafeKey, Nonce};
+use secp256k1::XOnlyPublicKey;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use url::{Host, Url};
+
+use crate::{nostr::Event, request::LockedRequest};
+
+const ROUTE_PATH: &str = "/api/v1/account/route";
+const MAX_BODY: usize = 10_240;
+const MAX_EVENT_AGE_SECONDS: u64 = 120;
+const CLOCK_SKEW_SECONDS: u64 = 15;
+
+#[derive(Debug)]
+pub enum EnrollmentError {
+    Configuration,
+    Authorization,
+    Request,
+    StaleVersion,
+    AddressUnavailable,
+    Suspended,
+    Storage,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteForm {
+    wallet_request: String,
+    expected_version: i64,
+    disclose_direct_request: bool,
+}
+
+pub struct Enrollment {
+    db: PgPool,
+    origin: Url,
+    mint: Url,
+    relays: Vec<Url>,
+    route_key_id: String,
+    route_key: LessSafeKey,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct RegisteredAddress {
+    pub domain: String,
+    pub name: String,
+    pub route_version: i64,
+}
+
+impl Enrollment {
+    pub fn new(
+        db: PgPool,
+        origin: Url,
+        mint: Url,
+        relays: Vec<Url>,
+        route_key_id: String,
+        route_key: &[u8; 32],
+    ) -> Result<Self, EnrollmentError> {
+        if !matches!(origin.host(), Some(Host::Domain(_)))
+            || origin.path() != "/"
+            || !configured_https(&origin)
+            || !configured_https(&mint)
+            || route_key_id.is_empty()
+            || route_key_id.len() > 64
+        {
+            return Err(EnrollmentError::Configuration);
+        }
+        let key = aead::UnboundKey::new(&aead::AES_256_GCM, route_key)
+            .map_err(|_| EnrollmentError::Configuration)?;
+        Ok(Self {
+            db,
+            origin,
+            mint,
+            relays,
+            route_key_id,
+            route_key: LessSafeKey::new(key),
+        })
+    }
+
+    /// Issue a URL to sign as the NIP-98 `u` tag. The caller must apply HTTP
+    /// admission limits before minting challenges.
+    pub async fn start_challenge(&self) -> Result<Url, EnrollmentError> {
+        let raw: [u8; 32] = rand::random();
+        let mut url = self
+            .origin
+            .join(ROUTE_PATH)
+            .map_err(|_| EnrollmentError::Configuration)?;
+        url.query_pairs_mut()
+            .append_pair("challenge", &URL_SAFE_NO_PAD.encode(raw));
+        sqlx::query(
+            "INSERT INTO enrollment_challenge (digest, domain, expires_at) \
+                     VALUES ($1, $2, clock_timestamp() + interval '2 minutes')",
+        )
+        .bind(Sha256::digest(raw).as_slice())
+        .bind(self.domain())
+        .execute(&self.db)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        Ok(url)
+    }
+
+    /// Bind the operation to the configured canonical origin, HTTP method and
+    /// exact body. The HTTP adapter must dispatch only the canonical route.
+    pub async fn apply_route(
+        &self,
+        challenge: &str,
+        authorization: &str,
+        body: &[u8],
+        current_unix_seconds: u64,
+    ) -> Result<RegisteredAddress, EnrollmentError> {
+        if body.len() > MAX_BODY {
+            return Err(EnrollmentError::Request);
+        }
+        if challenge.len() != 43 {
+            return Err(EnrollmentError::Authorization);
+        }
+        let raw_challenge: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(challenge)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .filter(|bytes| URL_SAFE_NO_PAD.encode(bytes) == challenge)
+            .ok_or(EnrollmentError::Authorization)?;
+        let mut url = self
+            .origin
+            .join(ROUTE_PATH)
+            .map_err(|_| EnrollmentError::Configuration)?;
+        url.query_pairs_mut().append_pair("challenge", challenge);
+        let owner = authorize(authorization, url.as_str(), body, current_unix_seconds)
+            .ok_or(EnrollmentError::Authorization)?;
+        let form: RouteForm = serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        let version = form
+            .expected_version
+            .checked_add(1)
+            .filter(|_| form.expected_version >= 0)
+            .ok_or(EnrollmentError::Request)?;
+        let request = LockedRequest::parse(&form.wallet_request, &self.mint, &self.relays)
+            .map_err(|_| EnrollmentError::Request)?;
+        let name = generated_name(owner)?;
+        let owner = owner.serialize();
+        let domain = self.domain();
+        let aad = route_aad(domain, &owner, version, &self.route_key_id);
+        let nonce = rand::random::<[u8; 12]>();
+        let mut encrypted = request.direct_request().as_bytes().to_vec();
+        if encrypted.len() > 8192 {
+            return Err(EnrollmentError::Request);
+        }
+        self.route_key
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(&aad),
+                &mut encrypted,
+            )
+            .map_err(|_| EnrollmentError::Storage)?;
+
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+        let used = sqlx::query(
+            "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
+             WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()"
+        )
+        .bind(Sha256::digest(raw_challenge).as_slice())
+        .bind(domain)
+        .execute(&mut *tx).await.map_err(|_| EnrollmentError::Storage)?;
+        if used.rows_affected() != 1 {
+            return Err(EnrollmentError::Authorization);
+        }
+
+        sqlx::query("INSERT INTO account (pubkey) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(owner.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+        let suspended: bool = sqlx::query_scalar(
+            "SELECT suspended_at IS NOT NULL FROM account WHERE pubkey = $1 FOR UPDATE",
+        )
+        .bind(owner.as_slice())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        if suspended {
+            return Err(EnrollmentError::Suspended);
+        }
+
+        let current: i64 = sqlx::query_scalar(
+            "SELECT coalesce(max(version), 0) FROM wallet_route WHERE owner = $1 AND domain = $2",
+        )
+        .bind(owner.as_slice())
+        .bind(domain)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        if current != form.expected_version {
+            return Err(EnrollmentError::StaleVersion);
+        }
+        if version == 1 {
+            let inserted = sqlx::query(
+                "INSERT INTO address (domain, name, owner, kind) VALUES ($1, $2, $3, 'free')
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(domain)
+            .bind(&name)
+            .bind(owner.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+            if inserted.rows_affected() != 1 {
+                return Err(EnrollmentError::AddressUnavailable);
+            }
+        }
+
+        sqlx::query(
+            "INSERT INTO wallet_route (owner, domain, version, key_id, nonce, encrypted_request, public_request)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)"
+        ).bind(owner.as_slice()).bind(domain).bind(version).bind(&self.route_key_id)
+            .bind(nonce.as_slice()).bind(&encrypted)
+            .bind(form.disclose_direct_request.then_some(request.direct_request()))
+            .execute(&mut *tx).await.map_err(|_| EnrollmentError::Storage)?;
+        tx.commit().await.map_err(|_| EnrollmentError::Storage)?;
+        Ok(RegisteredAddress {
+            domain: domain.to_owned(),
+            name,
+            route_version: version,
+        })
+    }
+
+    fn domain(&self) -> &str {
+        self.origin
+            .domain()
+            .expect("constructor validates canonical domain")
+    }
+}
+
+fn configured_https(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn authorize(header: &str, url: &str, body: &[u8], now: u64) -> Option<XOnlyPublicKey> {
+    if header.len() > 22_000 {
+        return None;
+    }
+    let encoded = header.strip_prefix("Nostr ")?;
+    let bytes = if encoded.ends_with('=') {
+        STANDARD.decode(encoded)
+    } else {
+        STANDARD_NO_PAD.decode(encoded)
+    }
+    .ok()?;
+    let (event, owner) = Event::verify(&bytes)?;
+    if event.kind != 27235
+        || !event.content.is_empty()
+        || event.created_at.saturating_add(MAX_EVENT_AGE_SECONDS) < now
+        || event.created_at > now.saturating_add(CLOCK_SKEW_SECONDS)
+        || event.exactly_one_value("u") != Some(url)
+        || event.exactly_one_value("method") != Some("POST")
+        || event.exactly_one_value("payload") != Some(hex::encode(Sha256::digest(body)).as_str())
+    {
+        return None;
+    }
+    Some(owner)
+}
+
+fn generated_name(owner: XOnlyPublicKey) -> Result<String, EnrollmentError> {
+    bech32::encode::<Bech32>(
+        Hrp::parse("npub").map_err(|_| EnrollmentError::Configuration)?,
+        &owner.serialize(),
+    )
+    .map_err(|_| EnrollmentError::Configuration)
+}
+
+fn route_aad(domain: &str, owner: &[u8; 32], version: i64, key_id: &str) -> Vec<u8> {
+    // Domain cannot contain the delimiter, and owner/version have fixed widths.
+    let mut aad = Vec::from(b"cas-wallet-route-v1\0".as_slice());
+    aad.extend_from_slice(domain.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(owner);
+    aad.extend_from_slice(&version.to_be_bytes());
+    aad.extend_from_slice(key_id.as_bytes());
+    aad
+}
