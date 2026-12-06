@@ -1,0 +1,191 @@
+"""Pay fixture invoices, restore blinded promises, decrypt gifts and redeem."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import time
+from uuid import uuid4
+
+import bolt11
+from coincurve import PrivateKey
+from mnemonic import Mnemonic
+
+from cashu.core.base import BlindedMessage
+from cashu.core.crypto import b_dhke
+from cashu.core.crypto.secp import PrivateKey as DhkeSecret, PublicKey
+from cashu.core.nuts import nut20
+
+from mint_acceptance import (
+    Fixture, PROJECT_TOKEN, encode_outputs, expect, new_outputs, proof, start_mint, wallet_state,
+)
+from project_quote import prepare_outputs
+
+FIXTURE_MINT = "https://mint.example.com"
+REQUEST_ID = "reusable-fixture"
+QUOTE_PATH = "/private/v1/project-quotes"
+REDEEM_PATH = "/v1/swap"
+FACE = 15
+FEE_PPK = 100
+NET = 14
+
+
+def unpack(support, payload, transport, wrong_transport):
+    envelope = subprocess.run(
+        ["node", "operator_wrap.cjs"], cwd=support, capture_output=True, text=True, check=True,
+        input=json.dumps({"recipient": transport.public_key_xonly.format().hex(), "payload": payload}),
+    ).stdout
+    program = """
+const fs = require('node:fs');
+const sdk = require('./operator_wrap.cjs').sdk();
+try {
+    const {key, event} = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (event.kind !== 1059 || !sdk.verifyEvent(event)) process.exit(2);
+    const rumor = sdk.nip59.unwrapEvent(event, Uint8Array.from(Buffer.from(key, 'hex')));
+    if (rumor.kind !== 14) process.exit(2);
+    process.stdout.write(rumor.content);
+} catch { process.exit(3); }
+"""
+    def decrypt(key):
+        return subprocess.run(
+            ["node", "-e", program], cwd=support, capture_output=True, text=True,
+            input=json.dumps({"key": key.secret.hex(), "event": json.loads(envelope)}),
+        )
+    assert decrypt(wrong_transport).returncode == 3
+    result = decrypt(transport)
+    result.check_returncode()
+    decoded = json.loads(result.stdout)
+    assert decoded == payload
+    assert all(item["secret"] not in envelope for item in decoded["proofs"])
+    return decoded["proofs"]
+
+
+def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport, keyset, keys, support):
+    claim_key = PrivateKey()
+    frozen = prepare_outputs(FACE, keyset, recipient=recipient.public_key.format().hex())
+    request = {
+        "request_id": str(uuid4()), "amount_sat": FACE,
+        "description_hash": hashlib.sha256(b"fixture address metadata").hexdigest(),
+        "claim_pubkey": claim_key.public_key.format().hex(),
+    }
+    frozen_file = root / request["request_id"]
+    frozen_file.write_text(json.dumps({"material": frozen, "claim_key": claim_key.secret.hex()}))
+    headers = {"Authorization": "Bearer " + PROJECT_TOKEN}
+    expect(mint.post(QUOTE_PATH, json=request), 401)
+    quote = expect(mint.post(QUOTE_PATH, json=request, headers=headers))
+    assert quote["quote"] == "goats-" + request["request_id"]
+    assert quote["pubkey"] == request["claim_pubkey"]
+    assert expect(mint.post(QUOTE_PATH, json=request, headers=headers))["request"] == quote["request"]
+    invoice = bolt11.decode(quote["request"])
+    assert invoice.amount_msat == FACE * 1000
+    assert invoice.description_hash == request["description_hash"]
+    assert invoice.currency == "bc" and invoice.expiry_time > time.time()
+
+    restored = json.loads(frozen_file.read_text())
+    outputs = [
+        BlindedMessage(id=item["id"], amount=item["amount"], B_=item["B_"])
+        for item in restored["material"]
+    ]
+    claim = {
+        "quote": quote["quote"], "outputs": encode_outputs(outputs),
+        "signature": nut20.sign_mint_quote(quote["quote"], outputs, restored["claim_key"]),
+    }
+    expect(mint.post("/v1/mint/bolt11", json=claim), 400)
+    reserve.paid.add(invoice.payment_hash)
+    for _ in range(30):
+        status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
+        if status["state"].upper() == "PAID":
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError("fixture quote did not settle")
+
+    # Treat a successful HTTP response as lost, then ask only about frozen outputs.
+    assert mint.post("/v1/mint/bolt11", json=claim).status_code == 200
+    promises = expect(mint.post("/v1/restore", json={"outputs": claim["outputs"]}))
+    assert [item["B_"] for item in promises["outputs"]] == [item.B_ for item in outputs]
+    locked = []
+    for item, sig in zip(restored["material"], promises["signatures"], strict=True):
+        assert (item["id"], item["amount"]) == (sig["id"], sig["amount"])
+        factor = DhkeSecret(bytes.fromhex(item["blind"]))
+        mint_key = PublicKey(bytes.fromhex(keys[str(sig["amount"])]))
+        assert b_dhke.alice_verify_dleq(
+            PublicKey(bytes.fromhex(item["B_"])), PublicKey(bytes.fromhex(sig["C_"])),
+            DhkeSecret(bytes.fromhex(sig["dleq"]["e"])), DhkeSecret(bytes.fromhex(sig["dleq"]["s"])),
+            mint_key,
+        )
+        result = proof(sig, (item["secret"], factor), keys)
+        kind, fields = json.loads(result["secret"])
+        assert kind == "P2PK" and set(fields) == {"nonce", "data"}
+        assert fields["data"] == recipient.public_key.format().hex()
+        assert wallet_state(mint, result) == "UNSPENT"
+        result["dleq"] = {**sig["dleq"], "r": item["blind"]}
+        locked.append(result)
+    assert sum(item["amount"] for item in locked) == FACE
+    payload = {"id": REQUEST_ID, "mint": FIXTURE_MINT, "unit": "sat", "proofs": locked}
+    return invoice.payment_hash, unpack(support, payload, transport, wrong_transport)
+
+
+def redeem(mint, keyset, proofs, recipient, wrong_recipient):
+    def inputs(key):
+        return [
+            {**item, "witness": json.dumps({
+                "signatures": [key.sign_schnorr(hashlib.sha256(item["secret"].encode()).digest()).hex()],
+            })}
+            for item in proofs
+        ]
+
+    amounts = [1 << bit for bit in range(NET.bit_length()) if NET & (1 << bit)]
+    outputs, _ = new_outputs(keyset, amounts)
+    request = {"inputs": inputs(wrong_recipient), "outputs": encode_outputs(outputs)}
+    expect(mint.post(REDEEM_PATH, json=request), 400)
+    assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
+    result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient)}))
+    assert sum(item["amount"] for item in result["signatures"]) == NET
+    assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
+    fresh, _ = new_outputs(keyset, amounts)
+    expect(mint.post(REDEEM_PATH, json={"inputs": inputs(recipient), "outputs": encode_outputs(fresh)}), 400)
+
+
+def run(support):
+    with TemporaryDirectory(prefix="cas-issuance-") as raw:
+        root = Path(raw)
+        (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
+        (root / "project-quote-token").write_text(PROJECT_TOKEN)
+        with Fixture(root / "reserve.sock") as reserve:
+            worker = threading.Thread(target=reserve.serve_forever, daemon=True)
+            worker.start()
+            process, mint = start_mint(
+                root, root / "mint.sock", root / "reserve.sock", root, input_fee_ppk=FEE_PPK,
+            )
+            try:
+                current = expect(mint.get("/v1/keys"))["keysets"][0]
+                keyset, keys = current["id"], current["keys"]
+                alice, bob = PrivateKey(), PrivateKey()
+                alice_transport, bob_transport = PrivateKey(), PrivateKey()
+                hashes = set()
+                for recipient, wrong, transport, other_transport in [
+                    (alice, bob, alice_transport, bob_transport),
+                    (bob, alice, bob_transport, alice_transport),
+                    (alice, bob, alice_transport, bob_transport),
+                ]:
+                    payment_hash, proofs = confirmed_proofs(
+                        mint, reserve, root, recipient, transport, other_transport, keyset, keys, support,
+                    )
+                    hashes.add(payment_hash)
+                    redeem(mint, keyset, proofs, recipient, wrong)
+                assert len(hashes) == 3
+                assert reserve.pay_attempts == 0
+            finally:
+                mint.close()
+                process.terminate()
+                process.wait(timeout=10)
+                reserve.shutdown()
+                worker.join(timeout=10)
+    print("3 distinct 15-sat quotes; original proofs restored; 3 gifts decrypted by their recipients; 14 sat redeemed per quote.")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]))

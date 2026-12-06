@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+goats=${1:?Pass the pinned Lightning Goats reference checkout}
+nutshell=${2:?Pass the patched, disposable Nutshell reference checkout}
+goats=$(realpath -- "$goats")
+nutshell=$(realpath -- "$nutshell")
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+reserve="$goats/deploy/breez-reserve"
+[[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
+[[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
+git -C "$nutshell" apply --reverse --check "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
+
+support=$(mktemp -d)
+trap 'rm -rf -- "$support"' EXIT
+cp -a -- "$nutshell/cashu" "$support/"
+install -m 0644 "$reserve/mint/adapter.py" "$support/cashu/lightning/goats_reserve.py"
+install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$support/cashu/lightning/"
+install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.py" \
+    "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
+
+# Exclude inherited mint and reserve settings. The whole run uses a disposable
+# database, independently generated secrets, and local Unix sockets.
+env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
+    "$nutshell/.venv/bin/python" -B "$here/direct_issuance.py" "$support"

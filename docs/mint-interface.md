@@ -1,0 +1,41 @@
+# Proposed CAS mint interface
+
+Owner review is pending. This proposal is independent of the existing project
+quote and fee conversion endpoints. The fixture uses the pinned project endpoint
+as evidence that the patched mint accepts direct issuance into locked outputs.
+
+## Quote creation and lookup
+
+- The claimant authenticates over encrypted private transport using mTLS and a
+  dedicated, revocable CAS credential. HOME routes the verified CAS client
+  identity to a dedicated endpoint. The ordinary edge identity must fail even
+  when it originates from the same tunnel address.
+- Use an opaque unique operation UUID in a CAS-specific namespace. Bind it to
+  amount in sats, unit, expected description digest, expected keyset, NUT-20
+  public claim key and ordered blinded outputs. Exact retries recover the
+  original verified BOLT11. Conflicting terms fail. Mint identity, payment hash,
+  expiry and BOLT11 signature are checked before the invoice is returned.
+- Require a durable off-host acknowledgment for the operation's frozen routing,
+  amount, claim secret and blinded output material before creating an invoice.
+  Resume the same quote and outputs after timeouts. Do lookup by operation
+  identity and reconcile late settlement.
+- The adapter must enforce exact outputs on all claim paths, including the
+  existing public issuance endpoint, or prevent those paths from claiming CAS
+  quotes. Test an authenticated claim to altered outputs before the first
+  successful issuance. Authorizing CAS on a private route while leaving the
+  normal mint claim unrestricted would leave a bypass.
+- Restrict authorization to CAS quote creation, status and issuance. Restore
+  original outputs through NUT-09. Continue verifying NUT-07 and NUT-12 on the
+  chosen keyset. Existing mint and project clients must continue working.
+
+## Trust
+
+The CAS claimant prepares the recipient's NUT-11 secret and output blinding
+factors. The recipient controls the spending key. The per-quote NUT-20 claim
+credential belongs to CAS. Before the commitment is recorded, compromise of
+the party preparing or approving outputs can substitute a different lock. The
+mint sees blinded points and cannot inspect the hidden lock. The mint-side
+commitment limits changes after registration and does not settle that earlier
+trust window. Once the locked proofs exist, CAS can retain, deliver and reveal
+them while redemption requires the recipient key. Mint availability and
+solvency remain dependencies.

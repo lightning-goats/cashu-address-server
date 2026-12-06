@@ -1,0 +1,36 @@
+# Implementation checklist
+
+1. Bootstrap the organization repository, coordination issue and disposable development environment.
+2. Pin and compare upstream code. Prove locked requests, direct mint issuance, NIP-17 delivery and redemption against disposable infrastructure.
+3. Build registration, route versioning, invoice and zap handling, durable reconciliation, delivery and recovery as an end-to-end slice.
+4. Run protocol, crash recovery, security, capacity and stock wallet tests. Produce pinned native artifacts and rehearse them with the lg1 and HOME mint owners.
+5. Finish the membership milestones and gate activation on the operator's approval and deployment evidence.
+
+## Evidence
+
+- [x] Private organization repository, default branch main, Issues enabled and a dedicated sibling checkout. [Deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1)
+- [x] Lightning Goats main pinned to `4c49683ca6365410a7d060e4f54a809577d525c3`. This matches the earlier review. HOME's older dirty checkout was inspected separately. Its HEAD is not a deployment pin.
+- [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. Android locked request builder, settings, listener and separate iOS builders and listeners reviewed at source level. Device behavior still requires a real wallet run.
+- [x] Reference HOME build script pins Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` with a separate Lightning Goats patch. Live release parity awaits the HOME mint owner.
+- [ ] lg1 owner acknowledgment, target information and baseline.
+- [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
+- [ ] CAS-specific adapter agreement. [Proposed contract](mint-interface.md)
+- [ ] Payment application, device interoperability, load, backup and recovery.
+- [ ] Native release bundle, isolated staging and operator-authorized pilot.
+- [ ] Free and Member, then Creator and Organization.
+
+## Reuse decisions
+
+| Source | Approach | Verification remaining |
+| --- | --- | --- |
+| Wallet Android and iOS locked builders and listeners | Accept the compressed wallet P2PK key, NIP-17 transport and reusable request ID. Preserve these through delivery. | Signed stock device requests, automatic receipt on both platforms, wallet fees and deduplication. |
+| Goats operator delivery and proof helpers | Adapt NUT-18 payload shape and NIP-17 transport. Use durable per-relay attempts for each envelope. | Exact wallet codec and independent relay/eviction fixtures. |
+| Goats project quote and mint patches | Adapt stable quote creation and blinded output freezing. CAS needs independently provisioned authorization and a separate namespace. The project request and fee conversion endpoints have project-specific authority. | Disposable patched Nutshell issuance and restore. Separate HOME interface agreement. |
+| Goats LNURL, zap and receipt handlers | Compare exact metadata commitments, request validation, receipt tags and signer boundary before integration. Reserve legacy names in collaboration with lg1. | Source comparison and route/receipt compatibility fixtures. |
+| Goats collector and outbox | Adapt durable invariants to PostgreSQL and isolated application roles. | Failure injection and restorable off-host claim journal. |
+
+The Android builder emits an amountless sat request with no mint restriction and
+a P2PK lock of exactly kind and key. The Android listener filters gift wraps by a
+seven-day lookback, deduplicates by envelope event ID and auto-claims for a known
+mint when enabled. iOS also has a seven-day filter and a primary-key locked
+builder. These are source observations.

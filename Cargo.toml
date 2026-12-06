@@ -1,0 +1,15 @@
+[package]
+name = "cashu-address-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+repository = "https://github.com/lightning-goats/cashu-address-server"
+
+[dependencies]
+base64 = "=0.22.1"
+bech32 = "=0.11.1"
+ciborium = "=0.2.2"
+secp256k1 = "=0.31.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+url = "=2.5.9"
