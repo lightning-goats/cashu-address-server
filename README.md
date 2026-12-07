@@ -12,5 +12,7 @@ The [wallet guide](docs/wallet.md) covers enrollment, payment options and recove
 
 The [privacy and retention policy](docs/privacy-retention.md) describes data handling, mint trust, and operator review before public enrollment.
 
+The [threat model](docs/threat-model.md) documents service boundaries, financial invariants, and controls to verify in staging.
+
 Run the integration suite with `tools/postgres/test.sh /path/to/postgresql/bin`.
 For the request parser alone, run `cargo test --locked --test locked_request`.
