@@ -4,7 +4,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 
 use cashu_address_server::{
     enrollment::Enrollment,
-    lnurl,
+    inbox, lnurl,
     payment::PaymentStore,
     proof_state::PublicMintStatus,
     provider::PrivateHttp,
@@ -40,9 +40,12 @@ async fn run() -> Result<(), &'static str> {
         Some("serve") => serve().await,
         Some("claimant") => claimant().await,
         Some("journal") => journal().await,
+        Some("inbox") => inbox_service().await,
         Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
-        _ => Err("use the serve, claimant, journal, deliver, sign-receipts or migrate command"),
+        _ => Err(
+            "use the serve, claimant, journal, inbox, deliver, sign-receipts or migrate command",
+        ),
     }
 }
 
@@ -77,6 +80,9 @@ async fn serve() -> Result<(), &'static str> {
         let routes = lnurl::edge_router(std::path::Path::new(&path))
             .map_err(|_| "invalid claimant upstream")?;
         router = router.merge(routes);
+    }
+    if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
+        router = router.merge(inbox::edge_router(std::path::Path::new(&path))?);
     }
     axum::serve(bind("CAS_EDGE_ENDPOINT")?, router)
         .await
@@ -261,6 +267,20 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
         }
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
+}
+
+async fn inbox_service() -> Result<(), &'static str> {
+    let status = PublicMintStatus::new(url("CAS_MINT_URL")?)
+        .map_err(|_| "invalid proof-status mint origin")?;
+    let router = inbox::Inbox::router(
+        database().await?,
+        url("CAS_ORIGIN")?,
+        publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
+        status,
+    )?;
+    axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
+        .await
+        .map_err(|_| "inbox listener failed")
 }
 
 async fn journal() -> Result<(), &'static str> {

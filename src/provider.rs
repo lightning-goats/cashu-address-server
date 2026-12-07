@@ -105,7 +105,7 @@ impl PrivateHttp {
 }
 
 pub(crate) async fn read_response<R: DeserializeOwned>(
-    mut response: Response,
+    response: Response,
 ) -> Result<R, ProviderError> {
     if !response.status().is_success() {
         return Err(if response.status() == reqwest::StatusCode::CONFLICT {
@@ -114,6 +114,10 @@ pub(crate) async fn read_response<R: DeserializeOwned>(
             ProviderError::Unavailable
         });
     }
+    serde_json::from_slice(&read_bounded(response).await?).map_err(|_| ProviderError::Malformed)
+}
+
+pub(crate) async fn read_bounded(mut response: Response) -> Result<Vec<u8>, ProviderError> {
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE as u64)
@@ -131,7 +135,7 @@ pub(crate) async fn read_response<R: DeserializeOwned>(
         }
         data.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&data).map_err(|_| ProviderError::Malformed)
+    Ok(data)
 }
 
 #[derive(Deserialize)]

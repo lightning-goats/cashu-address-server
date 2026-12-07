@@ -37,8 +37,8 @@ Use independent scoped PostgreSQL users and service units.
 The disposable end-to-end fixture exercises same-envelope relay retries,
 wallet recipient decryption, rejection by an unrelated wallet, and verified
 receipt tags after settlement. It uses a relay fixture rather than public relay
-delivery. Stock-device delivery, private inbox and the off-host restore drill
-are separate acceptance gates.
+delivery. Stock-device delivery and the off-host restore drill remain acceptance gates.
+Owners can use the [private inbox API](inbox.md) for status and recovery.
 
 The delivery process checks the original proof set at the configured public
 mint's NUT-07 endpoint on a bounded schedule. It records the last observation

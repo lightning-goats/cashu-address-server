@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cashu Address Server
   version: 0.1.0
-  description: Enrollment and LNURL-pay interfaces. Payment forwarding and enrollment are disabled by default.
+  description: Enrollment, LNURL-pay and owner recovery interfaces. Payment forwarding and enrollment are disabled by default.
 paths:
   /healthz:
     get:
@@ -124,6 +124,79 @@ paths:
           description: Invalid wallet request or enrollment terms
         "503":
           description: Enrollment unavailable
+  /api/v1/inbox/challenge:
+    post:
+      summary: Allocate a signed inbox action challenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  enum: [list, export, retry]
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+  /api/v1/inbox:
+    post:
+      summary: List the signed owner's private payments
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                before:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Private page of payments and the next cursor
+        "401":
+          description: Invalid or consumed authorization
+  /api/v1/inbox/export:
+    post:
+      summary: Export original proofs freshly confirmed unspent
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        $ref: '#/components/requestBodies/InboxOperation'
+      responses:
+        "200":
+          description: Compatible cashuA token and its face value in sats
+        "401":
+          description: Invalid or consumed authorization
+        "404":
+          description: Payment unavailable to the signer
+        "409":
+          description: No currently confirmed unspent proofs
+        "503":
+          description: Recovery or mint observation unavailable
+  /api/v1/inbox/retry:
+    post:
+      summary: Schedule a fresh delivery to the existing wallet transport
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        $ref: '#/components/requestBodies/InboxOperation'
+      responses:
+        "200":
+          description: Whether a fresh attempt was scheduled
+        "401":
+          description: Invalid or consumed authorization
+        "404":
+          description: Payment unavailable to the signer
 components:
   parameters:
     AddressName:
@@ -134,6 +207,25 @@ components:
         type: string
         pattern: '^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$'
         maxLength: 63
+    InboxChallenge:
+      in: query
+      name: challenge
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{43}$'
+  requestBodies:
+    InboxOperation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [operation]
+            properties:
+              operation:
+                type: string
+                format: uuid
   securitySchemes:
     Nostr:
       type: apiKey

@@ -22,3 +22,5 @@ pub mod publication;
 pub mod relay;
 
 pub mod proof_state;
+
+pub mod inbox;

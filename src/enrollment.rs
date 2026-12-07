@@ -317,7 +317,7 @@ fn configured_https(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
-fn authorize(header: &str, url: &str, body: &[u8], now: u64) -> Option<XOnlyPublicKey> {
+pub(crate) fn authorize(header: &str, url: &str, body: &[u8], now: u64) -> Option<XOnlyPublicKey> {
     if header.len() > 22_000 {
         return None;
     }
