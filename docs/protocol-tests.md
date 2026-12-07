@@ -20,6 +20,37 @@ reviewed contract before staging.
 
 The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wallet receipt, relay catch-up and repeat payments. Primal NWC requires a separate device run.
 
+## Native CAS payments against disposable Nutshell
+
+The application fixture uses the pinned Nutshell and Lightning Goats revisions
+above, native CAS HTTP routers and workers, a disposable PostgreSQL cluster,
+and Nginx with the shipped CAS route include on loopback. Two independent Nostr
+owners sign enrollment requests. Both generated addresses resolve through
+Nginx and receive ordinary 15-sat invoices. The first owner also receives a
+15-sat signed zap. None of the three payments issues before settlement.
+
+The native private HTTP client uses fixture mTLS and separate mint and journal
+bearers. The fixture bridge requires a durable CAS journal file before creating
+a quote and translates the private CAS API into requests to the pinned mint.
+The copied mint fixture recognizes the CAS quote prefix so Nutshell can verify
+the original CAS NUT-20 signature. The funding fixture supplies settlement.
+The bridge checks the submitted outputs against the frozen quote. It is only
+a test adapter. HOME still needs to provision and verify the production
+contract, including mint-side enforcement on every claim path.
+
+The Rust workers publish into a local event sink. Each gift opens only with
+the intended transport key and retains its reusable request ID. Python
+independently checks the receipt's Nostr event ID and Schnorr signature,
+BOLT11 commitment, and settlement. Nutshell accepts redemption with each
+correct wallet spending key for 14 sats per 15-sat payment. It rejects the
+other wallet's key and fresh attempts to spend the same proofs. The synthetic
+reserve balance stays constant and the fixture receives zero outgoing
+payment attempts.
+
+Use the three-argument harness command below to repeat this check. The edge is
+loopback HTTP and the mint API fixture uses mTLS. Stock phones, public relays,
+the live HOME mint and lg1 host isolation require separate acceptance.
+
 ## NIP-61 client run with a disposable relay and mint
 
 NDK 2.18.1 and NDK Wallet 0.7.1 signed, published, and independently retrieved a kind 10019 preference and a kind 9321 nutzap over a local WebSocket relay. The sender used cashu-ts 3.7.2 to swap 14 sats of existing Cashu into 13 sats locked to the separately advertised recipient key. The client verified the mint's DLEQ proofs. NDK Wallet's monitor skipped the swap before the key was present, then credited 12 sats after the mint fee and suppressed reprocessing. NUT-07 returned spent for the original proofs. The mint and reserve fixture observed no additional Lightning invoice or reserve payment.
@@ -42,11 +73,15 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 node tools/recovery/test.mjs
 tools/postgres/test.sh /path/to/postgresql/bin
 tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
+tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell /path/to/postgresql/bin
 ```
 
 The harness needs permission to bind temporary Unix sockets and uses Node 24 to
 run the pinned wrapper. It runs with a clean environment and requires no wallets
 holding funds, open ports or production credentials.
+
+The native variant also needs Nginx and OpenSSL and binds disposable loopback
+listeners. It builds the native test before entering the clean environment.
 
 For the separate NIP-61 run, use Bun 1.3.11 on PATH. This adds a temporary loopback relay and keeps the wallet packages scoped to the fixture.
 

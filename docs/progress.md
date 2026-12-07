@@ -14,6 +14,7 @@
 - [x] Reference HOME build script pins Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` with a separate Lightning Goats patch. Live release parity awaits the HOME mint owner.
 - [ ] lg1 owner acknowledgment, target information and baseline.
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
+- [x] Two signed native enrollments through local Nginx, two ordinary invoices and one signed zap, durable journal, locked issuance and redemption through disposable Nutshell. [Native CAS protocol evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
 - [x] Direct same-mint payment against the published wallet request with independent decoding, locked swap and redemption on the disposable mint. [Protocol test evidence](protocol-tests.md)
 - [x] NIP-61 capability import verifies the enrolled author's signed kind 10019 and separate consent to share or hide the receiving details. [Wallet guide](wallet.md)
 - [x] NDK Wallet and cashu-ts verified kind 9321 delivery and redemption through the disposable relay and mint. The fixture records the default NDK dependency's fee-bearing keyset incompatibility. [Protocol test evidence](protocol-tests.md#nip-61-client-run-with-a-disposable-relay-and-mint)

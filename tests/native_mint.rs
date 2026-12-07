@@ -1,0 +1,394 @@
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use cashu_address_server::{
+    enrollment::Enrollment,
+    lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
+    payment::PaymentStore,
+    provider::PrivateHttp,
+    publication::{PublicationKey, PublicationKind, Publisher},
+    quote::QuoteService,
+    recovery::{self, RecoveryReceiver},
+    relay::RelaySink,
+    web,
+};
+use lightning_invoice::{Bolt11Invoice, Currency};
+use nostr::{Event, EventBuilder, Keys, Kind, Tag, nips::nip59};
+use secp256k1::{SECP256K1, SecretKey};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio::net::UnixListener;
+use url::Url;
+
+const ORIGIN: &str = "https://addresses.example.com/";
+const MINT: &str = "https://mint.example.com/";
+const RELAY: &str = "wss://relay.example.com";
+
+#[derive(Default, Clone)]
+struct FixtureRelay(Arc<Mutex<Vec<Event>>>);
+
+impl RelaySink for FixtureRelay {
+    async fn publish(&self, _relay: &Url, event: &Event) -> bool {
+        event.verify().unwrap();
+        self.0.lock().unwrap().push(event.clone());
+        true
+    }
+}
+
+async fn json_response(request: reqwest::RequestBuilder) -> Value {
+    let response = request.send().await.unwrap();
+    let code = response.status();
+    let body = response.json::<Value>().await.unwrap();
+    assert!(code.is_success(), "{code}: {body}");
+    body
+}
+
+fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
+    EventBuilder::new(kind, "")
+        .tags(
+            tags.iter()
+                .map(|tag| Tag::parse(tag.iter().copied()).unwrap()),
+        )
+        .sign_with_keys(keys)
+        .unwrap()
+}
+
+async fn enroll(
+    client: &reqwest::Client,
+    edge: &str,
+    owner: &Keys,
+    transport: &Keys,
+    spending: &SecretKey,
+    request_id: &str,
+) -> String {
+    let mut profile = vec![0, 32];
+    profile.extend(hex::decode(transport.public_key().to_hex()).unwrap());
+    profile.extend([1, u8::try_from(RELAY.len()).unwrap()]);
+    profile.extend(RELAY.as_bytes());
+    let profile =
+        bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("nprofile").unwrap(), &profile)
+            .unwrap();
+    let mut request = Vec::new();
+    ciborium::into_writer(
+        &json!({
+            "i": request_id, "u": "sat",
+            "nut10": {"k":"P2PK", "d":spending.public_key(SECP256K1).to_string()},
+            "t": [{"t":"nostr", "a":profile, "g":[["n","17"]]}],
+        }),
+        &mut request,
+    )
+    .unwrap();
+    let body = json!({
+        "wallet_request":format!("creqA{}", URL_SAFE_NO_PAD.encode(request)),
+        "expected_version":0, "disclose_direct_request":false,
+    })
+    .to_string();
+    let challenge = json_response(client.post(format!("{edge}/api/v1/account/challenge"))).await;
+    let signed_url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
+    assert_eq!(signed_url.host_str(), Some("addresses.example.com"));
+    let digest = hex::encode(Sha256::digest(body.as_bytes()));
+    let auth = event(
+        owner,
+        Kind::HttpAuth,
+        &[
+            &["u", signed_url.as_str()],
+            &["method", "POST"],
+            &["payload", &digest],
+        ],
+    );
+    let endpoint = format!(
+        "{edge}{}?{}",
+        signed_url.path(),
+        signed_url.query().unwrap()
+    );
+    let response = json_response(
+        client
+            .post(endpoint)
+            .header(
+                "Authorization",
+                format!(
+                    "Nostr {}",
+                    STANDARD.encode(serde_json::to_vec(&auth).unwrap())
+                ),
+            )
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+    .await;
+    assert_eq!(response["route_version"], 1);
+    response["address"]
+        .as_str()
+        .and_then(|value| value.strip_suffix("@addresses.example.com"))
+        .expect("signed enrollment returned a canonical address")
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore = "run tools/protocol-harness/run.sh with pinned checkouts and a PostgreSQL bin directory"]
+async fn native_application_against_disposable_mint() {
+    let root_buf = std::env::var_os("CAS_TEST_MINT_ROOT").unwrap();
+    let root = Path::new(&root_buf);
+    let pool = PgPool::connect(&std::env::var("CAS_TEST_NATIVE_DATABASE").unwrap())
+        .await
+        .unwrap();
+    sqlx::migrate!().run(&pool).await.unwrap();
+    let configured_relays = vec![RELAY.parse().unwrap()];
+    let enrollment = Arc::new(
+        Enrollment::new(
+            pool.clone(),
+            ORIGIN.parse().unwrap(),
+            MINT.parse().unwrap(),
+            configured_relays.clone(),
+            "fixture".into(),
+            &[42; 32],
+        )
+        .unwrap(),
+    );
+    let mint_origin: Url = std::env::var("CAS_TEST_MINT_ORIGIN")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ca = fs::read(root.join("ca.crt")).unwrap();
+    let identity = fs::read(root.join("claimant.pem")).unwrap();
+    let mint_token = fs::read_to_string(root.join("token")).unwrap();
+    let journal_token = fs::read_to_string(root.join("recovery-token")).unwrap();
+    let mint = PrivateHttp::new(mint_origin.clone(), &ca, &identity, mint_token.trim()).unwrap();
+    let journal_client =
+        PrivateHttp::new(mint_origin, &ca, &identity, journal_token.trim()).unwrap();
+    let delivery_signer = Keys::generate();
+    let receipt_signer = Keys::generate();
+    let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
+    let delivery_key = PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap();
+    let receipt_key_material = PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap();
+    let store = PaymentStore::new(
+        pool.clone(),
+        enrollment.clone(),
+        "fixture".into(),
+        &[23; 32],
+    )
+    .unwrap()
+    .with_publication(
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        Some((
+            PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
+            receipt_key,
+        )),
+    )
+    .unwrap();
+    let journal_listener = UnixListener::bind(root.join("journal.sock")).unwrap();
+    let journal = recovery::router(Arc::new(
+        RecoveryReceiver::new(root.join("journal"), journal_token.trim()).unwrap(),
+    ));
+    let journal_task =
+        tokio::spawn(async move { axum::serve(journal_listener, journal).await.unwrap() });
+    let claimant = QuoteService::new(
+        store,
+        mint,
+        journal_client,
+        Currency::Bitcoin,
+        std::env::var("CAS_TEST_INVOICE_KEY")
+            .unwrap()
+            .parse()
+            .unwrap(),
+        1000,
+    );
+    let policy = PayPolicy::new(
+        ORIGIN.parse().unwrap(),
+        1_000,
+        50_000,
+        Some(ZapPolicy {
+            receipt_key,
+            receipt_relays: configured_relays.clone(),
+        }),
+    )
+    .unwrap();
+    let routes = Arc::new(PayRoutes::new(policy, claimant));
+    let claimant_path = root.join("claimant.sock");
+    let claimant_listener = UnixListener::bind(&claimant_path).unwrap();
+    let claimant_router = lnurl::router(routes.clone());
+    let claimant_task = tokio::spawn(async move {
+        axum::serve(claimant_listener, claimant_router)
+            .await
+            .unwrap()
+    });
+    let edge_listener = UnixListener::bind(root.join("edge.sock")).unwrap();
+    let edge_router =
+        web::router(Some(enrollment)).merge(lnurl::edge_router(&claimant_path).unwrap());
+    let edge_task =
+        tokio::spawn(async move { axum::serve(edge_listener, edge_router).await.unwrap() });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .resolve("addresses.example.com", "127.0.0.1:0".parse().unwrap())
+        .build()
+        .unwrap();
+    let edge = std::env::var("CAS_TEST_NATIVE_EDGE")
+        .unwrap()
+        .replace("127.0.0.1", "addresses.example.com");
+    let owners = [Keys::generate(), Keys::generate()];
+    let transports = [Keys::generate(), Keys::generate()];
+    let spending = [
+        SecretKey::from_byte_array([31; 32]).unwrap(),
+        SecretKey::from_byte_array([32; 32]).unwrap(),
+    ];
+    let ids = ["reusable-a", "reusable-b"];
+    let mut names = Vec::new();
+    for i in 0..2 {
+        names.push(
+            enroll(
+                &client,
+                &edge,
+                &owners[i],
+                &transports[i],
+                &spending[i],
+                ids[i],
+            )
+            .await,
+        );
+        let discovery =
+            json_response(client.get(format!("{edge}/.well-known/lnurlp/{}", names[i]))).await;
+        assert_eq!(discovery["tag"], "payRequest");
+        assert_eq!(
+            discovery["callback"],
+            format!("{ORIGIN}lnurlp/{}/callback", names[i])
+        );
+    }
+    assert_ne!(names[0], names[1]);
+    let payer = Keys::generate();
+    let payee = owners[0].public_key().to_hex();
+    let zap = serde_json::to_string_pretty(&event(
+        &payer,
+        Kind::ZapRequest,
+        &[&["p", &payee], &["amount", "15000"], &["relays", RELAY]],
+    ))
+    .unwrap();
+    let mut invoices = Vec::new();
+    for (recipient, request) in [(0, None), (1, None), (0, Some(zap.as_str()))] {
+        let endpoint = format!("{edge}/lnurlp/{}/callback", names[recipient]);
+        let mut invoice_request = client.get(endpoint).query(&[("amount", "15000")]);
+        if let Some(raw) = request {
+            invoice_request = invoice_request.query(&[("nostr", raw)]);
+        }
+        let response = json_response(invoice_request).await;
+        let invoice = response["pr"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected invoice for fixture recipient: {response}"))
+            .to_owned();
+        let parsed: Bolt11Invoice = invoice.parse().unwrap();
+        assert_eq!(parsed.amount_milli_satoshis(), Some(15_000));
+        if let Some(raw) = request {
+            assert_eq!(
+                parsed.description().to_string(),
+                hex::encode(Sha256::digest(raw.as_bytes()))
+            );
+        }
+        invoices.push((invoice, parsed.payment_hash().to_string()));
+    }
+    assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, 0));
+    assert!(!routes.claimant.issue_one().await.unwrap());
+    let hashes = invoices
+        .iter()
+        .map(|(_, hash)| hash.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hashes
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
+    fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
+    let mut settled = 0;
+    for _ in 0..30 {
+        settled += routes.claimant.poll(8).await.unwrap().0;
+        if settled == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(settled, 3);
+    for _ in 0..3 {
+        assert!(routes.claimant.issue_one().await.unwrap());
+    }
+    assert!(!routes.claimant.issue_one().await.unwrap());
+
+    let delivered = FixtureRelay::default();
+    let receipts = FixtureRelay::default();
+    let delivery = Publisher::new(
+        pool.clone(),
+        "addresses.example.com".into(),
+        delivery_key,
+        delivery_signer.clone(),
+        configured_relays.clone(),
+        delivered.clone(),
+    )
+    .unwrap();
+    let signer = Publisher::new(
+        pool.clone(),
+        "addresses.example.com".into(),
+        receipt_key_material,
+        receipt_signer.clone(),
+        configured_relays,
+        receipts.clone(),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert!(delivery.run_one().await.unwrap());
+    }
+    assert!(!delivery.run_one().await.unwrap());
+    assert!(signer.run_one().await.unwrap());
+    assert!(!signer.run_one().await.unwrap());
+    let receipts = receipts.0.lock().unwrap().clone();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].kind, Kind::ZapReceipt);
+    assert_eq!(receipts[0].pubkey, receipt_signer.public_key());
+    let receipt = serde_json::to_value(&receipts[0]).unwrap();
+    fs::write(
+        root.join("receipt.json"),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    let tags = receipt["tags"].as_array().unwrap();
+    assert!(tags.contains(&json!(["description", zap])));
+    assert!(tags.contains(&json!(["bolt11", invoices[2].0])));
+    let gifts = delivered.0.lock().unwrap().clone();
+    let mut counts = [0, 0];
+    let mut proofs_for_redemption = Vec::new();
+    for gift in gifts {
+        let a = nip59::extract_rumor(&transports[0], &gift).await;
+        let b = nip59::extract_rumor(&transports[1], &gift).await;
+        let (recipient, opened) = match (a, b) {
+            (Ok(rumor), Err(_)) => (0, rumor),
+            (Err(_), Ok(rumor)) => (1, rumor),
+            _ => panic!("Gift must open only for its intended transport"),
+        };
+        assert_eq!(opened.sender, delivery_signer.public_key());
+        let payload: Value = serde_json::from_str(&opened.rumor.content).unwrap();
+        assert_eq!(payload["id"], ids[recipient]);
+        assert_eq!(payload["mint"], MINT);
+        counts[recipient] += 1;
+        proofs_for_redemption.push(json!({"proofs":payload["proofs"],
+            "recipient":hex::encode(spending[recipient].secret_bytes()),
+            "wrong":hex::encode(spending[1-recipient].secret_bytes())}));
+    }
+    assert_eq!(counts, [2, 1]);
+    fs::write(
+        root.join("wallets.json"),
+        serde_json::to_vec(&proofs_for_redemption).unwrap(),
+    )
+    .unwrap();
+    for task in [edge_task, claimant_task, journal_task] {
+        task.abort();
+    }
+}

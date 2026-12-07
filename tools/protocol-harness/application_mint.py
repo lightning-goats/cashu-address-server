@@ -1,0 +1,274 @@
+"""Bridge the CAS client contract to a pinned, disposable Nutshell process."""
+from contextlib import ExitStack, contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import time
+
+import bolt11
+from coincurve import PrivateKey, PublicKeyXOnly
+import httpx
+from mnemonic import Mnemonic
+
+from direct_issuance import FACE, FEE_PPK, NET, QUOTE_PATH, redeem
+from mint_acceptance import Fixture, PROJECT_TOKEN, TEST_SIGNER, expect, start_mint
+
+PROJECT = Path(__file__).resolve().parents[2]
+PRIVATE = "/private/cas/v1/"
+
+
+class Adapter(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, payload, status=200):
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.dispatch()
+
+    def do_PUT(self):
+        self.dispatch()
+
+    def do_POST(self):
+        self.dispatch()
+
+    def dispatch(self):
+        try:
+            if self.connection.getpeercert()["subject"] != ((("commonName", "cas-fixture-claimant"),),):
+                return self.reply({}, 403)
+            expected = (self.server.journal_authorization if self.path.startswith(PRIVATE + "recovery/")
+                        else self.server.authorization)
+            if self.headers.get("Authorization") != expected:
+                return self.reply({}, 401)
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            payload, status = self.handle_request(raw)
+            self.reply(payload, status)
+        except Exception as error:
+            self.server.errors.append(error)
+            self.reply({}, 500)
+
+    def handle_request(self, raw):
+        server = self.server
+        mint = server.mint
+        if self.path.startswith(PRIVATE + "recovery/") and self.command == "PUT":
+            response = server.journal.put(self.path, content=raw, headers={
+                "Authorization": server.journal_authorization, "Content-Type": "application/json",
+            })
+            return response.json(), response.status_code
+        if self.path in (PRIVATE + "keysets/active", PRIVATE + "keysets/" + server.keyset):
+            return {"id": server.keyset, "unit": "sat", "input_fee_ppk": FEE_PPK, "keys": server.keys}, 200
+        if not self.path.startswith(PRIVATE + "quotes/"):
+            return {}, 404
+
+        operation, _, action = self.path.removeprefix(PRIVATE + "quotes/").partition("/")
+        if self.command == "PUT" and not action:
+            return self.create_quote(operation, raw)
+        original, quote = server.quotes[operation]
+        if self.command == "GET" and not action:
+            payment_hash = quote["payment_hash"]
+            confirmation = server.root / "settlement"
+            if confirmation.is_file() and payment_hash in confirmation.read_text().splitlines():
+                server.reserve.paid.add(payment_hash)
+            status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
+            settled = status["state"].upper() in ("PAID", "ISSUED")
+            return {
+                "operation": operation, "quote": quote["quote"], "payment_hash": payment_hash,
+                "settled": settled, "settled_at": server.settled_at.setdefault(payment_hash, int(time.time())) if settled else None,
+            }, 200
+        if self.command == "POST" and action == "restore":
+            outputs = json.loads(raw)
+            assert outputs == original["outputs"]
+            promises = expect(mint.post("/v1/restore", json={"outputs": outputs}))
+            return {key: promises[key] for key in ("outputs", "signatures")}, 200
+        if self.command == "PUT" and action == "issuance":
+            claim = json.loads(raw)
+            assert claim["outputs"] == original["outputs"]
+            issued = expect(mint.post("/v1/mint/bolt11", json={**claim, "quote": quote["quote"]}))
+            server.issued.append(operation)
+            return {"outputs": claim["outputs"], "signatures": issued["signatures"]}, 200
+        return {}, 404
+
+    def create_quote(self, operation, raw):
+        server = self.server
+        original = json.loads(raw)
+        assert original["operation"] == operation and original["keyset_id"] == server.keyset
+        assert (server.root / "journal" / f"{operation}.json").is_file()
+        if operation in server.quotes:
+            prior, quote = server.quotes[operation]
+            return (quote, 200) if prior == original else ({}, 409)
+        quote = expect(server.mint.post(QUOTE_PATH, json={
+            "request_id": operation, **{key: original[key] for key in ("amount_sat", "description_hash", "claim_pubkey")},
+        }, headers={"Authorization": "Bearer " + PROJECT_TOKEN}))
+        assert quote["quote"] == "cas-" + operation
+        signed = bolt11.decode(quote["request"])
+        response = {
+            "operation": operation, "quote": quote["quote"], "request": quote["request"],
+            "payment_hash": signed.payment_hash, "claim_pubkey": quote["pubkey"],
+            "commitment": hashlib.sha256(b"cas-mint-quote-v1" + raw).hexdigest(),
+        }
+        server.quotes[operation] = original, response
+        return response, 200
+
+
+@contextmanager
+def background(server):
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        thread.join(timeout=10)
+
+
+@contextmanager
+def disposable_postgres(root, binaries):
+    data = root / "db"
+    subprocess.run([binaries / "initdb", "-D", data, "-U", "fixture", "--no-locale",
+                    "--encoding=UTF8", "--auth-local=trust"], check=True, stdout=subprocess.DEVNULL)
+    pg_ctl = binaries / "pg_ctl"
+    subprocess.run([pg_ctl, "-D", data, "-l", root / "postgres.log", "-w", "start",
+                    "-o", f"-c listen_addresses='' -c unix_socket_directories='{root}'"],
+                   check=True, stdout=subprocess.DEVNULL)
+    try:
+        yield f"postgresql://fixture@localhost/postgres?host={root}"
+    finally:
+        subprocess.run([pg_ctl, "-D", data, "-m", "immediate", "-w", "stop"],
+                       check=True, stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def ingress(root):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    config = root / "nginx.conf"
+    config.write_text(f"""
+worker_processes 1;
+pid {root}/nginx.pid;
+error_log {root}/nginx.log;
+events {{ worker_connections 64; }}
+http {{
+    access_log off;
+    client_body_temp_path {root}/body;
+    proxy_temp_path {root}/proxy;
+    include {PROJECT}/deploy/ingress/http.conf;
+    map $uri $cas_legacy_lnurl {{ default 0; }}
+    upstream cas_edge_origin {{ server unix:{root}/edge.sock; }}
+    upstream cas_legacy_origin {{ server unix:{root}/unused.sock; }}
+    server {{
+        listen 127.0.0.1:{port};
+        server_name addresses.example.com;
+        include {PROJECT}/deploy/ingress/server.conf;
+    }}
+}}
+""")
+    process = subprocess.Popen(["nginx", "-p", str(root), "-c", str(config), "-g", "daemon off;"])
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+            except ConnectionRefusedError:
+                assert process.poll() is None and time.monotonic() < deadline, "Nginx failed to start"
+                time.sleep(.05)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait(timeout=10)
+
+
+def run(support, test_binary, pg_bin):
+    # Preserve upstream semantics. Match the CAS quote namespace only in the copied fixture.
+    for path, old, new in (
+        ("lg_mint.py", 'f"goats-{payload.request_id}"', 'f"cas-{payload.request_id}"'),
+        ("cashu/mint/ledger.py", 'startswith("goats-")', 'startswith(("goats-", "cas-"))'),
+    ):
+        source = support / path
+        original = source.read_text()
+        assert original.count(old) == 1
+        source.write_text(original.replace(old, new))
+    with TemporaryDirectory(prefix="cas-mint-") as raw, ExitStack() as stack:
+        root = Path(raw)
+        (root / "journal").mkdir(mode=0o700)
+        (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
+        (root / "project-quote-token").write_text(PROJECT_TOKEN)
+        subprocess.run([PROJECT / "tools/private-tls/credentials.sh", root], check=True)
+        reserve = stack.enter_context(Fixture(root / "reserve.sock"))
+        stack.enter_context(background(reserve))
+        balance_before = reserve.balance
+        mint_root = root / "mint"
+        mint_root.mkdir()
+        process, mint = start_mint(mint_root, root / "mint.sock", root / "reserve.sock", root, input_fee_ppk=FEE_PPK)
+        stack.callback(process.wait, timeout=10)
+        stack.callback(process.terminate)
+        stack.callback(mint.close)
+        current = expect(mint.get("/v1/keys"))["keysets"][0]
+        with HTTPServer(("127.0.0.1", 0), Adapter) as server:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(root / "server.crt", root / "server.key")
+            context.load_verify_locations(root / "ca.crt")
+            context.verify_mode = ssl.CERT_REQUIRED
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.root, server.mint, server.reserve = root, mint, reserve
+            server.authorization = "Bearer " + (root / "token").read_text().strip()
+            server.journal_authorization = "Bearer " + (root / "recovery-token").read_text().strip()
+            server.keyset, server.keys = current["id"], current["keys"]
+            server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
+            with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
+                              base_url="http://journal", timeout=5) as journal, background(server):
+                server.journal = journal
+                database = stack.enter_context(disposable_postgres(root, pg_bin))
+                edge = stack.enter_context(ingress(root))
+                result = subprocess.run([test_binary, "--ignored", "--nocapture"], timeout=90, env={
+                    **os.environ, "CAS_TEST_MINT_ROOT": str(root), "CAS_TEST_NATIVE_DATABASE": database,
+                    "CAS_TEST_NATIVE_EDGE": edge, "CAS_TEST_MINT_ORIGIN": f"https://127.0.0.1:{server.server_port}/",
+                    "CAS_TEST_INVOICE_KEY": PrivateKey(bytes.fromhex(TEST_SIGNER)).public_key.format().hex(),
+                })
+                if server.errors:
+                    raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
+                result.check_returncode()
+            payments = json.loads((root / "wallets.json").read_text())
+            assert len(payments) == len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
+            assert set(server.issued) == set(server.quotes)
+            receipt = json.loads((root / "receipt.json").read_text())
+            serialized = json.dumps([
+                0, receipt["pubkey"], receipt["created_at"], receipt["kind"], receipt["tags"], receipt["content"],
+            ], separators=(",", ":"), ensure_ascii=False).encode()
+            digest = hashlib.sha256(serialized).digest()
+            assert digest.hex() == receipt["id"] and receipt["kind"] == 9735
+            assert PublicKeyXOnly(bytes.fromhex(receipt["pubkey"])).verify(bytes.fromhex(receipt["sig"]), digest)
+            tags = {tag[0]: tag[1] for tag in receipt["tags"]}
+            signed = bolt11.decode(tags["bolt11"])
+            assert signed.payment_hash in reserve.paid
+            assert signed.description_hash == hashlib.sha256(tags["description"].encode()).hexdigest()
+            request = json.loads(tags["description"])
+            assert request["kind"] == 9734 and tags["P"] == request["pubkey"]
+            for payment in payments:
+                recipient = PrivateKey(bytes.fromhex(payment["recipient"]))
+                wrong = PrivateKey(bytes.fromhex(payment["wrong"]))
+                proofs = payment["proofs"]
+                assert sum(proof["amount"] for proof in proofs) == FACE
+                redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, NET)
+            assert reserve.pay_attempts == 0 and reserve.balance == balance_before
+    print("Native CAS delivered three 15-sat payments to two recipients; disposable Nutshell redeemed 14 sats per payment with the right keys only.")
+
+
+if __name__ == "__main__":
+    run(*map(Path, sys.argv[1:]))

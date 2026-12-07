@@ -99,7 +99,7 @@ def recover_after_eviction(support, payload, transport, wrong_transport):
 
 def rust(command, *, succeeds=True, **fields):
     result = subprocess.run(
-        [sys.argv[2]], capture_output=True, text=True,
+        [os.environ.get("CAS_TEST_ISSUANCE_FIXTURE", sys.argv[2])], capture_output=True, text=True,
         input=json.dumps({"command": command, **fields}),
     )
     if not succeeds:
