@@ -30,7 +30,42 @@ wallet key.
 
 Retry schedules a fresh proof observation for the current verified transport. It
 cannot create a new payment, bypass the proof check or change the spending key.
-Retries are rate-limited per payment. Portable encrypted file export remains pending.
+Retries are rate-limited per payment.
+
+## Portable encrypted backup
+
+1. In the private inbox, export a payment and select **Download encrypted file**.
+2. Save the `.casecash` file and its generated recovery code separately. Each
+   download generates a different code. Keep your wallet seed or imported
+   P2PK spending key in its own backup.
+3. On the replacement device, restore the original spending key in a compatible
+   wallet. Open `/cas/recovery`, select the file, enter its code, and copy the
+   recovered Cashu token into the wallet. The page opens the file locally once
+   loaded, and redemption requires the mint.
+4. Clear the recovery details and any sensitive clipboard contents after import.
+   The mint determines whether the proofs are still spendable at redemption.
+
+If the website is unavailable, use `open-export.mjs` from a trusted copy of
+the release with Node.js 24. Run these commands in Bash from a private directory
+with the encrypted file and the opener. The prompt reads the code without
+echoing it, and the opener creates a new mode-0600 file for importing.
+
+```bash
+IFS= read -r -s -p 'Recovery code: ' cas_recovery_code
+printf '\n'
+printf '%s\n' "$cas_recovery_code" | node ./open-export.mjs ./cashu-recovery.casecash ./restored.cashu
+unset cas_recovery_code
+```
+
+Delete the plaintext file when you finish importing it. The file and its code
+back up the proof data. Redemption still requires the original spending key.
+
+The version 1 format contains the eight ASCII bytes `CASREC1\n` (ending in
+a line feed), a random 12-byte nonce, the AES-256-GCM ciphertext, and a 16-byte
+authentication tag. The first 20 bytes are authenticated as additional data.
+The plaintext is the exact UTF-8 Cashu V3 token, limited to 256 KiB. The
+`casrk1_` prefix is followed by the 32 random key bytes encoded as canonical,
+unpadded base64url. The browser generates the key and encrypts locally.
 
 ## Verified transport recovery
 

@@ -1,4 +1,4 @@
-"use strict";
+import {decryptToken, encryptToken, MAX_RECOVERY_FILE_BYTES} from "/cas/assets/recovery.mjs";
 
 const byId = (id) => document.getElementById(id);
 let routeVersion = 0;
@@ -343,12 +343,61 @@ function qr(canvas, text) {
 function clearExport() {
     byId("export-result").hidden = true;
     byId("export-token").value = "";
+    byId("export-recovery-code").hidden = true;
+    byId("export-code").value = "";
     const canvas = byId("token-qr");
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
     canvas.hidden = true;
 }
 byId("hide-token").addEventListener("click", clearExport);
 window.addEventListener("pagehide", clearExport);
+byId("download-recovery-file").onclick = () => run(async () => {
+    const token = byId("export-token").value;
+    const {file, code} = await encryptToken(token);
+    if (byId("export-token").value !== token) return;
+    const url = URL.createObjectURL(new Blob([file], {type: "application/octet-stream"}));
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = "cashu-recovery.casecash";
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    byId("export-code").value = code;
+    byId("export-recovery-code").hidden = false;
+    byId("export-code").focus();
+    notice("Encrypted file prepared. Save the new recovery code separately.");
+});
+
+function hideOpenedToken() {
+    byId("open-recovery-result").hidden = true;
+    byId("opened-recovery-token").value = "";
+}
+
+function resetRecoveryFile() {
+    byId("open-recovery-form").reset();
+    hideOpenedToken();
+}
+
+byId("open-recovery-file").onchange = hideOpenedToken;
+byId("open-recovery-code").oninput = hideOpenedToken;
+byId("clear-open-recovery").onclick = resetRecoveryFile;
+window.addEventListener("pagehide", resetRecoveryFile);
+byId("open-recovery-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        hideOpenedToken();
+        const picker = byId("open-recovery-file");
+        const file = picker.files[0];
+        const input = byId("open-recovery-code");
+        const code = input.value;
+        if (!file || file.size > MAX_RECOVERY_FILE_BYTES) throw new Error("Choose a supported Cashu recovery file.");
+        const token = await decryptToken(new Uint8Array(await file.arrayBuffer()), code);
+        if (picker.files[0] !== file || input.value !== code) return;
+        input.value = "";
+        byId("opened-recovery-token").value = token;
+        byId("open-recovery-result").hidden = false;
+        notice("Recovery file opened. Copy the token into your wallet.");
+    });
+};
 byId("show-token-qr").addEventListener("click", () => run(async () => {
     try {
         qr(byId("token-qr"), byId("export-token").value);
@@ -469,6 +518,8 @@ function copy(id, text) {
 }
 copy("copy-address", () => byId("saved-address").textContent);
 copy("copy-token", () => byId("export-token").value);
+copy("copy-export-code", () => byId("export-code").value);
+copy("copy-opened-token", () => byId("opened-recovery-token").value);
 
 const memberApi = "/api/v1/membership";
 let memberCatalog;
@@ -989,6 +1040,8 @@ async function showPayment(name) {
 const path = window.location.pathname;
 if (path === "/cas/overlay") {
     renderOverlay();
+} else if (path === "/cas/recovery") {
+    byId("recovery").hidden = false;
 } else if (path.startsWith("/@")) {
     byId("payment").hidden = false;
     run(() => showPayment(decodeURIComponent(path.slice(2))));

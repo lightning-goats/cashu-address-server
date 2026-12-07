@@ -23,7 +23,7 @@ server {
         proxy_pass http://unix:@SOCKET@;
     }
 
-    location ~ "^(/\.well-known/(?:lnurlp/[a-z0-9_-]{1,63}|nostr\.json)|/cas(?:/setup|/inbox|/assets/[a-zA-Z0-9.]+)?|/@[a-z0-9_-]{1,63}|/api/v1/address/[a-z0-9_-]{1,63})$" {
+    location ~ "^(/\.well-known/(?:lnurlp/[a-z0-9_-]{1,63}|nostr\.json)|/cas(?:/setup|/inbox|/recovery|/assets/[a-zA-Z0-9.]+)?|/@[a-z0-9_-]{1,63}|/api/v1/address/[a-z0-9_-]{1,63})$" {
         limit_req zone=cas_public_read burst=10 nodelay;
         proxy_pass http://unix:@SOCKET@;
     }

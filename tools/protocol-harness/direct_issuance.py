@@ -1,4 +1,5 @@
 """Pay fixture invoices, restore blinded promises, decrypt gifts and redeem."""
+import base64
 import hashlib
 import json
 import os
@@ -180,6 +181,33 @@ def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport,
     return invoice["payment_hash"], proofs, replayed
 
 
+def recover_portable_file(root, proofs):
+    project = Path(__file__).resolve().parents[2]
+    module_url = (project / "web/recovery-file.mjs").as_uri()
+    container = root / "payment.casecash"
+    recovered = root / "payment.cashu"
+    payload = {"token": [{"mint": FIXTURE_MINT, "proofs": proofs}], "unit": "sat"}
+    token = "cashuA" + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    encrypt = """
+        import fs from "node:fs";
+        const {encryptToken} = await import(process.argv[1]);
+        const {file, code} = await encryptToken(fs.readFileSync(0, "utf8"));
+        fs.writeFileSync(process.argv[2], file, {flag: "wx", mode: 0o600});
+        process.stdout.write(code);
+    """
+    key = subprocess.run(
+        ["node", "--input-type=module", "-e", encrypt, module_url, container],
+        input=token, capture_output=True, text=True, check=True, timeout=10,
+    ).stdout
+    subprocess.run(
+        ["node", project / "tools/recovery/open-export.mjs", container, recovered],
+        input=key + "\n", capture_output=True, text=True, check=True, timeout=10,
+    )
+    restored = recovered.read_text()
+    assert restored == token
+    return json.loads(base64.urlsafe_b64decode(restored.removeprefix("cashuA")))["token"][0]["proofs"]
+
+
 def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net, replayed=None):
     def inputs(key, selected):
         return [
@@ -277,6 +305,8 @@ def run(support):
                         mint, reserve, root, recipient, transport, other_transport, keyset, keys, support, offline=index == 0,
                     )
                     hashes.add(payment_hash)
+                    if index == 0:
+                        proofs = recover_portable_file(root, proofs)
                     wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, wrong, NET, replayed))
                 assert len(hashes) == 3
                 assert reserve.pay_attempts == 0
@@ -298,6 +328,7 @@ def run(support):
                 worker.join(timeout=10)
     print("3 distinct 15-sat quotes; original proofs restored; 3 gifts decrypted by their recipients; 14 sat redeemed per quote.")
     print("After eight simulated offline days and relay eviction, fresh wraps redeemed the original payment once; the mint rejected the duplicate.")
+    print("An encrypted recovery file reopened offline with the original proofs and supplied the first 14-sat redemption.")
     print("Nutshell decoded the published Android request; direct payment locked 13 sats and redeemed 12 sats without a Lightning call.")
 
 

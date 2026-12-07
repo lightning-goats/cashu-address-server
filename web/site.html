@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/cas/assets/site.css">
   <script defer src="/cas/assets/qrcode.js"></script>
   <script defer src="/cas/assets/jsQR.js"></script>
-  <script defer src="/cas/assets/site.js"></script>
+  <script type="module" src="/cas/assets/site.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -122,9 +122,34 @@
         <h2>Wallet recovery token</h2>
         <p>Only proofs confirmed unspent at export are included. Import with the original wallet key.</p>
         <textarea id="export-token" aria-label="Cashu recovery token" readonly rows="4" spellcheck="false"></textarea>
-        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="hide-token" type="button">Clear token</button></div>
+        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="download-recovery-file" type="button">Download encrypted file</button><button id="hide-token" type="button">Clear token</button></div>
         <canvas id="token-qr" role="img" aria-label="Cashu recovery token QR" hidden></canvas>
+        <div id="export-recovery-code" hidden>
+          <p>Save this code separately from the file. You’ll need both to open the backup and the original wallet spending key to redeem it.</p>
+          <label for="export-code">New recovery code</label>
+          <textarea id="export-code" readonly rows="2" spellcheck="false" autocomplete="off"></textarea>
+          <button id="copy-export-code" type="button">Copy recovery code</button>
+        </div>
       </section>
+      <p><a href="/cas/recovery">Open an encrypted recovery file</a></p>
+    </section>
+
+    <section id="recovery" hidden>
+      <h1>Open a Cashu recovery file</h1>
+      <p>The file and recovery code are read in this tab. Import the recovered Cashu token with the original wallet spending key.</p>
+      <form id="open-recovery-form">
+        <label for="open-recovery-file">Encrypted recovery file</label>
+        <input id="open-recovery-file" type="file" accept=".casecash,application/octet-stream" required>
+        <label for="open-recovery-code">Saved recovery code</label>
+        <input id="open-recovery-code" type="password" required maxlength="100" spellcheck="false" autocomplete="off">
+        <button type="submit">Open recovery file</button>
+        <button id="clear-open-recovery" type="button">Clear recovery details</button>
+      </form>
+      <div id="open-recovery-result" class="callout" hidden>
+        <label for="opened-recovery-token">Recovered Cashu token</label>
+        <textarea id="opened-recovery-token" readonly rows="4" spellcheck="false" autocomplete="off"></textarea>
+        <button id="copy-opened-token" type="button">Copy recovered token</button>
+      </div>
     </section>
 
     <section id="member" hidden>
