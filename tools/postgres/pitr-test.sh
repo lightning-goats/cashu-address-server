@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 pg_bin=$(realpath "${1:?Pass the directory containing PostgreSQL binaries}")
+mode=${2:-}
+[[ -z "$mode" || "$mode" == --journal ]]
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$here/../.."
 umask 077
 root=$(mktemp -d)
+touch "$root/.cas-pitr-fixture"
 cleanup() {
     "$pg_bin/pg_ctl" -D "$root/isolated/db" -m immediate -w stop >/dev/null 2>&1 || true
     "$pg_bin/pg_ctl" -D "$root/primary" -m immediate -w stop >/dev/null 2>&1 || true
@@ -31,6 +34,11 @@ with open(Path(root) / "primary/postgresql.conf", "a") as config:
     config.write("archive_command=" + quote(archive) + "\n")
 PY
 "$pg_bin/pg_ctl" -D "$root/primary" -l "$root/primary.log" -w start >/dev/null
+if [[ "$mode" == --journal ]]; then
+    CAS_TEST_PITR_ROOT="$root" CAS_TEST_PITR_PG_BIN="$pg_bin" CAS_TEST_PITR_USER="$owner" \
+        cargo test --locked --test enrollment claimant_reconciles_physical_restore -- --ignored --exact --nocapture
+    exit
+fi
 cargo build --locked
 target_dir=$(cargo metadata --no-deps --locked --format-version=1 |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')

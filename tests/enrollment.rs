@@ -833,6 +833,61 @@ fn fixture_sign_blinds<'a>(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
+    recovery_scenario(pool, None).await;
+}
+
+struct PhysicalRecovery {
+    root: std::path::PathBuf,
+    pg_bin: std::path::PathBuf,
+    user: String,
+}
+
+impl PhysicalRecovery {
+    async fn step(&self, action: &str) {
+        let mut command = std::process::Command::new("bash");
+        command
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tools/postgres/journal-pitr-step.sh"
+            ))
+            .args([action, &self.user])
+            .arg(&self.root)
+            .arg(&self.pg_bin);
+        let status = tokio::task::spawn_blocking(move || command.status())
+            .await
+            .unwrap()
+            .expect("start the disposable PITR fixture step");
+        assert!(status.success(), "disposable PITR step failed: {action}");
+    }
+
+    async fn connect(&self, socket: &str, port: u16) -> PgPool {
+        PgPool::connect_with(
+            sqlx::postgres::PgConnectOptions::new()
+                .socket(self.root.join(socket))
+                .port(port)
+                .username(&self.user)
+                .database("postgres"),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "run tools/postgres/pitr-test.sh /path/to/pg/bin --journal"]
+async fn claimant_reconciles_physical_restore() {
+    let fixture = PhysicalRecovery {
+        root: std::env::var_os("CAS_TEST_PITR_ROOT").unwrap().into(),
+        pg_bin: std::env::var_os("CAS_TEST_PITR_PG_BIN").unwrap().into(),
+        user: std::env::var("CAS_TEST_PITR_USER").unwrap(),
+    };
+    assert!(fixture.root.join(".cas-pitr-fixture").is_file());
+    let pool = fixture.connect("primary-sock", 5432).await;
+    sqlx::migrate!().run(&pool).await.unwrap();
+    recovery_scenario(pool, Some(fixture)).await;
+}
+
+async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     use std::{
         collections::BTreeMap,
         os::unix::fs::DirBuilderExt,
@@ -1070,6 +1125,10 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         .apply_route(&challenge(&url), &auth, &body, time)
         .await
         .unwrap();
+    if let Some(fixture) = &physical {
+        fixture.step("checkpoint").await;
+    }
+    let time = now();
     let delivery_signer = nostr::Keys::generate();
     let receipt_signer = nostr::Keys::generate();
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
@@ -1513,31 +1572,20 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     assert!(!delivery.run_one().await.unwrap());
     server.abort();
 
-    // Restore the enrollment snapshot into an isolated database namespace
-    // without any payment, outbox, or proof rows from the original lineage.
-    const SCHEMA: &str = "stale_cas_backup";
-    sqlx::query("CREATE SCHEMA stale_cas_backup")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let restore_db = sqlx::postgres::PgPoolOptions::new()
-        .connect_with(
-            pool.connect_options()
-                .as_ref()
-                .clone()
-                .options([("search_path", SCHEMA)]),
-        )
-        .await
-        .unwrap();
-    sqlx::migrate!().run(&restore_db).await.unwrap();
-    sqlx::raw_sql(
-        "INSERT INTO account SELECT * FROM public.account;
-         INSERT INTO address SELECT * FROM public.address;
-         INSERT INTO wallet_route SELECT * FROM public.wallet_route",
-    )
-    .execute(&restore_db)
-    .await
-    .unwrap();
+    let restore_db =
+        if let Some(fixture) = &physical {
+            pool.close().await;
+            fixture.step("restore").await;
+            let restored = fixture.connect("isolated/sock", 55432).await;
+            let enrollment: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM wallet_route), (SELECT count(*) FROM personal_payment)",
+        ).fetch_one(&restored).await.unwrap();
+            assert_eq!(enrollment, (1, 0));
+            restored
+        } else {
+            // Keep the usual integration suite independent of native replication utilities.
+            restore_enrollment_fixture(&pool).await
+        };
     let restored_store = || {
         PaymentStore::new(
             restore_db.clone(),
@@ -1669,7 +1717,44 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     .unwrap();
     assert!(restored_receipts.run_one().await.unwrap());
     assert_eq!(restored_receipt_relay.0.lock().unwrap()[0].id, receipt.id);
+    let totals: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM personal_payment WHERE paid_at IS NOT NULL),
+                (SELECT count(*) FROM personal_issuance),
+                (SELECT count(*) FROM personal_payment_job WHERE kind='issue' AND finished_at IS NULL)",
+    ).fetch_one(&restore_db).await.unwrap();
+    assert_eq!(totals, (1, 1, 0));
     restore_db.close().await;
+    if physical.is_some() {
+        println!(
+            "Physical recovery reconciled one paid operation, reproduced its original proofs and zap receipt, and made no replacement issuance."
+        );
+    }
+}
+
+async fn restore_enrollment_fixture(pool: &PgPool) -> PgPool {
+    const SCHEMA: &str = "stale_cas_backup";
+    sqlx::query("CREATE SCHEMA stale_cas_backup")
+        .execute(pool)
+        .await
+        .unwrap();
+    let restored = PgPool::connect_with(
+        pool.connect_options()
+            .as_ref()
+            .clone()
+            .options([("search_path", SCHEMA)]),
+    )
+    .await
+    .unwrap();
+    sqlx::migrate!().run(&restored).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO account SELECT * FROM public.account;
+         INSERT INTO address SELECT * FROM public.address;
+         INSERT INTO wallet_route SELECT * FROM public.wallet_route",
+    )
+    .execute(&restored)
+    .await
+    .unwrap();
+    restored
 }
 
 #[sqlx::test]
