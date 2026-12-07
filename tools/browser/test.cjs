@@ -100,8 +100,62 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.equal((await context.request.get(origin + "/@" + handle)).status(), 404);
         const after = await (await context.request.get(origin + "/.well-known/nostr.json?name=" + handle)).json();
         assert.deepEqual(after.names, {"synthetic-legacy": directory.names["synthetic-legacy"]});
+
+        let order;
+        const fixtureActions = {
+            open: "orders", status: "order-status", entitlement: "entitlement", alias: "alias",
+        };
+        await page.route(origin + "/api/v1/membership/**", async (route) => {
+            const request = route.request();
+            const url = new URL(request.url());
+            const action = url.pathname.split("/").pop();
+            if (action === "catalog") {
+                await route.fulfill({json: {accepting_orders: true, amount_sat: 1000, term_seconds: 86400}});
+                return;
+            }
+            const payload = request.postDataJSON();
+            if (action === "challenge") {
+                const target = fixtureActions[payload.action];
+                assert.ok(target);
+                await route.fulfill({json: {sign_url: origin + "/api/v1/membership/" + target + "?challenge=" + "A".repeat(43)}});
+                return;
+            }
+            assert.match(request.headers().authorization, /^Nostr /);
+            if (action === "entitlement") {
+                await route.fulfill({json: {member: null, aliases: [], recent_orders: []}});
+            } else if (action === "orders") {
+                assert.equal(payload.rail, "cashu");
+                assert.equal(payload.alias, "fixture-member");
+                order = {
+                    operation: payload.operation, rail: "cashu", amount_sat: 1000, alias: payload.alias,
+                    checkout: "https://checkout.example.com/checkout/" + payload.operation,
+                    expires_unix: Math.floor(Date.now() / 1000) + 600,
+                    settled_unix: null, granted_until_unix: null,
+                };
+                await route.fulfill({json: order});
+            } else if (action === "order-status") {
+                assert.equal(payload.operation, order.operation);
+                await route.fulfill({json: {...order, checkout: null, alias_activated: true,
+                    settled_unix: order.expires_unix - 60, granted_until_unix: order.expires_unix + 86400}});
+            } else {
+                await route.abort();
+            }
+        });
+        await page.goto(origin + "/cas/member");
+        await page.getByRole("heading", {name: "Membership", exact: true}).waitFor();
+        await page.getByRole("button", {name: "Sign to view membership"}).click();
+        await page.getByText("Free plan", {exact: true}).waitFor();
+        await page.getByLabel("Payment method").selectOption("cashu");
+        await page.getByLabel("Name to reserve with this order (optional)").fill("fixture-member");
+        await page.getByRole("button", {name: "Sign to open checkout"}).click();
+        const walletLink = page.getByRole("link", {name: "Open Cashu checkout"});
+        await walletLink.waitFor();
+        assert.equal(await walletLink.getAttribute("href"), order.checkout);
+        await page.getByRole("button", {name: "Sign to check status"}).click();
+        await page.getByText(/Payment confirmed/).waitFor();
+        assert.ok(await walletLink.isHidden());
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed setup, camera-file QR scan, payment QR rendering, opt-out, legacy NIP-05 and private inbox.");
+        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox and the Member checkout UI with a synthetic API response.");
     } finally {
         await browser.close();
     }

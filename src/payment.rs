@@ -254,7 +254,9 @@ impl PaymentStore {
         let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
         // Serialize with wallet rotation, suspension, and address activation changes.
         let active: Option<bool> = sqlx::query_scalar(
-            "SELECT a.active AND u.suspended_at IS NULL FROM address a
+            "SELECT u.suspended_at IS NULL AND EXISTS (
+                SELECT 1 FROM payable_address p WHERE p.domain = a.domain AND p.name = a.name
+             ) FROM address a
              JOIN account u ON u.pubkey = a.owner WHERE a.domain = $1 AND a.name = $2
              AND a.owner = $3 FOR SHARE OF a, u",
         )

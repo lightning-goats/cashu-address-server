@@ -52,18 +52,12 @@ export CAS_DB_SOCKET="$root" CAS_DB_USER=cas_test CAS_DB_NAME=postgres \
     CAS_ORIGIN="https://localhost:$port" CAS_EDGE_ENDPOINT="$root/sockets/web.sock" \
     CAS_INBOX_ENDPOINT="$root/sockets/inbox.sock"
 "$binary" migrate
-psql -h "$root" -U cas_test -d postgres -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-CREATE ROLE cas_web LOGIN;
-CREATE ROLE cas_claimant LOGIN;
-CREATE ROLE cas_inbox LOGIN;
-CREATE ROLE cas_delivery LOGIN;
-CREATE ROLE cas_signer LOGIN;
-SQL
+psql -h "$root" -U cas_test -d postgres -v ON_ERROR_STOP=1 -f "$project/deploy/native/create-db.sql" >/dev/null
 psql -h "$root" -U cas_test -d postgres -f "$project/deploy/native/roles.sql" >/dev/null 2>&1
 CAS_DB_USER=cas_inbox "$binary" inbox &
 inbox_pid=$!
 CAS_DB_USER=cas_web CAS_ENROLLMENT_ENABLED=yes CAS_PUBLIC_PAGES_ENABLED=yes CAS_LEGACY_NIP05_FILE="$root/legacy.json" \
-    CAS_INBOX_UPSTREAM="$CAS_INBOX_ENDPOINT" "$binary" serve &
+    CAS_INBOX_UPSTREAM="$CAS_INBOX_ENDPOINT" CAS_MEMBERSHIP_UPSTREAM="$root/sockets/membership.sock" "$binary" serve &
 edge_pid=$!
 
 cat > "$root/nginx.conf" <<NGINX

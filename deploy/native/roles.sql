@@ -3,8 +3,14 @@
 \set ON_ERROR_STOP on
 BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics;
+GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member;
 GRANT SELECT ON cas_operator_summary TO cas_metrics;
+GRANT SELECT ON payable_address TO cas_web, cas_claimant;
+GRANT SELECT (pubkey, suspended_at) ON account TO cas_member;
+GRANT SELECT (domain, name, owner, kind) ON address TO cas_member;
+GRANT INSERT ON membership_alias TO cas_member;
+GRANT SELECT, INSERT, UPDATE ON membership_term, membership_order TO cas_member;
+GRANT SELECT, INSERT, UPDATE, DELETE ON membership_name_hold TO cas_member;
 
 GRANT INSERT ON account TO cas_web;
 GRANT SELECT (pubkey, suspended_at), UPDATE (created_at) ON account TO cas_web, cas_claimant;
@@ -15,7 +21,7 @@ GRANT INSERT ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, public_request) ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, key_id, nonce, encrypted_request) ON wallet_route TO cas_claimant;
 GRANT SELECT, INSERT, UPDATE ON public_profile TO cas_web;
-GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox;
+GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox, cas_member;
 
 GRANT SELECT, INSERT, UPDATE ON personal_payment TO cas_claimant;
 GRANT SELECT (operation, domain, paid_at) ON personal_payment TO cas_delivery, cas_signer;

@@ -43,6 +43,7 @@ test_socket() {
     done
     [[ -S "$socket" && "$(stat -c %a -- "$socket")" == 660 ]]
     [[ "$(curl --noproxy '*' --unix-socket "$socket" -sS -o /dev/null -w '%{http_code}' http://cas/healthz)" == 204 ]]
+    [[ "$(curl --noproxy '*' --unix-socket "$socket" -sS -o /dev/null -w '%{http_code}' http://cas/api/v1/membership/catalog)" == 404 ]]
     [[ "$(curl --noproxy '*' --unix-socket "$socket" -sS -X POST -o "$root/challenge.json" -w '%{http_code}' http://cas/api/v1/account/challenge)" == "$2" ]]
     kill "$server_pid"
     wait "$server_pid" || true

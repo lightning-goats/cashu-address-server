@@ -205,9 +205,9 @@ async fn lookup(State(state): State<Arc<PublicProfiles>>, RawQuery(query): RawQu
     {
         let name = name.into_owned();
         let result = sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT a.owner FROM address a JOIN public_profile p USING (owner, domain)
+            "SELECT a.owner FROM payable_address a JOIN public_profile p USING (owner, domain)
              JOIN account u ON a.owner = u.pubkey WHERE a.name = $1 AND a.domain = $2
-                 AND a.active AND p.publish_nip05 AND u.suspended_at IS NULL",
+                 AND p.publish_nip05 AND u.suspended_at IS NULL",
         )
         .bind(&name)
         .bind(&state.domain)
@@ -239,11 +239,11 @@ async fn load_payment(
     }
     sqlx::query_as::<_, PublicPayment>(
         "SELECT p.display_name, p.about, p.website, r.public_request AS direct_request
-         FROM address a JOIN public_profile p USING (owner, domain)
+         FROM payable_address a JOIN public_profile p USING (owner, domain)
          JOIN account u ON a.owner = u.pubkey
          JOIN LATERAL (SELECT public_request FROM wallet_route WHERE owner = a.owner AND domain = a.domain
                        ORDER BY version DESC LIMIT 1) r ON true
-         WHERE a.name = $1 AND a.domain = $2 AND a.active AND p.visible AND u.suspended_at IS NULL",
+         WHERE a.name = $1 AND a.domain = $2 AND p.visible AND u.suspended_at IS NULL",
     ).bind(name).bind(&state.domain).fetch_optional(&state.db).await
 }
 

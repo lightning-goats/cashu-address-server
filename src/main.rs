@@ -4,7 +4,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 
 use cashu_address_server::{
     enrollment::Enrollment,
-    inbox, lnurl,
+    inbox, lnurl, membership,
     payment::{MintInvoicePolicy, PaymentStore},
     profile::{self, LegacyDirectory},
     proof_state::PublicMintStatus,
@@ -54,8 +54,9 @@ async fn run() -> Result<(), &'static str> {
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
         Some("report") => operator_report().await,
         Some("recover-record") => recovery_import().await,
+        Some("membership") => membership_service().await,
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report or recover-record command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record or membership command",
         ),
     }
 }
@@ -118,6 +119,9 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
         router = router.merge(inbox::edge_router(std::path::Path::new(&path))?);
+    }
+    if let Some(path) = env::var_os("CAS_MEMBERSHIP_UPSTREAM") {
+        router = router.merge(membership::http::edge_router(std::path::Path::new(&path))?);
     }
     if matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes")) {
         let registry = match env::var_os("CAS_LEGACY_NIP05_FILE") {
@@ -230,11 +234,7 @@ fn mint_invoice_policy() -> Result<MintInvoicePolicy, &'static str> {
         .ok()
         .and_then(|key| key.parse().ok())
         .ok_or("CAS_INVOICE_KEY must contain a mint invoice public key")?;
-    let currency = match env::var("CAS_NETWORK").as_deref() {
-        Ok("bitcoin") => lightning_invoice::Currency::Bitcoin,
-        Ok("regtest") => lightning_invoice::Currency::Regtest,
-        _ => return Err("CAS_NETWORK must select bitcoin or regtest"),
-    };
+    let currency = currency()?;
     let max_lifetime = integer("CAS_INVOICE_MAX_AGE_SECS")?;
     if !(60..=86_400).contains(&max_lifetime) {
         return Err("CAS_INVOICE_MAX_AGE_SECS is outside the supported range");
@@ -249,6 +249,79 @@ fn mint_invoice_policy() -> Result<MintInvoicePolicy, &'static str> {
         now,
         max_lifetime,
     })
+}
+
+fn currency() -> Result<lightning_invoice::Currency, &'static str> {
+    match env::var("CAS_NETWORK").as_deref() {
+        Ok("bitcoin") => Ok(lightning_invoice::Currency::Bitcoin),
+        Ok("regtest") => Ok(lightning_invoice::Currency::Regtest),
+        _ => Err("CAS_NETWORK must select bitcoin or regtest"),
+    }
+}
+
+async fn membership_service() -> Result<(), &'static str> {
+    if !matches!(env::var("CAS_MEMBERSHIP_ENABLED").as_deref(), Ok("yes")) {
+        return Err("membership service disabled");
+    }
+    let admission_enabled = match env::var("CAS_MEMBER_ADMISSION_ENABLED").as_deref() {
+        Ok("yes") => true,
+        Ok("no") | Err(env::VarError::NotPresent) => false,
+        _ => return Err("CAS_MEMBER_ADMISSION_ENABLED must be yes or no"),
+    };
+    let catalog = membership::Catalog {
+        admission_enabled,
+        amount_sat: i64::try_from(integer("CAS_MEMBER_PRICE_SAT")?)
+            .map_err(|_| "invalid Member price")?,
+        term_seconds: i32::try_from(integer("CAS_MEMBER_TERM_SECONDS")?)
+            .map_err(|_| "invalid Member term")?,
+        grace_seconds: i32::try_from(integer("CAS_MEMBER_GRACE_SECONDS")?)
+            .map_err(|_| "invalid Member grace")?,
+        alias_limit: i32::try_from(integer("CAS_MEMBER_ALIAS_LIMIT")?)
+            .map_err(|_| "invalid Member alias limit")?,
+        checkout_seconds: integer("CAS_MEMBER_CHECKOUT_SECONDS")?,
+    };
+    let merchant = private_client(
+        "CAS_MERCHANT_PRIVATE_ORIGIN",
+        "merchant-ca",
+        "merchant-client",
+        "merchant-token",
+    )?;
+    let invoice_key = env::var("CAS_MEMBER_INVOICE_KEY")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .ok_or("invalid Member invoice public key")?;
+    let service = Arc::new(
+        membership::MemberService::new(
+            database().await?,
+            url("CAS_ORIGIN")?,
+            merchant,
+            catalog,
+            url("CAS_MERCHANT_CHECKOUT_ORIGIN")?,
+            invoice_key,
+            currency()?,
+        )
+        .map_err(|_| "invalid membership configuration")?,
+    );
+    let listener = bind("CAS_MEMBERSHIP_ENDPOINT")?;
+    let worker = service.clone();
+    let polling = tokio::spawn(async move {
+        loop {
+            for _ in 0..4 {
+                let Ok(now) = membership::unix_now() else {
+                    break;
+                };
+                if !matches!(worker.poll_one(now).await, Ok(true)) {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    });
+    let result = axum::serve(listener, membership::http::router(service))
+        .await
+        .map_err(|_| "membership HTTP listener failed");
+    polling.abort();
+    result
 }
 
 async fn recovery_import() -> Result<(), &'static str> {

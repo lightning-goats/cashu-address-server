@@ -1,5 +1,5 @@
 # Place before the broader PostgreSQL local rules. Review on lg1 first.
-local cashu_address cas_migrate,cas_web,cas_claimant,cas_inbox,cas_delivery,cas_signer,cas_metrics peer
+local cashu_address cas_migrate,cas_web,cas_claimant,cas_inbox,cas_delivery,cas_signer,cas_metrics,cas_member peer
 local cashu_address all reject
 host cashu_address all 0.0.0.0/0 reject
 host cashu_address all ::/0 reject

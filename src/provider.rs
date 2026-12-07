@@ -72,11 +72,11 @@ impl PrivateHttp {
         })
     }
 
-    async fn get<R: DeserializeOwned>(&self, path: &str) -> Result<R, ProviderError> {
+    pub(crate) async fn get<R: DeserializeOwned>(&self, path: &str) -> Result<R, ProviderError> {
         self.send::<(), R>(Method::GET, path, None).await
     }
 
-    async fn send<T: Serialize + ?Sized, R: DeserializeOwned>(
+    pub(crate) async fn send<T: Serialize + ?Sized, R: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
