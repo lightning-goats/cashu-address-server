@@ -15,7 +15,7 @@ use cashu_address_server::{
     enrollment::Enrollment,
     inbox::{self, Inbox},
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
-    payment::PaymentStore,
+    payment::{PaymentError, PaymentJobKind, PaymentStore},
     profile::{self, LegacyDirectory},
     proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
@@ -309,9 +309,9 @@ fn redeem_export(
 async fn native_application_against_disposable_mint() {
     let root_buf = std::env::var_os("CAS_TEST_MINT_ROOT").unwrap();
     let root = Path::new(&root_buf);
-    let pool = PgPool::connect(&std::env::var("CAS_TEST_NATIVE_DATABASE").unwrap())
-        .await
-        .unwrap();
+    let database = std::env::var("CAS_TEST_NATIVE_DATABASE").unwrap();
+    let pool = PgPool::connect(&database).await.unwrap();
+    let worker_pool = PgPool::connect(&database).await.unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
     let configured_relays = vec![RELAY.parse().unwrap()];
     let enrollment = Arc::new(
@@ -341,36 +341,45 @@ async fn native_application_against_disposable_mint() {
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
     let delivery_key = PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap();
     let receipt_key_material = PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap();
-    let store = PaymentStore::new(
-        pool.clone(),
-        enrollment.clone(),
-        "fixture".into(),
-        &[23; 32],
-    )
-    .unwrap()
-    .with_publication(
-        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
-        Some((
-            PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
-            receipt_key,
-        )),
-    )
-    .unwrap();
+    let payment_store = |pool| {
+        PaymentStore::new(pool, enrollment.clone(), "fixture".into(), &[23; 32])
+            .unwrap()
+            .with_publication(
+                PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+                Some((
+                    PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
+                    receipt_key,
+                )),
+            )
+            .unwrap()
+    };
+    let store = payment_store(pool.clone());
+    let interrupted_worker = payment_store(worker_pool.clone());
+    let retry_store = payment_store(worker_pool);
     let journal_listener = UnixListener::bind(root.join("journal.sock")).unwrap();
     let journal = recovery::router(Arc::new(
         RecoveryReceiver::new(root.join("journal"), journal_token.trim()).unwrap(),
     ));
     let journal_task =
         tokio::spawn(async move { axum::serve(journal_listener, journal).await.unwrap() });
+    let invoice_key = std::env::var("CAS_TEST_INVOICE_KEY")
+        .unwrap()
+        .parse()
+        .unwrap();
     let claimant = QuoteService::new(
         store,
+        mint.clone(),
+        journal_client.clone(),
+        Currency::Bitcoin,
+        invoice_key,
+        1000,
+    );
+    let retry_worker = QuoteService::new(
+        retry_store,
         mint,
         journal_client,
         Currency::Bitcoin,
-        std::env::var("CAS_TEST_INVOICE_KEY")
-            .unwrap()
-            .parse()
-            .unwrap(),
+        invoice_key,
         1000,
     );
     let policy = PayPolicy::new(
@@ -763,41 +772,88 @@ async fn native_application_against_disposable_mint() {
         pending_keysets().await,
         [(0, 0, i64::try_from(payment_count - issued).unwrap())]
     );
+    let stale_lease = interrupted_worker
+        .lease(PaymentJobKind::Issue)
+        .await
+        .unwrap()
+        .unwrap();
+    let expired = sqlx::query(
+        "UPDATE personal_payment_job SET lease_until = clock_timestamp() - interval '1 second'
+         WHERE operation = $1 AND kind = 'issue'",
+    )
+    .bind(stale_lease.operation())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+    let mut ready = 0;
+    for _ in 0..12 {
+        ready = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM personal_payment_job
+             WHERE kind = 'issue' AND finished_at IS NULL AND next_attempt_at <= clock_timestamp()
+             AND (lease_until IS NULL OR lease_until <= clock_timestamp())",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if ready >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(ready >= 2);
+
     let mut partial_held = false;
+    let mut shared_batch = false;
     for _ in 0..30 {
-        match routes.claimant.issue_one().await {
-            Ok(true) => {
-                issued += 1;
-                if issued == payment_count {
-                    break;
-                }
-            }
-            Ok(false) => tokio::time::sleep(Duration::from_secs(1)).await,
-            Err(QuoteError::Provider(ProviderError::Malformed)) if !partial_held => {
-                let operation: uuid::Uuid = fs::read_to_string(root.join("partial-restore-sent"))
-                    .unwrap()
-                    .parse()
+        let (first, second) = tokio::join!(routes.claimant.issue_one(), retry_worker.issue_one());
+        if matches!(first, Ok(false)) && matches!(second, Ok(false)) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        } else if !matches!(first, Ok(false)) && !matches!(second, Ok(false)) {
+            shared_batch = true;
+        }
+        for result in [first, second] {
+            match result {
+                Ok(true) => issued += 1,
+                Ok(false) => {}
+                Err(QuoteError::Provider(ProviderError::Malformed)) if !partial_held => {
+                    let operation: uuid::Uuid =
+                        fs::read_to_string(root.join("partial-restore-sent"))
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                    let held: bool = sqlx::query_scalar(
+                        "SELECT NOT EXISTS (SELECT 1 FROM personal_issuance WHERE operation = $1)
+                         AND NOT EXISTS (SELECT 1 FROM personal_payment_job
+                                         WHERE operation = $1 AND kind = 'private_delivery')",
+                    )
+                    .bind(operation)
+                    .fetch_one(&pool)
+                    .await
                     .unwrap();
-                let held: bool = sqlx::query_scalar(
-                    "SELECT NOT EXISTS (SELECT 1 FROM personal_issuance WHERE operation = $1)
-                     AND NOT EXISTS (SELECT 1 FROM personal_payment_job
-                                     WHERE operation = $1 AND kind = 'private_delivery')",
-                )
-                .bind(operation)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-                assert!(held);
-                partial_held = true;
+                    assert!(held);
+                    partial_held = true;
+                }
+                Err(error) => panic!("Unexpected issuance retry error: {error:?}"),
             }
-            Err(error) => panic!("Unexpected issuance retry error: {error:?}"),
+        }
+        if issued == payment_count {
+            break;
         }
     }
+    assert!(shared_batch);
     assert!(partial_held);
     assert_eq!(issued, payment_count);
     assert!(!routes.claimant.issue_one().await.unwrap());
     assert!(pending_keysets().await.is_empty());
     assert!(root.join("lost-issuance-restored").is_file());
+    assert_eq!(
+        interrupted_worker.defer(&stale_lease, 0).await,
+        Err(PaymentError::Conflict)
+    );
+    println!(
+        "Two claimants sharing PostgreSQL completed the queue. The old worker's expired lease could not reschedule reclaimed work."
+    );
     println!(
         "The claimant rejected a partial NUT-09 response before saving proofs or queueing delivery, then accepted the complete original response."
     );
