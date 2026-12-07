@@ -12,17 +12,42 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
+from unittest.mock import patch
 
 import bolt11
 from coincurve import PrivateKey, PublicKeyXOnly
 import httpx
 from mnemonic import Mnemonic
 
+import mint_acceptance
 from direct_issuance import FACE, FEE_PPK, NET, QUOTE_PATH, redeem
 from mint_acceptance import Fixture, PROJECT_TOKEN, TEST_SIGNER, expect, start_mint
 
 PROJECT = Path(__file__).resolve().parents[2]
 PRIVATE = "/private/cas/v1/"
+SHORT_EXPIRY_SECONDS = 10
+
+
+def short_first_payment_invoice():
+    original = mint_acceptance.invoice
+    shortened = False
+
+    def issue(sats, **kwargs):
+        nonlocal shortened
+        signed, preimage = original(sats, **kwargs)
+        if shortened or sats != FACE or kwargs.get("digest") is None:
+            return signed, preimage
+        decoded = bolt11.decode(signed)
+        tags = bolt11.Tags([
+            bolt11.Tag(bolt11.TagChar.expire_time, SHORT_EXPIRY_SECONDS)
+            if tag.char == bolt11.TagChar.expire_time else tag
+            for tag in decoded.tags
+        ])
+        invoice = bolt11.Bolt11(decoded.currency, decoded.date, tags, decoded.amount_msat)
+        shortened = True
+        return bolt11.encode(invoice, private_key=TEST_SIGNER), preimage
+
+    return patch.object(mint_acceptance, "invoice", issue)
 
 
 class Adapter(BaseHTTPRequestHandler):
@@ -77,10 +102,11 @@ class Adapter(BaseHTTPRequestHandler):
         if confirmation.is_file() and not recorded.exists():
             payment_hashes = confirmation.read_text().splitlines()
             assert set(payment_hashes) == {quote["payment_hash"] for _, quote in server.quotes.values()}
+            settled_at = int(time.time())
             for payment_hash in payment_hashes:
                 server.reserve.paid.add(payment_hash)
-                server.settled_at[payment_hash] = int(time.time())
-            recorded.touch()
+                server.settled_at[payment_hash] = settled_at
+            recorded.write_text(str(settled_at))
 
     def handle_request(self, raw):
         server = self.server
@@ -228,6 +254,7 @@ def run(support, test_binary, pg_bin):
         (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
         (root / "project-quote-token").write_text(PROJECT_TOKEN)
         subprocess.run([PROJECT / "tools/private-tls/credentials.sh", root], check=True)
+        stack.enter_context(short_first_payment_invoice())
         reserve = stack.enter_context(Fixture(root / "reserve.sock"))
         stack.enter_context(background(reserve))
         balance_before = reserve.balance
@@ -266,6 +293,10 @@ def run(support, test_binary, pg_bin):
             payments = json.loads((root / "wallets.json").read_text())
             assert len(payments) == len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
             assert set(server.issued) == set(server.quotes)
+            _, first_quote = next(iter(server.quotes.values()))
+            first_invoice = bolt11.decode(first_quote["request"])
+            assert first_invoice.expiry == SHORT_EXPIRY_SECONDS
+            assert server.settled_at[first_invoice.payment_hash] > first_invoice.date + first_invoice.expiry
             receipt = json.loads((root / "receipt.json").read_text())
             serialized = json.dumps([
                 0, receipt["pubkey"], receipt["created_at"], receipt["kind"], receipt["tags"], receipt["content"],

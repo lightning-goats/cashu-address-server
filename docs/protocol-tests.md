@@ -48,7 +48,10 @@ reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
 The fixture closes the claimant's private mint connections without responding
-while the reserve records settlement for all three admitted invoices. A new
+while the reserve records settlement for all three admitted invoices. The
+first invoice has a signed 10-second expiry. The reserve records payment
+after that expiry, and the test compares the recovered payment's stored
+settlement time with the expiry of the original BOLT11. A new
 invoice callback returns the temporary-unavailability error. After three
 failed attempts, the breaker refuses a fourth without contacting the mint.
 An exact signed zap retry still returns its stored invoice. The public
