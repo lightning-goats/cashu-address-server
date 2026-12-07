@@ -200,9 +200,16 @@ operation and original proof set.
   and continued legacy resolution during a CAS outage.
 - `tools/postgres/test.sh` checks migrations, legacy reservations, role
   restrictions and application behavior using disposable PostgreSQL.
-- `tools/ingress/test-units.sh` validates systemd syntax with an existing
-  executable. The real unit manager, identities, boot ordering and egress
-  policy are verified on the intended hosts during staging.
+- `tools/ingress/test-units.sh` validates service, timer, and slice syntax
+  with an existing executable.
+- `tools/ingress/test-socket-acl.sh` starts the native edge twice using
+  disposable numeric identities. It checks that the proxy's supplementary
+  group connects to the mode-0660 socket without write access to the socket
+  directory, an unrelated identity is denied, and the server refuses a
+  group-writable directory. The fixture requires noninteractive sudo for
+  temporary directory ownership and to drop privileges with `setpriv`.
+  The real unit manager, host identities, boot ordering, and egress policy
+  still require staging on the intended hosts.
 - The PostgreSQL roles and Nginx includes are templates for the operators'
   effective configuration. Stage and verify actual role grants, lease
   processing and proxy access using fixture credentials before enabling payment
