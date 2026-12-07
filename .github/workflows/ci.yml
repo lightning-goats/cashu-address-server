@@ -128,3 +128,5 @@ jobs:
           tools/protocol-harness/run.sh fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin
       - name: Rehearse the attended disposable mint
         run: tools/protocol-harness/run.sh --attended-smoke fixture/lightning-goats fixture/nutshell
+      - name: Rehearse signed enrollment and issuance through the attended CAS stack
+        run: tools/protocol-harness/run.sh --attended-cas-smoke fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin

@@ -44,11 +44,43 @@ The hosted `stock-locked-qr` workflow verifies the released APK, creates an offl
 4. From a compatible sender wallet pay A's public direct request with funds already at the mint. Record the sender's input and fee and A's actual receipt. Check that CAS creates no invoice or inbox entry for it.
 5. For recovery, leave a separate payment's receiving wallet offline. Export from its CAS inbox, restore the corresponding key into a clean wallet and redeem the export. Reopen the original wallet and verify the same payment adds no value a second time. Record relay eviction and an aged fresh wrap as a separate run when the staging relay can reproduce them.
 
-### Keep a disposable mint running for the attended test
+### Start the disposable CAS stack for the attended test
 
 Use the [pinned protocol harness](protocol-tests.md) and its prepared Nutshell
-virtual environment. Start the mint fixture with an optional loopback port
-for the wallet-facing routes. Leave this terminal open during the test.
+virtual environment. On the disposable test host, have the host owner
+prepare an empty setgid directory, mode `2750`, owned by the unprivileged
+fixture operator and grouped to the staging Nginx workers. Its enclosing
+directories must allow Nginx to traverse to that directory. Keep its path
+short enough for Unix sockets. Run the stack with the approved external
+staging origins and leave this terminal open.
+
+```sh
+tools/protocol-harness/run.sh --attended-cas \
+  /path/to/pinned-goats /path/to/pinned-nutshell /usr/lib/postgresql/16/bin \
+  --origin "$STAGING_CAS" --mint "$STAGING_MINT" --relay "$STAGING_RELAY" \
+  --edge-parent "$STAGING_EDGE_PARENT" --wallet-port 9490
+```
+
+The fixture prints `cas_edge_socket` and `wallet_upstream` when the edge
+and private dependencies are ready. Point the isolated CAS vhost's
+`cas_edge_origin` upstream at the printed Unix socket. Point the mint
+vhost at the printed loopback HTTP upstream. Start the separate staging
+relay with the wallet's request as described below. For zaps, add
+`--receipt-relay "$STAGING_RECEIPT_RELAY"` using an approved separate WSS
+relay that accepts public receipt events. The signer and LNURL zap
+advertisement are enabled together.
+
+This command starts fresh PostgreSQL, the CAS web, claimant, inbox and
+delivery processes, the recovery journal and the disposable mint. The CAS
+processes use the packaged database roles and run as the fixture operator
+with separate disposable credential directories. The private sockets,
+logs and credentials stay in the operator's temporary directory. The
+command discards the stack's state on exit. The
+[native staging procedure](native-staging.md) covers host users, service
+units, permissions and durable state.
+
+To connect a separately provisioned disposable claimant, start only the
+mint fixture with an optional loopback port for the wallet-facing routes.
 
 ```sh
 tools/protocol-harness/run.sh --attended /path/to/pinned-goats /path/to/pinned-nutshell 9490
@@ -67,12 +99,12 @@ staging ingress to the approved CAS and device test sources.
 
 The wallet upstream supports key discovery, proof-state lookup, restore and
 swap. Keep the private quotation and recovery interfaces on the fixture
-host. Once the payer has requested the two separate fixture invoices and the
-receiver is offline, enter `settle 2` in the terminal. The fixture simulates
-reserve settlement for exactly two pending invoices. Wait for a
-`settled_fixture_invoices` count of two and confirmed issuance in CAS before
-reconnecting the receiver. The fixture does not use a Lightning funding
-source. Keep its synthetic invoices in the test environment. Enter `quit`
+host. Once the payer has requested the fixture invoices and the receiver is
+offline, enter `settle COUNT` in the terminal with the total pending invoice
+count, including any zap invoice. For example, enter `settle 2` for two
+ordinary payments. Wait for `settled_fixture_invoices` to match that
+count and confirm issuance in CAS before reconnecting the receiver.
+Use the synthetic invoices only in the test environment. Enter `quit`
 after collecting the evidence to close the listeners and discard the
 disposable mint and recovery data.
 

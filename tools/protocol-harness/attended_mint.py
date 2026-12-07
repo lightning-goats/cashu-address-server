@@ -187,16 +187,20 @@ def run(support, binary, port, mode):
                 raise SystemExit(f"Attended fixture assertion failed at {Path(frame.filename).name}:{frame.lineno}.") from None
             return
         report(**config)
-        for raw in sys.stdin:
-            command = raw.strip()
-            if command == "quit":
-                break
-            match = re.fullmatch(r"settle ([1-8])", command)
-            if not match or not adapter.settlement_requests.empty():
-                report(error="use settle COUNT for 1–8 pending fixture invoices, or quit")
-                continue
-            adapter.settlement_requests.put_nowait(int(match[1]))
-            report(settlement_queued=True)
+        operator_commands(adapter)
+
+
+def operator_commands(adapter):
+    for raw in sys.stdin:
+        command = raw.strip()
+        if command == "quit":
+            break
+        match = re.fullmatch(r"settle ([1-8])", command)
+        if not match or not adapter.settlement_requests.empty():
+            report(error="use settle COUNT for 1–8 pending fixture invoices, or quit")
+            continue
+        adapter.settlement_requests.put_nowait(int(match[1]))
+        report(settlement_queued=True)
 
 
 if __name__ == "__main__":
