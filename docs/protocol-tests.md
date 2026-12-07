@@ -40,6 +40,12 @@ unissued until settlement.
 The native private HTTP client uses fixture mTLS and separate mint and journal
 bearers. The fixture bridge requires a durable CAS journal file before creating
 a quote and translates the private CAS API into requests to the pinned mint.
+The bridge drops the journal acknowledgment for one zap after the
+recovery receiver has persisted its encrypted record. The first callback
+reports temporary unavailability and leaves the operation without an
+invoice. Concurrent exact retries reuse the same journal operation, bytes
+and acknowledgment. The bridge requires the recovered acknowledgment before
+accepting the mint quote request.
 The copied mint fixture recognizes the CAS quote prefix so Nutshell can verify
 the original CAS NUT-20 signature. The funding fixture supplies settlement.
 The bridge checks the submitted outputs against the frozen quote. It is only

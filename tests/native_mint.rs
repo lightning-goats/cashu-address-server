@@ -530,12 +530,34 @@ async fn native_application_against_disposable_mint() {
     }
     let callback = format!("{edge}/lnurlp/{}/callback", names[0]);
     let replay_client = fixture_client("127.0.0.4");
+    let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
+    fs::write(root.join("drop-journal-ack"), "").unwrap();
+    assert_eq!(
+        json_response(
+            replay_client
+                .get(&callback)
+                .query(&[("amount", "15000"), ("nostr", zaps[0].as_str())])
+        )
+        .await,
+        refused
+    );
+    assert!(root.join("journal-ack-dropped").is_file());
+    assert_eq!(fs::read_dir(root.join("journal")).unwrap().count(), 3);
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_payment WHERE zap_event IS NOT NULL
+         AND journal_confirmed_at IS NULL AND invoice IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 1);
     let (first_zap, replayed_zap, second_zap) = tokio::join!(
         payment_invoice(client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
         payment_invoice(replay_client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
         payment_invoice(client.get(&callback), ZAP_MSAT, Some(&zaps[1])),
     );
     assert_eq!(first_zap, replayed_zap);
+    assert!(root.join("journal-ack-restored").is_file());
     invoices.extend([first_zap, second_zap]);
     let payment_count = invoices.len();
     let recorded: Vec<(i64, i64)> = sqlx::query_as(
@@ -563,7 +585,6 @@ async fn native_application_against_disposable_mint() {
     );
 
     let rollback_client = fixture_client("127.0.0.5");
-    let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
     fs::write(&pause, "").unwrap();
     assert!(routes.admission_paused());
     assert!(!routes.invoice_admission_blocked());
@@ -907,6 +928,9 @@ async fn native_application_against_disposable_mint() {
     );
     println!(
         "Concurrent copies of a signed zap shared one BOLT11. The two distinct same-amount zaps each had their own payment hash and verified receipt."
+    );
+    println!(
+        "The recovery journal persisted the original record before its acknowledgment was lost. An exact zap retry recovered that acknowledgment before requesting its first mint quote."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();
