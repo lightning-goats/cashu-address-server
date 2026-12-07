@@ -25,6 +25,13 @@ const OPEN: &str = "/api/v1/membership/orders";
 const STATUS: &str = "/api/v1/membership/order-status";
 const ENTITLEMENT: &str = "/api/v1/membership/entitlement";
 const ALIAS: &str = "/api/v1/membership/alias";
+const PREFERENCES: &str = "/api/v1/membership/preferences";
+const CAMPAIGN: &str = "/api/v1/membership/campaign";
+const REPORT: &str = "/api/v1/membership/report";
+const REPORT_CSV: &str = "/api/v1/membership/report-csv";
+const OVERLAY_CREATE: &str = "/api/v1/membership/overlay-create";
+const OVERLAY_REVOKE: &str = "/api/v1/membership/overlay-revoke";
+const OVERLAY: &str = "/api/v1/membership/overlay";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +40,12 @@ enum Action {
     Status,
     Entitlement,
     Alias,
+    Preferences,
+    Campaign,
+    Report,
+    ReportCsv,
+    OverlayCreate,
+    OverlayRevoke,
 }
 
 impl Action {
@@ -42,6 +55,12 @@ impl Action {
             STATUS => Some(Self::Status),
             ENTITLEMENT => Some(Self::Entitlement),
             ALIAS => Some(Self::Alias),
+            PREFERENCES => Some(Self::Preferences),
+            CAMPAIGN => Some(Self::Campaign),
+            REPORT => Some(Self::Report),
+            REPORT_CSV => Some(Self::ReportCsv),
+            OVERLAY_CREATE => Some(Self::OverlayCreate),
+            OVERLAY_REVOKE => Some(Self::OverlayRevoke),
             _ => None,
         }
     }
@@ -52,6 +71,12 @@ impl Action {
             Self::Status => STATUS,
             Self::Entitlement => ENTITLEMENT,
             Self::Alias => ALIAS,
+            Self::Preferences => PREFERENCES,
+            Self::Campaign => CAMPAIGN,
+            Self::Report => REPORT,
+            Self::ReportCsv => REPORT_CSV,
+            Self::OverlayCreate => OVERLAY_CREATE,
+            Self::OverlayRevoke => OVERLAY_REVOKE,
         }
     }
 }
@@ -74,6 +99,26 @@ struct AliasForm {
     alias: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Period {
+    days: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayForm {
+    campaign: String,
+    goal_sats: i64,
+    hours: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayRevokeForm {
+    id: Uuid,
+}
+
 pub fn router<M: Merchant + 'static>(service: Arc<MemberService<M>>) -> Router {
     Router::new()
         .route(CATALOG, get(catalog::<M>))
@@ -82,6 +127,13 @@ pub fn router<M: Merchant + 'static>(service: Arc<MemberService<M>>) -> Router {
         .route(STATUS, post(signed::<M>))
         .route(ENTITLEMENT, post(signed::<M>))
         .route(ALIAS, post(signed::<M>))
+        .route(PREFERENCES, post(signed::<M>))
+        .route(CAMPAIGN, post(signed::<M>))
+        .route(REPORT, post(signed::<M>))
+        .route(REPORT_CSV, post(signed::<M>))
+        .route(OVERLAY_CREATE, post(signed::<M>))
+        .route(OVERLAY_REVOKE, post(signed::<M>))
+        .route(OVERLAY, get(overlay::<M>))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::map_response(private))
         .with_state(service)
@@ -89,13 +141,25 @@ pub fn router<M: Merchant + 'static>(service: Arc<MemberService<M>>) -> Router {
 
 async fn catalog<M: Merchant>(State(service): State<Arc<MemberService<M>>>) -> Response {
     let catalog = &service.catalog;
+    let creator = service
+        .creator
+        .as_ref()
+        .filter(|plan| plan.admission_enabled)
+        .map(|plan| {
+            json!({
+                "amount_sat": plan.amount_sat, "term_seconds": plan.term_seconds,
+                "grace_seconds": plan.grace_seconds, "campaign_limit": plan.alias_limit,
+            })
+        });
     if !catalog.admission_enabled {
-        return respond(Ok(json!({"plan": "member", "accepting_orders": false})));
+        return respond(Ok(
+            json!({"plan": "member", "accepting_orders": false, "creator_offer": creator}),
+        ));
     }
     respond(Ok(json!({
         "plan": "member", "accepting_orders": true, "unit": "sat", "amount_sat": catalog.amount_sat,
         "term_seconds": catalog.term_seconds, "grace_seconds": catalog.grace_seconds,
-        "alias_limit": catalog.alias_limit, "rails": ["lightning", "cashu"],
+        "alias_limit": catalog.alias_limit, "rails": ["lightning", "cashu"], "creator_offer": creator,
     })))
 }
 
@@ -201,9 +265,57 @@ async fn signed<M: Merchant>(
                 service.claim_alias(&owner, &form.alias).await?;
                 Ok(json!({"alias": form.alias}))
             }
+            Action::Preferences => Ok(json!(service.save_preferences(&owner, parse(body)?).await?)),
+            Action::Campaign => {
+                let form: AliasForm = parse(body)?;
+                service.claim_campaign(&owner, &form.alias).await?;
+                Ok(json!({"campaign":form.alias}))
+            }
+            Action::Report | Action::ReportCsv => {
+                let form: Period = parse(body)?;
+                let rows = service.campaign_report(&owner, form.days).await?;
+                if matches!(action, Action::ReportCsv) {
+                    Ok(json!({"csv":super::creator::csv(&rows)}))
+                } else {
+                    Ok(json!({"utc_days":form.days, "rows":rows}))
+                }
+            }
+            Action::OverlayCreate => {
+                let form: OverlayForm = parse(body)?;
+                let (id, token) = service
+                    .create_overlay(&owner, &form.campaign, form.goal_sats, form.hours)
+                    .await?;
+                Ok(json!({"id":id, "token":token}))
+            }
+            Action::OverlayRevoke => {
+                let form: OverlayRevokeForm = parse(body)?;
+                service.revoke_overlay(&owner, form.id).await?;
+                Ok(json!({"revoked":true}))
+            }
         }
     }
     respond(perform(&service, &uri, &headers, &body).await)
+}
+
+async fn overlay<M: Merchant>(
+    State(service): State<Arc<MemberService<M>>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    match token {
+        Some(token) if uri.query().is_none() && values.next().is_none() => respond(
+            service
+                .overlay_totals(token)
+                .await
+                .map(|totals| json!(totals)),
+        ),
+        _ => respond(Err(MemberError::Missing)),
+    }
 }
 
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, MemberError> {
@@ -258,12 +370,20 @@ pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
         .map_err(|_| "invalid membership socket client")?;
     Ok(Router::new()
         .route("/cas/member", get(crate::site::member_document))
+        .route("/cas/overlay", get(crate::site::overlay_document))
         .route(CATALOG, get(forward))
         .route(CHALLENGE, post(forward))
         .route(OPEN, post(forward))
         .route(STATUS, post(forward))
         .route(ENTITLEMENT, post(forward))
         .route(ALIAS, post(forward))
+        .route(PREFERENCES, post(forward))
+        .route(CAMPAIGN, post(forward))
+        .route(REPORT, post(forward))
+        .route(REPORT_CSV, post(forward))
+        .route(OVERLAY_CREATE, post(forward))
+        .route(OVERLAY_REVOKE, post(forward))
+        .route(OVERLAY, get(forward))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::map_response(private))
         .with_state(client))

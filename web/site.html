@@ -89,6 +89,12 @@
       <p class="lead">Sign with the Nostr account that owns your address. Your Free address and payment inbox remain available after a membership expires.</p>
       <button id="load-member" type="button">Sign to view membership</button>
       <p id="member-state"></p>
+      <ul id="member-notices" aria-label="Membership reminders"></ul>
+      <form id="member-preferences" hidden>
+        <label class="checkbox"><input id="renewal-reminders" type="checkbox"> Show renewal reminders here</label>
+        <label id="creator-reports-option" class="checkbox" hidden><input id="creator-reports-consent" type="checkbox"> Enable aggregate campaign reports</label>
+        <button type="submit">Sign to save preferences</button>
+      </form>
       <ul id="member-aliases" aria-label="Membership aliases"></ul>
       <form id="member-alias-form" hidden>
         <label for="member-alias-name">New alias</label>
@@ -102,11 +108,13 @@
         <button id="open-prior-member-order" type="button">Sign to view order</button>
       </details>
       <form id="member-order-form" hidden>
-        <h2>Prepay for Member</h2>
+        <h2>Prepay for a plan</h2>
+        <label id="member-plan-label" for="member-plan" hidden>Plan</label>
+        <select id="member-plan" hidden><option value="member">Member</option><option value="creator">Creator</option></select>
         <p id="member-price"></p>
         <label for="member-rail">Payment method</label>
         <select id="member-rail"><option value="lightning">Lightning</option><option value="cashu">Cashu</option></select>
-        <label for="member-order-alias">Name to reserve with this order (optional)</label>
+        <label id="member-order-alias-label" for="member-order-alias">Name to reserve with this order (optional)</label>
         <input id="member-order-alias" maxlength="63" autocomplete="off" spellcheck="false">
         <button type="submit" class="primary">Sign to open checkout</button>
       </form>
@@ -121,6 +129,39 @@
           <button id="close-member-order" type="button">Close order view</button>
         </div>
       </section>
+      <section id="creator-tools" hidden>
+        <h2>Creator campaigns</h2>
+        <ul id="creator-campaigns" aria-label="Campaign aliases"></ul>
+        <form id="creator-campaign-form">
+          <label for="creator-campaign-name">Campaign name</label>
+          <input id="creator-campaign-name" required maxlength="63" autocomplete="off" spellcheck="false">
+          <button type="submit">Sign to claim campaign</button>
+        </form>
+        <div id="creator-report-tools" hidden>
+          <label for="creator-report-days">UTC days</label>
+          <input id="creator-report-days" type="number" min="1" max="31" value="7">
+          <div class="actions">
+            <button id="view-creator-report" type="button">Sign to view totals</button>
+            <button id="download-creator-report" type="button">Sign to download CSV</button>
+          </div>
+          <ul id="creator-report" aria-label="Daily campaign totals"></ul>
+          <form id="creator-overlay-form" hidden>
+            <label for="creator-overlay-campaign">Campaign for the OBS goal</label>
+            <select id="creator-overlay-campaign"></select>
+            <label for="creator-overlay-goal">Goal in sats</label>
+            <input id="creator-overlay-goal" type="number" min="1" max="2100000000000000" required>
+            <button type="submit">Create a 24-hour OBS link</button>
+          </form>
+          <label id="creator-overlay-link-label" for="creator-overlay-link" hidden>Private OBS Browser Source URL</label>
+          <input id="creator-overlay-link" readonly hidden>
+          <ul id="creator-overlay-links" aria-label="Active OBS links"></ul>
+        </div>
+      </section>
+    </section>
+
+    <section id="overlay" class="stream-overlay" hidden>
+      <p id="overlay-total" class="stream-total">Campaign goal unavailable</p>
+      <progress id="overlay-progress" aria-label="Campaign goal progress" hidden></progress>
     </section>
 
     <section id="payment" hidden>

@@ -57,3 +57,29 @@ canvas { display: block; width: min(100%, 290px); image-rendering: pixelated; he
 #payment-list li { background: white; border: 1px solid var(--line); padding: .9rem; border-radius: .45rem; }
 #payment-list p { margin: .3rem 0; }
 #status[data-error="true"] { color: #942b1a; }
+
+body.overlay-view {
+    background: transparent;
+}
+.overlay-view .top, .overlay-view .skip {
+    display: none;
+}
+.stream-overlay {
+    background: #15241f;
+    border: 1px solid #3b5b4e;
+    border-radius: 1rem;
+    color: #f6fff9;
+    margin: 0;
+    max-width: 34rem;
+    padding: 1.15rem 1.4rem;
+}
+.stream-total {
+    font-size: clamp(1.1rem, 5vw, 2.3rem);
+    font-weight: 700;
+    margin: 0 0 .5rem;
+}
+.stream-overlay progress {
+    accent-color: #9decac;
+    height: 1rem;
+    width: 100%;
+}

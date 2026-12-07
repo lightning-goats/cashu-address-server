@@ -16,6 +16,7 @@ use crate::{
     quote::ProviderError,
 };
 
+pub mod creator;
 pub mod http;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
@@ -24,6 +25,21 @@ pub mod http;
 pub enum Rail {
     Lightning,
     Cashu,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum Plan {
+    #[default]
+    Member,
+    Creator,
+}
+
+impl Plan {
+    fn is_member(&self) -> bool {
+        *self == Self::Member
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,11 +75,23 @@ pub struct Catalog {
     pub checkout_seconds: u64,
 }
 
+impl Catalog {
+    fn valid(&self) -> bool {
+        (1..=1_000_000).contains(&self.amount_sat)
+            && (86_400..=31_622_400).contains(&self.term_seconds)
+            && (0..=2_592_000).contains(&self.grace_seconds)
+            && (1..=10).contains(&self.alias_limit)
+            && (60..=3600).contains(&self.checkout_seconds)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartOrder {
     pub operation: Uuid,
     pub rail: Rail,
+    #[serde(default)]
+    pub plan: Plan,
     pub alias: Option<String>,
 }
 
@@ -72,6 +100,7 @@ struct Order {
     operation: Uuid,
     owner: Vec<u8>,
     rail: Rail,
+    plan: Plan,
     amount_sat: i64,
     term_seconds: i32,
     grace_seconds: i32,
@@ -87,6 +116,7 @@ struct Order {
 pub struct OrderStatus {
     operation: Uuid,
     rail: Rail,
+    plan: Plan,
     amount_sat: i64,
     term_seconds: i32,
     grace_seconds: i32,
@@ -110,13 +140,18 @@ pub struct Entitlement {
 pub struct MerchantTerms {
     pub operation: Uuid,
     pub rail: Rail,
+    #[serde(skip_serializing_if = "Plan::is_member")]
+    pub plan: Plan,
     pub amount_sat: i64,
     pub expires_unix: i64,
 }
 
 impl MerchantTerms {
     pub fn invoice_description(&self) -> String {
-        format!("Cashu Address membership {}", self.operation)
+        match self.plan {
+            Plan::Member => format!("Cashu Address membership {}", self.operation),
+            Plan::Creator => format!("Cashu Address Creator {}", self.operation),
+        }
     }
 }
 
@@ -188,6 +223,7 @@ pub struct MemberService<M> {
     domain: String,
     merchant: M,
     catalog: Catalog,
+    creator: Option<Catalog>,
     checkout_origin: Url,
     invoice_key: PublicKey,
     currency: Currency,
@@ -203,14 +239,7 @@ impl<M: Merchant> MemberService<M> {
         invoice_key: PublicKey,
         currency: Currency,
     ) -> Result<Self, MemberError> {
-        if !valid_origin(&origin)
-            || !valid_origin(&checkout_origin)
-            || !(1..=1_000_000).contains(&catalog.amount_sat)
-            || !(86_400..=31_622_400).contains(&catalog.term_seconds)
-            || !(0..=2_592_000).contains(&catalog.grace_seconds)
-            || !(1..=10).contains(&catalog.alias_limit)
-            || !(60..=3600).contains(&catalog.checkout_seconds)
-        {
+        if !valid_origin(&origin) || !valid_origin(&checkout_origin) || !catalog.valid() {
             return Err(MemberError::Configuration);
         }
         let domain = origin.domain().ok_or(MemberError::Configuration)?.into();
@@ -220,10 +249,26 @@ impl<M: Merchant> MemberService<M> {
             domain,
             merchant,
             catalog,
+            creator: None,
             checkout_origin,
             invoice_key,
             currency,
         })
+    }
+
+    pub fn with_creator(mut self, catalog: Catalog) -> Result<Self, MemberError> {
+        if !catalog.valid() {
+            return Err(MemberError::Configuration);
+        }
+        self.creator = Some(catalog);
+        Ok(self)
+    }
+
+    fn catalog_for(&self, plan: Plan) -> Option<&Catalog> {
+        match plan {
+            Plan::Member => Some(&self.catalog),
+            Plan::Creator => self.creator.as_ref(),
+        }
     }
 
     pub async fn start(
@@ -233,6 +278,7 @@ impl<M: Merchant> MemberService<M> {
         now: u64,
     ) -> Result<OrderStatus, MemberError> {
         if request.operation.is_nil()
+            || (request.plan == Plan::Creator && request.alias.is_some())
             || request
                 .alias
                 .as_deref()
@@ -241,7 +287,9 @@ impl<M: Merchant> MemberService<M> {
             return Err(MemberError::Request);
         }
         let order = self.reserve(&owner, request, now).await?;
-        if self.catalog.admission_enabled
+        if self
+            .catalog_for(order.plan)
+            .is_some_and(|catalog| catalog.admission_enabled)
             && order.checkout_ref.is_none()
             && u64::try_from(order.expires_unix).unwrap_or_default() > now
         {
@@ -270,24 +318,26 @@ impl<M: Merchant> MemberService<M> {
         request: StartOrder,
         now: u64,
     ) -> Result<Order, MemberError> {
-        let expires = now
-            .checked_add(self.catalog.checkout_seconds)
-            .and_then(|unix| i64::try_from(unix).ok())
-            .ok_or(MemberError::Request)?;
         let mut tx = self.db.begin().await?;
         self.lock_account(&mut tx, owner, true).await?;
         if let Some(existing) = self.find_order(&mut tx, request.operation).await? {
             if existing.owner != owner
                 || existing.rail != request.rail
+                || existing.plan != request.plan
                 || existing.requested_alias != request.alias
             {
                 return Err(MemberError::Conflict);
             }
             return Ok(existing);
         }
-        if !self.catalog.admission_enabled {
-            return Err(MemberError::Merchant);
-        }
+        let catalog = self
+            .catalog_for(request.plan)
+            .filter(|catalog| catalog.admission_enabled)
+            .ok_or(MemberError::Merchant)?;
+        let expires = now
+            .checked_add(catalog.checkout_seconds)
+            .and_then(|unix| i64::try_from(unix).ok())
+            .ok_or(MemberError::Request)?;
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM membership_order WHERE owner = $1 AND domain = $2
              AND settlement_ref IS NULL AND expires_unix > extract(epoch FROM statement_timestamp())",
@@ -297,14 +347,14 @@ impl<M: Merchant> MemberService<M> {
         }
         let order = sqlx::query_as::<_, Order>(
             "INSERT INTO membership_order
-             (operation, owner, domain, rail, amount_sat, term_seconds, grace_seconds, alias_limit, requested_alias, expires_unix)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING
-             operation, owner, rail, amount_sat, term_seconds, grace_seconds, alias_limit,
+             (operation, owner, domain, rail, amount_sat, term_seconds, grace_seconds, alias_limit, requested_alias, expires_unix, plan)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING
+             operation, owner, rail, plan, amount_sat, term_seconds, grace_seconds, alias_limit,
              requested_alias, floor(extract(epoch FROM created_at))::bigint AS created_unix,
              expires_unix, checkout_ref, settlement_ref",
         ).bind(request.operation).bind(owner.as_slice()).bind(&self.domain).bind(request.rail)
-          .bind(self.catalog.amount_sat).bind(self.catalog.term_seconds).bind(self.catalog.grace_seconds)
-          .bind(self.catalog.alias_limit).bind(request.alias).bind(expires).fetch_one(&mut *tx).await?;
+          .bind(catalog.amount_sat).bind(catalog.term_seconds).bind(catalog.grace_seconds)
+          .bind(catalog.alias_limit).bind(request.alias).bind(expires).bind(request.plan).fetch_one(&mut *tx).await?;
         if let Some(alias) = &order.requested_alias {
             self.reserve_name(&mut tx, owner, alias, order.operation, order.expires_unix)
                 .await?;
@@ -321,6 +371,7 @@ impl<M: Merchant> MemberService<M> {
         let terms = MerchantTerms {
             operation: order.operation,
             rail: order.rail,
+            plan: order.plan,
             amount_sat: order.amount_sat,
             expires_unix: order.expires_unix,
         };
@@ -375,7 +426,7 @@ impl<M: Merchant> MemberService<M> {
         operation: Uuid,
     ) -> Result<OrderStatus, MemberError> {
         sqlx::query_as::<_, OrderStatus>(
-            "SELECT operation, rail, amount_sat, term_seconds, grace_seconds, requested_alias AS alias,
+            "SELECT operation, rail, plan, amount_sat, term_seconds, grace_seconds, requested_alias AS alias,
                     alias_activated, expires_unix,
                     CASE WHEN settlement_ref IS NULL AND expires_unix > extract(epoch FROM statement_timestamp())
                          THEN checkout_payload END AS checkout,
@@ -393,14 +444,15 @@ impl<M: Merchant> MemberService<M> {
                CASE WHEN active_until > statement_timestamp() THEN 'active'
                     WHEN grace_until > statement_timestamp() THEN 'grace'
                     ELSE 'expired' END AS state
-             FROM membership_term WHERE owner = $1 AND domain = $2",
+             FROM membership_term WHERE owner = $1 AND domain = $2 AND plan = 'member'",
         )
         .bind(owner.as_slice())
         .bind(&self.domain)
         .fetch_optional(&self.db)
         .await?;
         let aliases = sqlx::query_scalar::<_, String>(
-            "SELECT name FROM address WHERE kind = 'alias' AND owner = $1 AND domain = $2 ORDER BY name",
+            "SELECT a.name FROM address a LEFT JOIN creator_campaign c USING (domain,name)
+             WHERE a.kind = 'alias' AND a.owner = $1 AND a.domain = $2 AND c.name IS NULL ORDER BY a.name",
         ).bind(owner.as_slice()).bind(&self.domain).fetch_all(&self.db).await?;
         let orders = sqlx::query_scalar::<_, Uuid>(
             "SELECT operation FROM membership_order WHERE owner = $1 AND domain = $2
@@ -410,7 +462,10 @@ impl<M: Merchant> MemberService<M> {
         .bind(&self.domain)
         .fetch_all(&self.db)
         .await?;
-        Ok(serde_json::json!({"member": term, "aliases": aliases, "recent_orders": orders}))
+        let creator = self.creator_entitlement(owner).await?;
+        Ok(serde_json::json!({
+            "member": term, "aliases": aliases, "recent_orders": orders, "creator": creator,
+        }))
     }
 
     pub async fn poll_one(&self, now: u64) -> Result<bool, MemberError> {
@@ -424,7 +479,7 @@ impl<M: Merchant> MemberService<M> {
                 CASE WHEN expires_unix < extract(epoch FROM statement_timestamp()) THEN interval '1 hour'
                      ELSE interval '30 seconds' END
              FROM due WHERE m.operation = due.operation
-             RETURNING m.operation, owner, rail, amount_sat, term_seconds, grace_seconds, alias_limit,
+             RETURNING m.operation, owner, rail, plan, amount_sat, term_seconds, grace_seconds, alias_limit,
                  requested_alias, floor(extract(epoch FROM created_at))::bigint AS created_unix,
                  expires_unix, checkout_ref, settlement_ref",
         ).bind(&self.domain).fetch_optional(&self.db).await?;
@@ -498,16 +553,16 @@ impl<M: Merchant> MemberService<M> {
             };
         }
         let granted: i64 = sqlx::query_scalar(
-            "INSERT INTO membership_term (owner, domain, active_until, grace_until, alias_limit)
+            "INSERT INTO membership_term (owner, domain, active_until, grace_until, alias_limit, plan)
              VALUES ($1,$2,greatest(statement_timestamp(), to_timestamp($3::bigint::double precision)) + make_interval(secs => $4::integer),
-                    greatest(statement_timestamp(), to_timestamp($3::bigint::double precision)) + make_interval(secs => $4::integer + $5::integer),$6)
-             ON CONFLICT (owner, domain) DO UPDATE SET
+                    greatest(statement_timestamp(), to_timestamp($3::bigint::double precision)) + make_interval(secs => $4::integer + $5::integer),$6,$7)
+             ON CONFLICT (owner, domain, plan) DO UPDATE SET
                 active_until = greatest(membership_term.active_until, statement_timestamp(), to_timestamp($3::bigint::double precision)) + make_interval(secs => $4::integer),
                 grace_until = greatest(membership_term.active_until, statement_timestamp(), to_timestamp($3::bigint::double precision)) + make_interval(secs => $4::integer + $5::integer),
                 alias_limit = $6
              RETURNING floor(extract(epoch FROM active_until))::bigint",
         ).bind(owner.as_slice()).bind(&self.domain).bind(paid_unix).bind(order.term_seconds)
-          .bind(order.grace_seconds).bind(order.alias_limit).fetch_one(&mut *tx).await?;
+          .bind(order.grace_seconds).bind(order.alias_limit).bind(order.plan).fetch_one(&mut *tx).await?;
         let alias = if let Some(name) = order.requested_alias.as_deref() {
             self.lock_name(&mut tx, name).await?;
             let held: Option<Uuid> = sqlx::query_scalar(
@@ -549,11 +604,13 @@ impl<M: Merchant> MemberService<M> {
         let mut tx = self.db.begin().await?;
         self.lock_account(&mut tx, owner, true).await?;
         let limit: i32 = sqlx::query_scalar(
-            "SELECT alias_limit FROM membership_term WHERE owner = $1 AND domain = $2
-             AND active_until > statement_timestamp()",
+            "SELECT CASE WHEN plan = 'member' THEN alias_limit ELSE $3 END
+             FROM membership_term WHERE owner = $1 AND domain = $2 AND active_until > statement_timestamp()
+             ORDER BY (plan = 'member') DESC LIMIT 1",
         )
         .bind(owner.as_slice())
         .bind(&self.domain)
+        .bind(self.catalog.alias_limit)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(MemberError::Missing)?;
@@ -617,8 +674,9 @@ impl<M: Merchant> MemberService<M> {
     ) -> Result<bool, MemberError> {
         let result = sqlx::query(
             "INSERT INTO membership_alias (domain, name, owner, kind)
-             SELECT $1, $2, $3, 'alias' WHERE (SELECT count(*) FROM address
-                 WHERE domain = $1 AND owner = $3 AND kind = 'alias') < $4
+             SELECT $1, $2, $3, 'alias' WHERE (SELECT count(*) FROM address a
+                 LEFT JOIN creator_campaign c USING (domain,name)
+                 WHERE a.domain = $1 AND a.owner = $3 AND a.kind = 'alias' AND c.name IS NULL) < $4
              ON CONFLICT DO NOTHING",
         )
         .bind(&self.domain)
@@ -635,13 +693,15 @@ impl<M: Merchant> MemberService<M> {
         tx: &mut Transaction<'_, Postgres>,
         name: &str,
     ) -> Result<Option<(Option<Vec<u8>>, String)>, MemberError> {
-        Ok(
-            sqlx::query_as("SELECT owner, kind FROM address WHERE domain = $1 AND name = $2")
-                .bind(&self.domain)
-                .bind(name)
-                .fetch_optional(&mut **tx)
-                .await?,
+        Ok(sqlx::query_as(
+            "SELECT a.owner, CASE WHEN c.name IS NULL THEN a.kind ELSE 'campaign' END
+                 FROM address a LEFT JOIN creator_campaign c USING (domain,name)
+                 WHERE a.domain = $1 AND a.name = $2",
         )
+        .bind(&self.domain)
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await?)
     }
 
     async fn find_order(
@@ -650,7 +710,7 @@ impl<M: Merchant> MemberService<M> {
         operation: Uuid,
     ) -> Result<Option<Order>, MemberError> {
         Ok(sqlx::query_as(
-            "SELECT operation, owner, rail, amount_sat, term_seconds, grace_seconds, alias_limit,
+            "SELECT operation, owner, rail, plan, amount_sat, term_seconds, grace_seconds, alias_limit,
                 requested_alias, floor(extract(epoch FROM created_at))::bigint AS created_unix,
                 expires_unix, checkout_ref, settlement_ref
              FROM membership_order WHERE operation = $1 AND domain = $2",
