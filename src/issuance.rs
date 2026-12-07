@@ -49,7 +49,7 @@ struct FrozenOutput {
     blind: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct BlindSignature {
     pub amount: u64,
     pub id: String,
@@ -58,7 +58,7 @@ pub struct BlindSignature {
     pub dleq: BlindDleq,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct BlindDleq {
     pub e: String,
     pub s: String,

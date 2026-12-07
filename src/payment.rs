@@ -142,6 +142,18 @@ impl PaymentStore {
         })
     }
 
+    pub async fn recipient(&self, name: &str) -> Result<secp256k1::XOnlyPublicKey, PaymentError> {
+        let route = self
+            .enrollment
+            .payment_route(name)
+            .await
+            .map_err(|error| match error {
+                EnrollmentError::AddressUnavailable => PaymentError::Unavailable,
+                _ => PaymentError::Storage,
+            })?;
+        secp256k1::XOnlyPublicKey::from_byte_array(route.owner).map_err(|_| PaymentError::Storage)
+    }
+
     pub async fn prepare(
         &self,
         intent: PaymentIntent<'_>,
@@ -595,5 +607,50 @@ impl PaymentStore {
         .await
         .map_err(|_| PaymentError::Storage)?;
         tx.commit().await.map_err(|_| PaymentError::Storage)
+    }
+}
+
+pub struct PendingQuote {
+    pub operation: Uuid,
+    pub quote: String,
+    pub payment_hash: [u8; 32],
+}
+
+impl PreparedPayment {
+    pub fn amount_msat(&self) -> u64 {
+        self.capsule.amount_msat
+    }
+
+    pub fn description_hash(&self) -> [u8; 32] {
+        Sha256::digest(self.capsule.exact_description.as_bytes()).into()
+    }
+}
+
+impl PaymentStore {
+    /// Rotate unconfirmed invoices through a bounded polling queue. Keep
+    /// polling after expiry so late payments reach the same operation.
+    pub async fn due_quotes(&self, limit: i64) -> Result<Vec<PendingQuote>, PaymentError> {
+        if !(1..=32).contains(&limit) {
+            return Err(PaymentError::Terms);
+        }
+        let rows: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
+            "WITH due AS (
+                SELECT operation FROM personal_payment
+                WHERE domain = $1 AND invoice IS NOT NULL AND paid_at IS NULL AND next_poll_at <= clock_timestamp()
+                ORDER BY next_poll_at, operation LIMIT $2 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE personal_payment p SET next_poll_at = clock_timestamp() + interval '15 seconds'
+             FROM due WHERE p.operation = due.operation
+             RETURNING p.operation, p.quote_id, p.payment_hash",
+        ).bind(self.enrollment.domain()).bind(limit).fetch_all(&self.db).await.map_err(|_| PaymentError::Storage)?;
+        rows.into_iter()
+            .map(|(operation, quote, hash)| {
+                Ok(PendingQuote {
+                    operation,
+                    quote,
+                    payment_hash: hash.try_into().map_err(|_| PaymentError::Storage)?,
+                })
+            })
+            .collect()
     }
 }

@@ -529,11 +529,19 @@ fn fixture_promises(
     plan: &cashu_address_server::issuance::ClaimPlan,
     mint: SecretKey,
 ) -> Vec<cashu_address_server::issuance::BlindSignature> {
+    fixture_sign_blinds(plan.outputs(), mint)
+}
+
+fn fixture_sign_blinds<'a>(
+    outputs: impl IntoIterator<Item = &'a cashu_address_server::issuance::BlindedOutput>,
+    mint: SecretKey,
+) -> Vec<cashu_address_server::issuance::BlindSignature> {
     use cashu_address_server::issuance::{BlindDleq, BlindSignature};
     use secp256k1::{PublicKey, Scalar};
 
     let mint_pub = mint.public_key(SECP256K1);
-    plan.outputs()
+    outputs
+        .into_iter()
         .map(|output| {
             let blinded: PublicKey = output.blinded.parse().unwrap();
             let signed = blinded.mul_tweak(SECP256K1, &Scalar::from(mint)).unwrap();
@@ -562,4 +570,311 @@ fn fixture_promises(
             }
         })
         .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use bitcoin::{
+        hashes::{Hash, sha256},
+        secp256k1 as bitcoin_secp,
+    };
+    use cashu_address_server::{
+        issuance::{BlindSignature, BlindedOutput, Keyset},
+        lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
+        payment::{JournalRecord, PaymentStore},
+        provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
+        quote::{Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment},
+    };
+    use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    struct Journal {
+        permit: Arc<AtomicBool>,
+    }
+
+    impl RecoveryJournal for Journal {
+        async fn persist(&self, record: &JournalRecord) -> Result<[u8; 32], ProviderError> {
+            if !self.permit.load(Ordering::SeqCst) {
+                return Err(ProviderError::Unavailable);
+            }
+            Ok(record.digest())
+        }
+    }
+
+    #[derive(Default)]
+    struct Observations {
+        commitment: Option<String>,
+        quote_attempts: usize,
+        accepted: Vec<BlindSignature>,
+        issuance_attempts: usize,
+    }
+
+    struct MintFixture {
+        seen: Arc<Mutex<Observations>>,
+        signer: bitcoin_secp::SecretKey,
+        mint: SecretKey,
+        time: u64,
+        hash: sha256::Hash,
+    }
+
+    impl Mint for MintFixture {
+        async fn keyset(&self, _id: Option<&str>) -> Result<Keyset, ProviderError> {
+            Ok(Keyset {
+                id: "009aa77b12345678".into(),
+                denominations: BTreeMap::from_iter(
+                    [1, 2, 4, 8].map(|n| (n, self.mint.public_key(SECP256K1))),
+                ),
+                input_fee_ppk: 100,
+            })
+        }
+
+        async fn create(&self, input: &QuoteRequest) -> Result<QuoteReply, ProviderError> {
+            let commitment = quote_commitment(input)?;
+            let mut seen = self.seen.lock().unwrap();
+            seen.quote_attempts += 1;
+            if let Some(original) = &seen.commitment {
+                assert_eq!(original, &commitment);
+            } else {
+                seen.commitment = Some(commitment);
+                return Err(ProviderError::Unavailable);
+            }
+            let context = bitcoin_secp::Secp256k1::new();
+            let invoice = InvoiceBuilder::new(Currency::Bitcoin)
+                .description_hash(input.description_hash.parse().unwrap())
+                .payment_hash(self.hash)
+                .payment_secret(PaymentSecret([5; 32]))
+                .duration_since_epoch(Duration::from_secs(self.time))
+                .expiry_time(Duration::from_secs(60))
+                .min_final_cltv_expiry_delta(18)
+                .amount_milli_satoshis(input.amount_sat * 1000)
+                .build_signed(|msg| context.sign_ecdsa_recoverable(msg, &self.signer))
+                .unwrap()
+                .to_string();
+            Ok(QuoteReply {
+                operation: input.operation,
+                quote: format!("cas-{}", input.operation),
+                request: invoice,
+                payment_hash: self.hash.to_string(),
+                claim_pubkey: input.claim_pubkey.clone(),
+                commitment: quote_commitment(input)?,
+            })
+        }
+
+        async fn status(&self, operation: Uuid) -> Result<StatusReply, ProviderError> {
+            Ok(StatusReply {
+                operation,
+                quote: format!("cas-{operation}"),
+                payment_hash: self.hash.to_string(),
+                settled: true,
+            })
+        }
+
+        async fn restore(
+            &self,
+            _operation: Uuid,
+            outputs: &[BlindedOutput],
+        ) -> Result<ClaimReply, ProviderError> {
+            let seen = self.seen.lock().unwrap();
+            Ok(ClaimReply {
+                outputs: if seen.accepted.is_empty() {
+                    Vec::new()
+                } else {
+                    outputs.to_vec()
+                },
+                signatures: seen.accepted.clone(),
+            })
+        }
+
+        async fn issue(
+            &self,
+            _operation: Uuid,
+            input: &ClaimRequest<'_>,
+        ) -> Result<ClaimReply, ProviderError> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.issuance_attempts += 1;
+            assert!(seen.accepted.is_empty());
+            seen.accepted = fixture_sign_blinds(input.outputs, self.mint);
+            Err(ProviderError::Unavailable)
+        }
+    }
+
+    let enrollment = Arc::new(service(pool.clone()));
+    let time = now();
+    let url = enrollment.start_challenge().await.unwrap();
+    let body = form(0, false);
+    let auth = authorization(&signer(27), &url, "POST", &body, time, false);
+    let address = enrollment
+        .apply_route(&challenge(&url), &auth, &body, time)
+        .await
+        .unwrap();
+    let store = PaymentStore::new(
+        pool.clone(),
+        enrollment,
+        "claimant-journal".into(),
+        &[23; 32],
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Observations::default()));
+    let mint = MintFixture {
+        seen: seen.clone(),
+        signer: bitcoin_secp::SecretKey::from_slice(&[3; 32]).unwrap(),
+        mint: SecretKey::from_byte_array([24; 32]).unwrap(),
+        time,
+        hash: sha256::Hash::hash(b"synthetic claimant"),
+    };
+    let invoice_key = secp256k1::PublicKey::from_slice(
+        &mint
+            .signer
+            .public_key(&bitcoin_secp::Secp256k1::new())
+            .serialize(),
+    )
+    .unwrap();
+    let permit = Arc::new(AtomicBool::new(false));
+    let claimant = QuoteService::new(
+        store,
+        mint,
+        Journal {
+            permit: permit.clone(),
+        },
+        Currency::Bitcoin,
+        invoice_key,
+        90,
+    );
+    let payee = signer(27).x_only_public_key().0;
+    let payer = signer(28);
+    let payer_key = payer.x_only_public_key().0.to_string();
+    let tags = vec![
+        vec!["p".to_owned(), payee.to_string()],
+        vec!["amount".to_owned(), "15000".into()],
+        vec!["relays".to_owned(), "wss://relay.example.com".into()],
+    ];
+    let zap_id: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(&(0, &payer_key, time, 9734, &tags, "test + zap")).unwrap(),
+    )
+    .into();
+    let signature = SECP256K1.sign_schnorr_no_aux_rand(&zap_id, &payer);
+    let exact = serde_json::to_string_pretty(&json!({
+        "pubkey": payer_key, "kind": 9734, "created_at": time, "tags": tags,
+        "content": "test + zap", "sig": signature.to_string(), "id": hex::encode(zap_id),
+    }))
+    .unwrap();
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("amount", "15000")
+        .append_pair("nostr", &exact)
+        .finish();
+    let endpoint = format!("/lnurlp/{}/callback?{query}", address.name);
+    let policy = PayPolicy::new(
+        "https://addresses.example.com/".parse().unwrap(),
+        2_000,
+        50_000,
+        Some(ZapPolicy {
+            receipt_key: signer(29).x_only_public_key().0,
+            receipt_relays: vec!["wss://relay.example.com".parse().unwrap()],
+        }),
+    )
+    .unwrap();
+    let routes = Arc::new(PayRoutes::new(policy, claimant));
+    let socket = std::env::temp_dir().join(format!("cas-lnurl-{}.sock", Uuid::new_v4()));
+    struct RemoveSocket(std::path::PathBuf);
+    impl Drop for RemoveSocket {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = RemoveSocket(socket.clone());
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let upstream = lnurl::router(routes.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let edge = lnurl::edge_router(&socket).unwrap();
+    let head = edge
+        .clone()
+        .oneshot(Request::head(&endpoint).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let request = |path: String| {
+        let edge = edge.clone();
+        async move {
+            let response = edge
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 32_768).await.unwrap(),
+            )
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        request("/.well-known/lnurlp/unknown".into()).await["status"],
+        "ERROR"
+    );
+    let registered = request(format!("/.well-known/lnurlp/{}", address.name)).await;
+    assert_eq!(registered["tag"], "payRequest");
+    assert_eq!(registered["allowsNostr"], true);
+    assert_eq!(request(endpoint.clone()).await["status"], "ERROR");
+    assert_eq!(seen.lock().unwrap().quote_attempts, 0);
+    permit.store(true, Ordering::SeqCst);
+    assert_eq!(request(endpoint.clone()).await["status"], "ERROR");
+    let paid = request(endpoint).await;
+    let invoice: lightning_invoice::Bolt11Invoice = paid["pr"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        invoice.description().to_string(),
+        hex::encode(Sha256::digest(exact.as_bytes()))
+    );
+    assert_eq!(seen.lock().unwrap().quote_attempts, 2);
+    assert_eq!(routes.claimant.poll(4).await.unwrap(), (1, 0));
+    assert_eq!(routes.claimant.poll(4).await.unwrap(), (0, 0));
+    let operation: Uuid =
+        sqlx::query_scalar("SELECT operation FROM personal_payment WHERE zap_event = $1")
+            .bind(zap_id.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        routes.claimant.issue_one().await,
+        Err(QuoteError::Provider(ProviderError::Unavailable))
+    );
+    sqlx::query(
+        "UPDATE personal_payment_job SET next_attempt_at = clock_timestamp() WHERE operation = $1",
+    )
+    .bind(operation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(routes.claimant.issue_one().await.unwrap());
+    assert!(!routes.claimant.issue_one().await.unwrap());
+    assert_eq!(seen.lock().unwrap().issuance_attempts, 1);
+    let jobs: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM personal_payment_job WHERE operation = $1 ORDER BY kind",
+    )
+    .bind(operation)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(jobs, vec!["issue", "private_delivery", "zap_receipt"]);
+    let proofs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM personal_issuance WHERE operation = $1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(proofs, 1);
+    server.abort();
 }
