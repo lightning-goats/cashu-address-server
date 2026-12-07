@@ -1564,6 +1564,15 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
                 invoice_key,
                 Currency::Bitcoin,
             )
+            .unwrap()
+            .with_creator(Catalog {
+                admission_enabled,
+                amount_sat: 5_000,
+                term_seconds: 86_400,
+                grace_seconds: 3_600,
+                alias_limit: 1,
+                checkout_seconds: 900,
+            })
             .unwrap(),
         )
     };
@@ -1602,6 +1611,7 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
                 StartOrder {
                     operation: Uuid::new_v4(),
                     rail: Rail::Lightning,
+                    plan: Default::default(),
                     alias: None,
                 },
                 now()
@@ -1855,5 +1865,198 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
         },
     );
     assert!(app.poll_one(now()).await.unwrap());
+    assert!(payable("member-name").await);
+
+    let (_, member_before) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(member_before["creator"]["notices"], json!([]));
+    let upgrade = Uuid::new_v4();
+    let (state, creator) = signed_call(
+        account,
+        "open",
+        json!({
+            "operation":upgrade, "plan":"creator", "rail":"lightning"
+        }),
+    )
+    .await;
+    assert_eq!(state, StatusCode::OK, "{creator}");
+    assert_eq!(creator["amount_sat"], 5_000);
+    assert_eq!(creator["plan"], "creator");
+    set_payment(
+        upgrade,
+        FinalPayment::LightningSettled {
+            payment_hash: sha256::Hash::hash(upgrade.as_bytes()).to_string(),
+            paid_unix: now() as i64,
+        },
+    );
+    assert!(app.poll_one(now()).await.unwrap());
+    let (_, upgraded) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(upgraded["member"], member_before["member"]);
+    assert_eq!(upgraded["creator"]["creator_alias_limit"], 1);
+    assert_eq!(
+        signed_call(account, "campaign", json!({"alias":"creator-drive"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        signed_call(account, "campaign", json!({"alias":"creator-second"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        signed_call(other, "campaign", json!({"alias":"creator-other"}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(account, "report", json!({"days":7})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(
+            account,
+            "preferences",
+            json!({
+                "creator_reports":true, "renewal_reminders":true
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, opted_in) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(opted_in["creator"]["notices"].as_array().unwrap().len(), 2);
+    assert_eq!(opted_in["creator"]["campaigns"], json!(["creator-drive"]));
+    assert!(payable("creator-drive").await);
+
+    let campaign_payment = Uuid::new_v4();
+    let entries = [
+        (campaign_payment, "creator-drive", 45_000, true),
+        (Uuid::new_v4(), "creator-drive", 100_000, false),
+        (Uuid::new_v4(), "member-name", 900_000, true),
+    ];
+    for (operation, alias, msat, paid) in entries {
+        sqlx::query(
+            "INSERT INTO personal_payment (operation,domain,name,owner,route_version,mint,amount_msat,keyset_id,redemption_fee,
+                 description_hash,journal_key_id,journal_nonce,encrypted_capsule,journal_digest,
+                 journal_confirmed_at,quote_id,invoice,payment_hash,invoice_expires_at,paid_at)
+             VALUES ($1,'addresses.example.com',$2,$3,1,'https://mint.example.com', $4,'0011223344556677',1,
+                 decode(repeat('ff',32),'hex'),'fixture',decode(repeat('ee',12),'hex'),
+                 decode(repeat('00',32),'hex'),decode(repeat('11',32),'hex'),
+                 statement_timestamp(),$1::uuid::text,'fixture-invoice',$5,9999999999,
+                 CASE WHEN $6 THEN statement_timestamp() END)",
+        ).bind(operation).bind(alias).bind(owner.as_slice()).bind(msat as i64)
+          .bind(sha256::Hash::hash(operation.as_bytes()).to_byte_array().as_slice()).bind(paid)
+          .execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO personal_issuance (operation,key_id,nonce,encrypted_proofs)
+         VALUES ($1,'fixture',decode(repeat('ee',12),'hex'),decode(repeat('ff',32),'hex'))",
+    )
+    .bind(campaign_payment)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (code, report) = signed_call(account, "report", json!({"days":7})).await;
+    assert_eq!(code, StatusCode::OK, "{report}");
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["campaign"], "creator-drive");
+    assert_eq!(rows[0]["paid_count"], 1);
+    assert_eq!(rows[0]["received_sats"], 45);
+    assert_eq!(rows[0]["issued_sats"], 44);
+    assert_eq!(
+        signed_call(other, "report", json!({"days":7})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(account, "report", json!({"days":32})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, export) = signed_call(account, "report_csv", json!({"days":7})).await;
+    assert!(export["csv"].as_str().unwrap().ends_with(",1,45,1,44\r\n"));
+
+    let (code, overlay) = signed_call(
+        account,
+        "overlay_create",
+        json!({
+            "campaign":"creator-drive", "goal_sats":200, "hours":24
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{overlay}");
+    let bearer = format!("Bearer {}", overlay["token"].as_str().unwrap());
+    let read_overlay = |path: &'static str| {
+        let router = router.clone();
+        let bearer = bearer.clone();
+        async move {
+            router
+                .oneshot(
+                    Request::get(path)
+                        .header("authorization", bearer)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let response = read_overlay("/api/v1/membership/overlay").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let view: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(view, json!({"goal_sats":200,"received_sats":45}));
+    assert_eq!(
+        read_overlay("/api/v1/membership/overlay?token=invalid")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(other, "overlay_revoke", json!({"id":overlay["id"]}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(account, "overlay_revoke", json!({"id":overlay["id"]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read_overlay("/api/v1/membership/overlay").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        signed_call(
+            account,
+            "preferences",
+            json!({
+                "creator_reports":false, "renewal_reminders":false
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, after_optout) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(after_optout["creator"]["notices"], json!([]));
+    assert_eq!(
+        signed_call(account, "report", json!({"days":7})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query(
+        "UPDATE membership_term SET active_until = now()-interval '2 hours',
+        grace_until = now()-interval '1 hour' WHERE plan='creator'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!payable("creator-drive").await);
     assert!(payable("member-name").await);
 }

@@ -32,7 +32,8 @@
 - [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
-- [ ] Verify the provisioned merchant and add opt-in renewal reminders. Complete Creator and Organization.
+- [x] Opt-in signed renewal notices and the Creator preview cover separate prepaid terms, campaign aliases, scoped aggregates and CSV, and revocable OBS goal links. [Creator preview](creator.md)
+- [ ] Verify the provisioned merchant. Complete authenticated Creator webhooks and Organization.
 
 ## Reuse decisions
 

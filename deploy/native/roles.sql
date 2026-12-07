@@ -11,6 +11,9 @@ GRANT SELECT (domain, name, owner, kind) ON address TO cas_member;
 GRANT INSERT ON membership_alias TO cas_member;
 GRANT SELECT, INSERT, UPDATE ON membership_term, membership_order TO cas_member;
 GRANT SELECT, INSERT, UPDATE, DELETE ON membership_name_hold TO cas_member;
+GRANT SELECT, INSERT, UPDATE ON membership_preferences, creator_overlay TO cas_member;
+GRANT SELECT, INSERT ON creator_campaign TO cas_member;
+GRANT SELECT ON creator_daily_totals TO cas_member;
 
 GRANT INSERT ON account TO cas_web;
 GRANT SELECT (pubkey, suspended_at), UPDATE (created_at) ON account TO cas_web, cas_claimant;

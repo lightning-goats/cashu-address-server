@@ -68,6 +68,9 @@ deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'
 deny 'SET ROLE cas_web; SELECT summary FROM cas_operator_summary'
 deny 'SET ROLE cas_member; SELECT encrypted_request FROM wallet_route'
 deny 'SET ROLE cas_member; SELECT invoice FROM personal_payment'
+deny 'SET ROLE cas_member; SELECT encrypted_proofs FROM personal_issuance'
+deny 'SET ROLE cas_web; SELECT token_digest FROM creator_overlay'
+[[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_member; SELECT count(*) FROM creator_daily_totals')" == 0 ]]
 deny 'SET ROLE cas_member; UPDATE address SET owner = NULL'
 deny "SET ROLE cas_member; INSERT INTO address (domain, name, kind) VALUES ('addresses.example.com', 'bypass', 'reserved')"
 psql "${psql_args[@]}" -c "

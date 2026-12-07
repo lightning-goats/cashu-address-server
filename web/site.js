@@ -334,7 +334,126 @@ async function loadMembership() {
     byId("member-alias-form").hidden = !term || term.state !== "active" || data.aliases.length >= term.alias_limit;
     byId("prior-member-order").replaceChildren(...data.recent_orders.map((operation) => new Option(operation, operation)));
     byId("member-history").hidden = data.recent_orders.length === 0;
+    showCreator(data.creator || {});
 }
+
+function showCreator(data) {
+    const preferences = data.preferences || {};
+    const campaigns = data.campaigns || [];
+    const active = Number.isInteger(data.creator_alias_limit);
+    if (active) {
+        byId("member-state").textContent = "Creator until " + memberDate(data.term.active_until_unix);
+    }
+    byId("member-preferences").hidden = false;
+    byId("renewal-reminders").checked = !!preferences.renewal_reminders;
+    byId("creator-reports-consent").checked = !!preferences.creator_reports;
+    byId("creator-reports-option").hidden = !active && !preferences.creator_reports;
+    byId("member-notices").replaceChildren(...(data.notices || []).map((notice) => {
+        const item = document.createElement("li");
+        item.textContent = (notice.plan === "creator" ? "Creator" : "Member")
+            + (notice.state === "grace" ? " grace ends " : " term ends ") + memberDate(notice.expires_unix) + ".";
+        return item;
+    }));
+    byId("creator-tools").hidden = !active;
+    byId("creator-report-tools").hidden = !active || !preferences.creator_reports;
+    byId("creator-campaign-form").hidden = !active || campaigns.length >= data.creator_alias_limit;
+    byId("creator-overlay-form").hidden = campaigns.length === 0;
+    byId("creator-campaigns").replaceChildren(...campaigns.map((name) => {
+        const item = document.createElement("li");
+        item.textContent = name + "@" + window.location.hostname;
+        return item;
+    }));
+    byId("creator-overlay-campaign").replaceChildren(...campaigns.map((name) => new Option(name, name)));
+    byId("creator-overlay-links").replaceChildren(...(data.overlays || []).map((entry) => {
+        const item = document.createElement("li");
+        item.textContent = entry.campaign + " until " + memberDate(entry.expires_unix) + " ";
+        const button = document.createElement("button");
+        button.textContent = "Revoke";
+        button.onclick = () => run(async () => {
+            await memberRequest("overlay_revoke", "/overlay-revoke", {id: entry.id});
+            item.remove();
+            hideOverlayLink();
+            notice("OBS link revoked.");
+        });
+        item.append(button);
+        return item;
+    }));
+}
+
+function hideOverlayLink() {
+    byId("creator-overlay-link").value = "";
+    byId("creator-overlay-link").hidden = true;
+    byId("creator-overlay-link-label").hidden = true;
+}
+
+byId("member-preferences").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const creatorReports = byId("creator-reports-consent").checked;
+        await memberRequest("preferences", "/preferences", {
+            renewal_reminders: byId("renewal-reminders").checked, creator_reports: creatorReports,
+        });
+        if (!creatorReports) {
+            byId("creator-report-tools").hidden = true;
+            byId("creator-report").replaceChildren();
+            hideOverlayLink();
+        }
+        notice("Preferences saved. Sign to reload your membership.");
+    });
+};
+byId("creator-campaign-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const {campaign} = await memberRequest("campaign", "/campaign", {alias: byId("creator-campaign-name").value.trim()});
+        byId("creator-campaign-name").value = "";
+        notice(campaign + " is active. Sign to reload your campaigns.");
+    });
+};
+byId("view-creator-report").onclick = () => run(async () => {
+    const {rows} = await memberRequest("report", "/report", {days: byId("creator-report-days").valueAsNumber});
+    const entries = rows.map((row) => {
+        const item = document.createElement("li");
+        item.textContent = row.day + " UTC · " + row.campaign + " · " + row.received_sats.toLocaleString()
+            + " sats received · " + row.issued_sats.toLocaleString() + " sats issued";
+        return item;
+    });
+    byId("creator-report").replaceChildren(...entries);
+    if (entries.length === 0) notice("No settled campaign payments in this window.");
+});
+byId("download-creator-report").onclick = () => run(async () => {
+    const {csv} = await memberRequest("report_csv", "/report-csv", {days: byId("creator-report-days").valueAsNumber});
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
+    link.download = "cashu-campaign-report.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+byId("creator-overlay-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const campaign = byId("creator-overlay-campaign").value;
+        const goal = byId("creator-overlay-goal").valueAsNumber;
+        const {token} = await memberRequest("overlay_create", "/overlay-create", {campaign, goal_sats: goal, hours: 24});
+        byId("creator-overlay-link").value = window.location.origin + "/cas/overlay#" + token;
+        byId("creator-overlay-link").hidden = false;
+        byId("creator-overlay-link-label").hidden = false;
+        byId("creator-overlay-link").select();
+        notice("Copy this private browser-source URL. Sign to reload the list of revocable links.");
+    });
+};
+
+function showOrderCatalog() {
+    const creator = byId("member-plan").value === "creator";
+    const offer = creator ? memberCatalog.creator_offer : memberCatalog.accepting_orders ? memberCatalog : null;
+    byId("member-order-form").hidden = !offer;
+    byId("member-order-alias-label").hidden = creator;
+    byId("member-order-alias").hidden = creator;
+    if (!offer) return;
+    const duration = offer.term_seconds % 86400 === 0
+        ? (offer.term_seconds / 86400).toLocaleString() + " days" : offer.term_seconds.toLocaleString() + " seconds";
+    byId("member-price").textContent = offer.amount_sat.toLocaleString() + " sats for " + duration + ".";
+}
+byId("member-plan").onchange = showOrderCatalog;
 
 function showMemberOrder(order) {
     memberOrder = order.operation;
@@ -366,9 +485,10 @@ byId("member-order-form").onsubmit = (event) => {
     event.preventDefault();
     run(async () => {
         const rail = byId("member-rail").value;
-        const alias = byId("member-order-alias").value.trim() || null;
-        if (!memberDraft || memberDraft.rail !== rail || memberDraft.alias !== alias) {
-            memberDraft = {operation: crypto.randomUUID(), rail, alias};
+        const plan = byId("member-plan").value;
+        const alias = plan === "member" ? byId("member-order-alias").value.trim() || null : null;
+        if (!memberDraft || memberDraft.rail !== rail || memberDraft.alias !== alias || memberDraft.plan !== plan) {
+            memberDraft = {operation: crypto.randomUUID(), rail, alias, plan};
         }
         const order = await memberRequest("open", "/orders", memberDraft);
         memberDraft = null;
@@ -396,7 +516,7 @@ byId("close-member-order").onclick = () => {
     byId("member-checkout").hidden = true;
     byId("member-invoice").textContent = "";
     byId("member-wallet").removeAttribute("href");
-    byId("member-order-form").hidden = !memberCatalog?.accepting_orders;
+    if (memberCatalog) showOrderCatalog();
 };
 copy("copy-member-invoice", () => byId("member-invoice").textContent);
 
@@ -405,13 +525,51 @@ async function loadMemberCatalog(path) {
     if (!response.ok) return;
     memberCatalog = await response.json();
     byId("member-nav").hidden = false;
-    if (path === "/cas/member" && memberCatalog.accepting_orders) {
-        const duration = memberCatalog.term_seconds % 86400 === 0
-            ? (memberCatalog.term_seconds / 86400).toLocaleString() + " days"
-            : memberCatalog.term_seconds.toLocaleString() + " seconds";
-        byId("member-price").textContent = memberCatalog.amount_sat.toLocaleString() + " sats for " + duration + ".";
-        byId("member-order-form").hidden = false;
+    if (path === "/cas/member") {
+        const picker = byId("member-plan");
+        picker.hidden = !memberCatalog.creator_offer;
+        byId("member-plan-label").hidden = picker.hidden;
+        picker.options[0].disabled = !memberCatalog.accepting_orders;
+        picker.options[1].disabled = !memberCatalog.creator_offer;
+        if (!memberCatalog.accepting_orders && memberCatalog.creator_offer) picker.value = "creator";
+        showOrderCatalog();
     }
+}
+
+async function renderOverlay() {
+    byId("overlay").hidden = false;
+    document.body.classList.add("overlay-view");
+    const token = window.location.hash.slice(1);
+    history.replaceState(null, "", window.location.pathname);
+    if (!/^[0-9a-f]{64}$/.test(token)) return;
+    const bar = byId("overlay-progress");
+    const total = byId("overlay-total");
+    let failures = 0;
+    async function refresh() {
+        try {
+            const response = await fetch(memberApi + "/overlay", {
+                headers: {Authorization: "Bearer " + token}, cache: "no-store", referrerPolicy: "no-referrer",
+            });
+            if (response.status === 404) {
+                total.textContent = "Campaign goal unavailable";
+                bar.hidden = true;
+                return;
+            }
+            const data = await result(response);
+            failures = 0;
+            total.textContent = data.received_sats.toLocaleString() + " / " + data.goal_sats.toLocaleString() + " sats";
+            bar.max = data.goal_sats;
+            bar.value = data.received_sats;
+            bar.hidden = false;
+            setTimeout(refresh, 30_000);
+        } catch (_) {
+            total.textContent = "Campaign goal unavailable";
+            bar.hidden = true;
+            failures++;
+            if (failures <= 5) setTimeout(refresh, Math.min(30_000, 1000 * 2 ** failures));
+        }
+    }
+    await refresh();
 }
 
 async function showPayment(name) {
@@ -441,7 +599,9 @@ async function showPayment(name) {
 }
 
 const path = window.location.pathname;
-if (path.startsWith("/@")) {
+if (path === "/cas/overlay") {
+    renderOverlay();
+} else if (path.startsWith("/@")) {
     byId("payment").hidden = false;
     run(() => showPayment(decodeURIComponent(path.slice(2))));
 } else {

@@ -263,23 +263,6 @@ async fn membership_service() -> Result<(), &'static str> {
     if !matches!(env::var("CAS_MEMBERSHIP_ENABLED").as_deref(), Ok("yes")) {
         return Err("membership service disabled");
     }
-    let admission_enabled = match env::var("CAS_MEMBER_ADMISSION_ENABLED").as_deref() {
-        Ok("yes") => true,
-        Ok("no") | Err(env::VarError::NotPresent) => false,
-        _ => return Err("CAS_MEMBER_ADMISSION_ENABLED must be yes or no"),
-    };
-    let catalog = membership::Catalog {
-        admission_enabled,
-        amount_sat: i64::try_from(integer("CAS_MEMBER_PRICE_SAT")?)
-            .map_err(|_| "invalid Member price")?,
-        term_seconds: i32::try_from(integer("CAS_MEMBER_TERM_SECONDS")?)
-            .map_err(|_| "invalid Member term")?,
-        grace_seconds: i32::try_from(integer("CAS_MEMBER_GRACE_SECONDS")?)
-            .map_err(|_| "invalid Member grace")?,
-        alias_limit: i32::try_from(integer("CAS_MEMBER_ALIAS_LIMIT")?)
-            .map_err(|_| "invalid Member alias limit")?,
-        checkout_seconds: integer("CAS_MEMBER_CHECKOUT_SECONDS")?,
-    };
     let merchant = private_client(
         "CAS_MERCHANT_PRIVATE_ORIGIN",
         "merchant-ca",
@@ -290,18 +273,24 @@ async fn membership_service() -> Result<(), &'static str> {
         .ok()
         .and_then(|value| value.parse().ok())
         .ok_or("invalid Member invoice public key")?;
-    let service = Arc::new(
-        membership::MemberService::new(
-            database().await?,
-            url("CAS_ORIGIN")?,
-            merchant,
-            catalog,
-            url("CAS_MERCHANT_CHECKOUT_ORIGIN")?,
-            invoice_key,
-            currency()?,
-        )
-        .map_err(|_| "invalid membership configuration")?,
-    );
+    let service = membership::MemberService::new(
+        database().await?,
+        url("CAS_ORIGIN")?,
+        merchant,
+        membership_catalog(membership::Plan::Member)?,
+        url("CAS_MERCHANT_CHECKOUT_ORIGIN")?,
+        invoice_key,
+        currency()?,
+    )
+    .map_err(|_| "invalid membership configuration")?;
+    let service = if matches!(env::var("CAS_CREATOR_ENABLED").as_deref(), Ok("yes")) {
+        service
+            .with_creator(membership_catalog(membership::Plan::Creator)?)
+            .map_err(|_| "invalid Creator configuration")?
+    } else {
+        service
+    };
+    let service = Arc::new(service);
     let listener = bind("CAS_MEMBERSHIP_ENDPOINT")?;
     let worker = service.clone();
     let polling = tokio::spawn(async move {
@@ -322,6 +311,40 @@ async fn membership_service() -> Result<(), &'static str> {
         .map_err(|_| "membership HTTP listener failed");
     polling.abort();
     result
+}
+
+fn membership_catalog(plan: membership::Plan) -> Result<membership::Catalog, &'static str> {
+    let (admission, price, term, grace, limit, timeout) = match plan {
+        membership::Plan::Member => (
+            "CAS_MEMBER_ADMISSION_ENABLED",
+            "CAS_MEMBER_PRICE_SAT",
+            "CAS_MEMBER_TERM_SECONDS",
+            "CAS_MEMBER_GRACE_SECONDS",
+            "CAS_MEMBER_ALIAS_LIMIT",
+            "CAS_MEMBER_CHECKOUT_SECONDS",
+        ),
+        membership::Plan::Creator => (
+            "CAS_CREATOR_ADMISSION_ENABLED",
+            "CAS_CREATOR_PRICE_SAT",
+            "CAS_CREATOR_TERM_SECONDS",
+            "CAS_CREATOR_GRACE_SECONDS",
+            "CAS_CREATOR_CAMPAIGN_LIMIT",
+            "CAS_CREATOR_CHECKOUT_SECONDS",
+        ),
+    };
+    let admission_enabled = match env::var(admission).as_deref() {
+        Ok("yes") => true,
+        Ok("no") | Err(env::VarError::NotPresent) => false,
+        _ => return Err(admission),
+    };
+    Ok(membership::Catalog {
+        admission_enabled,
+        amount_sat: i64::try_from(integer(price)?).map_err(|_| price)?,
+        term_seconds: i32::try_from(integer(term)?).map_err(|_| term)?,
+        grace_seconds: i32::try_from(integer(grace)?).map_err(|_| grace)?,
+        alias_limit: i32::try_from(integer(limit)?).map_err(|_| limit)?,
+        checkout_seconds: integer(timeout)?,
+    })
 }
 
 async fn recovery_import() -> Result<(), &'static str> {

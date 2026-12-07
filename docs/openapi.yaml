@@ -292,7 +292,7 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [open, status, entitlement, alias]}
+                action: {type: string, enum: [open, status, entitlement, alias, preferences, campaign, report, report_csv, overlay_create, overlay_revoke]}
       responses:
         "200":
           description: Canonical URL to sign
@@ -312,6 +312,7 @@ paths:
               properties:
                 operation: {type: string, format: uuid}
                 rail: {type: string, enum: [lightning, cashu]}
+                plan: {type: string, enum: [member, creator], default: member}
                 alias: {type: [string, 'null'], maxLength: 63}
       responses:
         "200":
@@ -375,6 +376,138 @@ paths:
           description: Alias owned by the signer
         "409":
           description: Alias unavailable or entitlement limit reached
+  /api/v1/membership/preferences:
+    post:
+      summary: Save opt-in renewal and Creator report preferences
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [renewal_reminders, creator_reports]
+              properties:
+                renewal_reminders: {type: boolean}
+                creator_reports: {type: boolean}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/campaign:
+    post:
+      summary: Claim a campaign alias under an active Creator term
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alias]
+              properties:
+                alias: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/report:
+    post:
+      summary: Return owner-only campaign aggregates
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/report-csv:
+    post:
+      summary: Return campaign CSV in a JSON field named csv
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay-create:
+    post:
+      summary: Create a private expiring read-only campaign goal link
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [campaign, goal_sats, hours]
+              properties:
+                campaign: {type: string, maxLength: 63}
+                goal_sats: {type: integer, minimum: 1}
+                hours: {type: integer, minimum: 1, maximum: 168}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay-revoke:
+    post:
+      summary: Revoke an overlay link owned by the signer
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay:
+    get:
+      summary: Read the aggregate received sats and goal for an unexpired overlay
+      security: [{OverlayBearer: []}]
+      responses:
+        "200":
+          description: Only goal_sats and received_sats
+        "404":
+          description: Overlay unavailable, expired, disabled or revoked
 components:
   schemas:
     MembershipOrder:
@@ -382,6 +515,7 @@ components:
       properties:
         operation: {type: string, format: uuid}
         rail: {type: string, enum: [lightning, cashu]}
+        plan: {type: string, enum: [member, creator]}
         amount_sat: {type: integer, minimum: 1}
         term_seconds: {type: integer, minimum: 86400}
         grace_seconds: {type: integer, minimum: 0}
@@ -420,6 +554,9 @@ components:
                 type: string
                 format: uuid
   securitySchemes:
+    OverlayBearer:
+      type: http
+      scheme: bearer
     Nostr:
       type: apiKey
       in: header

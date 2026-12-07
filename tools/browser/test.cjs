@@ -102,6 +102,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.deepEqual(after.names, {"synthetic-legacy": directory.names["synthetic-legacy"]});
 
         let order;
+        const overlayToken = "ab".repeat(32);
         const fixtureActions = {
             open: "orders", status: "order-status", entitlement: "entitlement", alias: "alias",
         };
@@ -111,6 +112,13 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
             const action = url.pathname.split("/").pop();
             if (action === "catalog") {
                 await route.fulfill({json: {accepting_orders: true, amount_sat: 1000, term_seconds: 86400}});
+                return;
+            }
+            if (action === "overlay") {
+                assert.equal(url.search, "");
+                assert.equal(url.hash, "");
+                assert.equal(request.headers().authorization, "Bearer " + overlayToken);
+                await route.fulfill({json: {goal_sats: 200, received_sats: 45}});
                 return;
             }
             const payload = request.postDataJSON();
@@ -154,8 +162,12 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Sign to check status"}).click();
         await page.getByText(/Payment confirmed/).waitFor();
         assert.ok(await walletLink.isHidden());
+        await page.goto(origin + "/cas/overlay#" + overlayToken);
+        await page.getByText("45 / 200 sats", {exact: true}).waitFor();
+        assert.equal(await page.locator("#overlay-progress").evaluate((progress) => progress.value), 45);
+        assert.equal(new URL(page.url()).hash, "");
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox and the Member checkout UI with a synthetic API response.");
+        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox, Member checkout and the Creator overlay UI with synthetic responses.");
     } finally {
         await browser.close();
     }
