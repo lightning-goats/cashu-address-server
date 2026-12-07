@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${CAS_DB_SOCKET:?Disposable PostgreSQL socket directory is required}"
+binary=${1:?Pass the built server binary}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project=$(realpath "$here/../..")
 psql_args=(-h "$CAS_DB_SOCKET" -U "$CAS_DB_USER" -d "$CAS_DB_NAME" -v ON_ERROR_STOP=1)
@@ -22,6 +23,18 @@ INSERT INTO personal_payment_job (operation,kind)
 INSERT INTO personal_publication_input (operation,kind,nonce,ciphertext)
     SELECT operation, kind, decode(repeat('11',12),'hex'), decode(repeat('11',32),'hex')
     FROM personal_payment_job WHERE kind <> 'issue';
+INSERT INTO personal_payment (operation,domain,name,owner,route_version,mint,amount_msat,keyset_id,redemption_fee,
+    description_hash,journal_key_id,journal_nonce,encrypted_capsule,journal_digest,
+    journal_confirmed_at,quote_id,invoice,payment_hash,invoice_expires_at,paid_at)
+    SELECT ('00000000-0000-4000-8000-00000000000' || n)::uuid,
+      domain,name,owner,route_version,mint,n * 1000,keyset_id,redemption_fee,
+      description_hash,journal_key_id,journal_nonce,encrypted_capsule,journal_digest,
+      now(),'fixture-quote-' || n,'fixture-invoice-' || n,
+      decode(repeat('0' || n,32),'hex'),extract(epoch FROM now() + interval '1 day')::bigint,now()
+    FROM personal_payment CROSS JOIN (VALUES (2), (3)) AS samples(n);
+INSERT INTO personal_issuance (operation, key_id, nonce, encrypted_proofs)
+    VALUES ('00000000-0000-4000-8000-000000000003','fixture',
+      decode(repeat('11',12),'hex'),decode(repeat('11',32),'hex'));
 SET ROLE cas_web;
 SELECT version, public_request FROM wallet_route;
 RESET ROLE;
@@ -49,7 +62,26 @@ deny 'SET ROLE cas_inbox; SELECT invoice FROM personal_payment'
 deny 'SET ROLE cas_delivery; SELECT encrypted_capsule FROM personal_payment'
 deny 'SET ROLE cas_signer; SELECT encrypted_proofs FROM personal_issuance'
 deny 'SET ROLE cas_inbox; UPDATE personal_delivery_observation SET state = NULL'
+deny 'SET ROLE cas_metrics; SELECT operation FROM personal_payment'
+deny 'SET ROLE cas_metrics; SELECT ciphertext FROM personal_publication_input'
+deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'
+deny 'SET ROLE cas_web; SELECT summary FROM cas_operator_summary'
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_delivery; SELECT kind FROM personal_payment_job')" == private_delivery ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_signer; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_inbox; SELECT kind FROM personal_publication_input')" == private_delivery ]]
+CAS_DB_USER=cas_metrics "$binary" report | python3 -c '
+import json
+import sys
+
+summary = json.load(sys.stdin)
+assert set(summary) == {"schema_version", "generated_at", "payments", "pending_jobs",
+                        "proof_observations", "relay_publications", "database_bytes"}
+assert summary["schema_version"] == 1
+assert summary["payments"]["unconfirmed_journal_records"] == 1
+assert summary["payments"]["paid_unissued_sats"] == 2
+assert summary["payments"]["issued_pending_publication_sats"] == 2
+assert summary["pending_jobs"]["issue"]["count"] == 1
+assert summary["proof_observations"] == {}
+assert summary["database_bytes"] > 0
+'
 echo 'Scoped database roles permit their expected entry paths and deny unrelated material.'

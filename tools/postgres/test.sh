@@ -82,4 +82,4 @@ wait "$server_pid" || true
 server_pid=
 
 tools/ingress/test-reservations.sh
-tools/ingress/test-roles.sh
+tools/ingress/test-roles.sh "$binary"
