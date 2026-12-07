@@ -64,6 +64,17 @@
         </fieldset>
         <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
       </form>
+      <details>
+        <summary>Nutzap receiving details</summary>
+        <p>Import a signed kind 10019 event from your NIP-61 wallet to show its receiving details on your public payment page.</p>
+        <button id="nutzap-read" type="button">Sign to view sharing settings</button>
+        <form id="nutzap-form" hidden>
+          <label for="nutzap-event">Signed kind 10019 event JSON</label>
+          <textarea id="nutzap-event" rows="3" maxlength="10000" spellcheck="false" autocomplete="off"></textarea>
+          <button type="submit">Sign to share receiving details</button>
+          <button id="nutzap-hide" type="button" hidden>Sign to hide receiving details</button>
+        </form>
+      </details>
       <section id="route-result" class="callout" hidden>
         <h2>Your Lightning address</h2>
         <p id="saved-address" class="code"></p>
@@ -269,6 +280,16 @@
           <p>Pay the wallet directly with compatible Cashu ecash. These payments may bypass this site's inbox.</p>
           <canvas id="cashu-qr" role="img" aria-label="Direct locked Cashu request QR"></canvas>
           <button id="copy-cashu">Copy wallet request</button>
+        </section>
+        <section id="nutzap-option" class="callout" hidden>
+          <h2>Nutzaps</h2>
+          <p>Use a NIP-61 compatible client with these recipient preferences.</p>
+          <dl>
+            <dt>Nostr recipient</dt><dd id="nutzap-author" class="code"></dd>
+            <dt>Receiving key</dt><dd id="nutzap-key" class="code"></dd>
+            <dt>Sat mints</dt><dd><ul id="nutzap-mints"></ul></dd>
+            <dt>Receiving relays</dt><dd><ul id="nutzap-relays"></ul></dd>
+          </dl>
         </section>
       </div>
     </section>

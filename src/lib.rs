@@ -4,6 +4,7 @@ pub mod request;
 
 pub mod enrollment;
 mod nostr;
+mod nutzap;
 pub mod web;
 
 pub mod invoice;

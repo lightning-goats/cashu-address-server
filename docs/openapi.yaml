@@ -64,9 +64,82 @@ paths:
         - $ref: '#/components/parameters/AddressName'
       responses:
         "200":
-          description: Public profile, Lightning address, LNURL and separately opted-in direct request
+          description: Public profile, Lightning address, LNURL and separately opted-in direct request and NIP-61 capability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, display_name, about, website, lnurl, direct_request, nutzap]
+                properties:
+                  address: {type: string}
+                  display_name: {type: string}
+                  about: {type: string}
+                  website: {type: string}
+                  lnurl: {type: string}
+                  direct_request: {type: [string, 'null']}
+                  nutzap:
+                    oneOf:
+                      - $ref: '#/components/schemas/NutzapCapability'
+                      - type: 'null'
         "404":
           description: Unknown or private payment page
+  /api/v1/account/nutzap/challenge:
+    post:
+      summary: Create a one-use NIP-98 challenge for nutzap display settings
+      responses:
+        "200":
+          description: Canonical signed action URL
+  /api/v1/account/nutzap:
+    post:
+      summary: Read or change consent to show the account's signed kind 10019 capability
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action]
+                  properties:
+                    action: {const: read}
+                - type: object
+                  additionalProperties: false
+                  required: [action, revision, event]
+                  properties:
+                    action: {const: publish}
+                    revision: {type: integer, minimum: 0}
+                    event: {type: string, description: Complete signed kind 10019 event JSON}
+                - type: object
+                  additionalProperties: false
+                  required: [action, revision]
+                  properties:
+                    action: {const: hide}
+                    revision: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: Current revision and capability, or null capability after hide
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, capability]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  capability:
+                    oneOf:
+                      - $ref: '#/components/schemas/NutzapCapability'
+                      - type: 'null'
+        "401":
+          description: Invalid or consumed signature challenge
+        "409":
+          description: Missing enrollment, stale settings revision or older event
+        "422":
+          description: Invalid action or incompatible receiving event
   /api/v1/account/preview:
     post:
       summary: Preview the spending-key fingerprint of a locked wallet request
@@ -901,6 +974,15 @@ paths:
           description: Active settlement scope unavailable
 components:
   schemas:
+    NutzapCapability:
+      type: object
+      required: [author, receiving_key, sat_mints, relays, event_id]
+      properties:
+        author: {type: string, pattern: '^[a-f0-9]{64}$'}
+        receiving_key: {type: string, pattern: '^[a-f0-9]{64}$'}
+        sat_mints: {type: array, items: {type: string, format: uri}}
+        relays: {type: array, items: {type: string, format: uri}}
+        event_id: {type: string, pattern: '^[a-f0-9]{64}$'}
     MembershipOrder:
       type: object
       properties:

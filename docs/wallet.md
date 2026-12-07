@@ -12,9 +12,15 @@
 | Lightning | Paste the Lightning address or scan its Lightning QR in a compatible wallet. Review the amount and pay the invoice. | Check the private inbox for settlement and issuance, then the wallet for receipt and net sats. |
 | Nostr zap | Use a client that sends NIP-57 zaps to the CAS address. Review the target and amount before paying. | Verify the zap receipt in the client and check the locked ecash in the wallet. |
 | Direct Cashu | In a compatible Cashu wallet, scan or paste the direct request from the public page. Review the mint and send from that mint. | The wallets handle delivery and redemption directly. Look for it in the receiving wallet. CAS inbox, reports and webhooks have no record of that transfer. |
-| NIP-61 nutzap | Use a NIP-61 client for a recipient whose signed kind 10019 lists the mint and receiving key. The client sends a public kind 9321 event with locked ecash. | Use a compatible client that holds the matching nutzap spending key. CAS NIP-61 capability discovery and device interoperability are pending. [NIP-61](https://github.com/nostr-protocol/nips/blob/master/61.md) |
+| NIP-61 nutzap | Use a NIP-61 client for a recipient whose signed kind 10019 lists the mint and receiving key. The client sends a public kind 9321 event with locked ecash. | Use a compatible client that holds the matching nutzap spending key. CAS can show opted-in receiving details. Client interoperability remains pending. [NIP-61](https://github.com/nostr-protocol/nips/blob/master/61.md) |
 
 Mint input fees and proof denominations can reduce net sats. A relay acknowledgment records acceptance by the relay. A proof marked spent records consumption by the mint. The wallet history shows what arrived on the device.
+
+## Share nutzap receiving details
+
+Use a NIP-61 wallet under the same Nostr identity as your enrolled account. In that client, review its mint, relay and receiving-key preferences and export its signed kind 10019 event. In `/cas/setup`, open **Nutzap receiving details**, sign to view sharing settings, paste the signed event and sign to share it. The capability appears while your payment page is public. To withdraw consent on CAS, sign to hide the receiving details. Use your NIP-61 wallet to update or remove the independent preferences it published to relays.
+
+CAS validates both signatures and shows the recipient identity, separate receiving key, sat mints, relays and source event ID. It keeps the latest accepted event position to reject stale updates. It imports the current wallet event without changing its preferences. CAS does not fetch relay URLs or host a nutzap listener. Verify the current signed kind 10019 in your sending client before paying. The stock Cashu Wallet automatic private receipt described above uses NUT-18 and NIP-17.
 
 ## Recover a payment or change wallets
 
