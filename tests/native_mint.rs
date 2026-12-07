@@ -379,7 +379,12 @@ async fn native_application_against_disposable_mint() {
         }),
     )
     .unwrap();
-    let routes = Arc::new(PayRoutes::new(policy, claimant));
+    let pause = root.join("pause-admission");
+    let routes = Arc::new(
+        PayRoutes::new(policy, claimant)
+            .with_admission_pause_file(pause.clone())
+            .unwrap(),
+    );
     let claimant_path = root.join("claimant.sock");
     let claimant_listener = UnixListener::bind(&claimant_path).unwrap();
     let claimant_router = lnurl::router(routes.clone());
@@ -526,6 +531,22 @@ async fn native_application_against_disposable_mint() {
             .len(),
         payment_count
     );
+
+    let rollback_client = fixture_client("127.0.0.5");
+    let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
+    fs::write(&pause, "").unwrap();
+    assert!(routes.admission_paused());
+    assert!(!routes.invoice_admission_blocked());
+    assert!(routes.claimant.mint_keyset_available().await);
+    assert_eq!(
+        json_response(rollback_client.get(&callback).query(&[("amount", "15000")])).await,
+        refused
+    );
+    let prior = payment_invoice(rollback_client.get(&callback), Some(&zaps[0])).await;
+    assert_eq!(prior, invoices[2]);
+    fs::remove_file(&pause).unwrap();
+    assert!(!routes.admission_paused());
+
     let disconnect = root.join("mint-disconnected");
     fs::write(&disconnect, "").unwrap();
     let replacement_transport = Keys::generate();
@@ -570,7 +591,6 @@ async fn native_application_against_disposable_mint() {
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
 
     let outage_client = fixture_client("127.0.0.2");
-    let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
     for _ in 0..3 {
         assert_eq!(
             json_response(outage_client.get(&callback).query(&[("amount", "15000")])).await,
@@ -614,6 +634,7 @@ async fn native_application_against_disposable_mint() {
             .all(|payment| payment["paid"] == false && payment["issued"] == false)
     );
 
+    fs::write(&pause, "").unwrap();
     fs::remove_file(disconnect).unwrap();
     let mut settled = 0;
     for _ in 0..30 {
@@ -624,6 +645,10 @@ async fn native_application_against_disposable_mint() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     assert_eq!(settled, payment_count);
+    assert!(routes.admission_paused());
+    assert!(routes.claimant.mint_keyset_available().await);
+    let prior = payment_invoice(rollback_client.get(&callback), Some(&zaps[0])).await;
+    assert_eq!(prior, invoices[2]);
     for name in [PAID_ALIAS, &names[1]] {
         assert_eq!(
             json_response(
@@ -776,6 +801,10 @@ async fn native_application_against_disposable_mint() {
             .await
             .status(),
         reqwest::StatusCode::CONFLICT
+    );
+    assert!(routes.admission_paused());
+    println!(
+        "The manual admission pause refused new invoices with a healthy mint. While paused, the original callback, settlement, issuance, delivery, and signed recovery all continued."
     );
     println!(
         "The owner recovered the original proofs through signed inbox export, redeemed 7 and 6 sats after two swap fees, and received no proofs after both spends."
