@@ -215,10 +215,13 @@ operation and original proof set.
   restrictions and application behavior using disposable PostgreSQL.
 - `tools/ingress/test-units.sh` validates service, timer, and slice syntax
   with an existing executable.
-- The hosted `Native systemd staging` workflow installs the tracked migration
-  and web units on a disposable Ubuntu VM. It uses a separate PostgreSQL
-  socket with the tracked peer rules and checks schema migration, credential
-  loading, challenge creation, restricted socket access, restart and cleanup.
+- The hosted `Native systemd staging` workflow installs the tracked core
+  units on a disposable Ubuntu VM. It applies migrations and grants over
+  PostgreSQL peer authentication, tests claimant readiness with separate
+  mint and journal mTLS identities, and exercises web access to the claimant
+  and inbox sockets. It checks that an unrelated user cannot reach the web
+  socket and that the web identity cannot reach the claimant operations socket.
+  Web restart and stop cover runtime socket recreation and cleanup.
 - `tools/ingress/test-socket-acl.sh` starts the native edge twice using
   disposable numeric identities. It checks that the proxy's supplementary
   group connects to the mode-0660 socket without write access to the socket

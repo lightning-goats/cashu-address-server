@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/native-staging.yml
       - tools/ingress/test-systemd-runtime.sh
+      - tools/private-tls/**
       - deploy/native/**
       - migrations/**
       - src/main.rs
