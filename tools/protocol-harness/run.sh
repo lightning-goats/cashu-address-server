@@ -2,10 +2,12 @@
 set -euo pipefail
 
 mode=
-if [[ "${1:-}" == --attended || "${1:-}" == --attended-smoke ]]; then
+case "${1:-}" in
+  --attended|--attended-smoke|--attended-cas|--attended-cas-smoke)
     mode=$1
     shift
-fi
+    ;;
+esac
 
 goats=${1:?Pass the pinned Lightning Goats reference checkout}
 nutshell=${2:?Pass the patched, disposable Nutshell reference checkout}
@@ -30,6 +32,14 @@ install -m 0644 "$reserve/mint/adapter.py" "$support/cashu/lightning/goats_reser
 install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$support/cashu/lightning/"
 install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.py" \
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
+
+if [[ "$mode" == --attended-cas || "$mode" == --attended-cas-smoke ]]; then
+    cargo build --manifest-path "$project/Cargo.toml" --locked --bin cashu-address-server
+    env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
+        "$nutshell/.venv/bin/python" -B "$here/attended_cas.py" "$support" \
+        "$target/debug/cashu-address-server" "$mode" "${@:3}"
+    exit
+fi
 
 if [[ -n "$mode" ]]; then
     wallet_port=${fixture_arg:-0}
