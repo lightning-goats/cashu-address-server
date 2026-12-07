@@ -60,6 +60,7 @@ fi
 cargo build --manifest-path "$project/Cargo.toml" --locked --example issuance_fixture
 pg_bin=$fixture_arg
 if [[ -n "$pg_bin" ]]; then
+    cargo build --manifest-path "$project/Cargo.toml" --locked --example staging_zap
     test_binary=$(cargo test --manifest-path "$project/Cargo.toml" --locked --test native_mint \
         --no-run --message-format=json | python3 -c '
 import json, sys
@@ -69,6 +70,7 @@ print(next(item["executable"] for item in artifacts
 ')
     env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
         CAS_TEST_ISSUANCE_FIXTURE="$fixture" \
+        CAS_TEST_ZAP_OBSERVER="$target/debug/examples/staging_zap" \
         CAS_TEST_ANDROID_RECEIVE_CLASSPATH="${CAS_TEST_ANDROID_RECEIVE_CLASSPATH:-}" \
         CAS_TEST_STOCK_WALLET_REQUEST_FILE="${CAS_TEST_STOCK_WALLET_REQUEST_FILE:-}" \
         "$nutshell/.venv/bin/python" -B "$here/application_mint.py" "$support" "$test_binary" "$(realpath "$pg_bin")"
