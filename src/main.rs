@@ -34,6 +34,14 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), &'static str> {
     match env::args().nth(1).as_deref() {
+        Some("version") => {
+            println!(
+                "cashu-address-server {} {}",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("CAS_SOURCE_REVISION").unwrap_or("development")
+            );
+            Ok(())
+        }
         Some("migrate") => MIGRATOR
             .run(&database().await?)
             .await
