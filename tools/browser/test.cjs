@@ -18,6 +18,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 const fixtureKey = Uint8Array.from(${JSON.stringify([...Buffer.from(privateKey, "hex")])});
                 window.nostr = {
                     signEvent: async (event) => NostrTools.finalizeEvent(event, fixtureKey),
+                    getPublicKey: async () => NostrTools.getPublicKey(fixtureKey),
                 };`,
         });
         const page = await context.newPage();
@@ -65,6 +66,42 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("status").filter({hasText: "Address saved."}).waitFor();
         const address = await page.locator("#saved-address").textContent();
         const handle = address.split("@")[0];
+
+        const metadata = await page.evaluate(() => window.nostr.signEvent({
+            kind: 0, created_at: Math.floor(Date.now() / 1000) - 2,
+            content: '{"name":"Original","lud16":"old@example.com","nip05":"owner@example.com","ext":{"integer":99999999999999999999}}',
+            tags: [["alt", "Preserve this tag"]],
+        }));
+        await page.route(origin + "/api/v1/profile-relay/" + metadata.pubkey, (route) => route.fulfill({json: {
+            event: metadata, suggestion: {public_key: metadata.pubkey, name: "Original", picture: "https://images.example.com/avatar.png"},
+        }}));
+        await page.getByRole("button", {name: "Find my signed Nostr profile"}).click();
+        await page.getByText("Profile picture URL https://images.example.com/avatar.png").waitFor();
+        await page.getByText("Add this address to my Nostr profile").click();
+        await page.getByRole("button", {name: "Review profile update"}).click();
+        await page.getByRole("status").filter({hasText: "choose replacement"}).waitFor();
+        await page.getByLabel("Replace my existing Nostr Lightning address if present").check();
+        await page.getByRole("button", {name: "Review profile update"}).click();
+        await page.getByText("old@example.com → " + address, {exact: true}).waitFor();
+        await page.evaluate(() => {
+            window.fixtureOriginalSigner = window.nostr.signEvent;
+            window.nostr.signEvent = (event) => {
+                event.tags.push(["alt", "unexpected signer edit"]);
+                return window.fixtureOriginalSigner(event);
+            };
+        });
+        await page.getByRole("button", {name: "Sign profile update"}).click();
+        await page.getByRole("status").filter({hasText: "The signer returned a different profile update"}).waitFor();
+        await page.evaluate(() => { window.nostr.signEvent = window.fixtureOriginalSigner; });
+        await page.getByRole("button", {name: "Sign profile update"}).click();
+        const signedUpdate = page.getByLabel("Signed profile update JSON");
+        await signedUpdate.waitFor();
+        const signed = JSON.parse(await signedUpdate.inputValue());
+        assert.equal(signed.pubkey, metadata.pubkey);
+        assert.deepEqual(signed.tags, metadata.tags);
+        assert.equal(JSON.parse(signed.content).lud16, address);
+        assert.equal(JSON.parse(signed.content).nip05, "owner@example.com");
+        assert.match(signed.content, /99999999999999999999/);
 
         const nip05 = await context.request.get(origin + "/.well-known/nostr.json?name=" + handle);
         assert.equal(nip05.headers()["access-control-allow-origin"], "*");
@@ -291,7 +328,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Revoke automation token"}).click();
         await page.getByRole("status").filter({hasText: "Automation token revoked"}).waitFor();
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed wallet setup and nutzap disclosure. Synthetic responses covered Creator and Organization controls.");
+        console.log("Chromium verified signed wallet setup, profile update export and nutzap disclosure. Synthetic responses covered profile lookup, Creator and Organization controls.");
     } finally {
         await browser.close();
     }

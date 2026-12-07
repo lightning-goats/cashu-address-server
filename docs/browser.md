@@ -38,10 +38,15 @@ The browser fixture used Playwright 1.61.1 and headless Chromium at a
 It exercised fresh signed settings, image-file QR decoding, route approval,
 payment QRs, public opt-out, preservation of the legacy NIP-05 entry, and
 signed inbox access. An HTML-looking display name rendered only as text.
-The NIP-55 clipboard route still needs an Android signer test. Profile import
-currently validates a pasted signed kind 0 event. Live relay discovery,
-signed metadata updates, physical camera interaction and stock-wallet sending
-are separate acceptance work.
+The NIP-55 clipboard route still needs an Android signer test. Physical camera interaction and stock-wallet sending require device acceptance.
+
+### Profile lookup and signed update
+
+With a browser signer, **Find my signed Nostr profile** requests the signer's public profile through the optional relay reader. A pasted signed kind 0 event also works. CAS suggests the editable profile text and shows the picture URL as text. Loading suggestions leaves payment routing under the existing signed enrollment flow.
+
+After loading or saving your CAS address, open **Add this address to my Nostr profile**. Review the change. To change a prior `lud16`, explicitly choose replacement. CAS checks that the source event author owns the active address and prepares an update preserving other metadata and tags. Sign the proposed event and publish the signed JSON using a Nostr client with signed event import. Before publishing, check the current profile in your client if it may have changed since the source event was loaded. CAS does not send the signed update to relays.
+
+The optional `cas-profile-relay` unit has a separate Unix socket and no database access or credentials. Set `CAS_PROFILE_RELAYS` to one through four operator-approved WSS relays on port 443 and add `CAS_PROFILE_RELAY_UPSTREAM` to the edge environment after staging verification. The reader accepts only matching signed kind 0 and kind 10002 events it receives before end of stored events. It returns the newest verified result among responding relays and returns NIP-65 write hints only when already in the allowlist. Connects use the existing pinned-public-address and verified TLS path. Lookup completeness depends on the configured relays. [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md) [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md)
 
 To repeat the fixture, use the Nostr bundle from the pinned Goats checkout and
 a local Playwright installation with its Chromium build.

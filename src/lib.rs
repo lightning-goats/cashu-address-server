@@ -29,5 +29,6 @@ pub mod inbox;
 pub mod membership;
 pub mod organization;
 pub mod profile;
+pub mod profile_relay;
 pub mod site;
 pub mod webhook;

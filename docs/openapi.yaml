@@ -156,6 +156,45 @@ paths:
           description: Sanitized, uncommitted metadata
         "422":
           description: Invalid or unsigned event
+  /api/v1/profile-relay/{author}:
+    get:
+      summary: Fetch a signed profile from configured relays when profile relay lookup is enabled
+      parameters:
+        - name: author
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        "200":
+          description: Verified kind 0 event, sanitized suggestions, approved write hints and responding relay count
+        "404":
+          description: No profile found on the configured responding relays, or lookup disabled
+        "429":
+          description: Profile lookup capacity exhausted
+        "503":
+          description: No configured relay completed the lookup
+  /api/v1/account/profile-proposal:
+    post:
+      summary: Prepare an unsigned kind 0 update for a Lightning address owned by the profile author
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [event, address, replace]
+              properties:
+                event: {type: string, description: Current signed kind 0 event as JSON}
+                address: {type: string, description: Active CAS Lightning address}
+                replace: {type: boolean, description: Explicitly permit changing an existing Lightning address}
+      responses:
+        "200":
+          description: Unsigned kind 0 template, expected signer and previous Lightning address
+        "409":
+          description: The profile author does not own that active CAS address
+        "422":
+          description: Invalid signed event, incompatible address, or replacement consent required
   /api/v1/account/settings/challenge:
     post:
       summary: Allocate a challenge for signed owner settings

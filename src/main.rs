@@ -7,6 +7,7 @@ use cashu_address_server::{
     inbox, lnurl, membership, organization,
     payment::{MintInvoicePolicy, PaymentStore},
     profile::{self, LegacyDirectory},
+    profile_relay,
     proof_state::PublicMintStatus,
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
@@ -47,6 +48,12 @@ async fn run() -> Result<(), &'static str> {
             .await
             .map_err(|_| "database migration failed"),
         Some("serve") => serve().await,
+        Some("profile-relay") => {
+            let routes = profile_relay::router(relay_policy("CAS_PROFILE_RELAYS")?)?;
+            axum::serve(bind("CAS_PROFILE_RELAY_ENDPOINT")?, routes)
+                .await
+                .map_err(|_| "profile relay socket failed")
+        }
         Some("claimant") => claimant().await,
         Some("journal") => journal().await,
         Some("inbox") => inbox_service().await,
@@ -77,7 +84,7 @@ async fn run() -> Result<(), &'static str> {
             Ok(())
         }
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
+            "use the version, serve, profile-relay, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
         ),
     }
 }
@@ -134,6 +141,9 @@ async fn serve() -> Result<(), &'static str> {
         _ => return Err("CAS_ENROLLMENT_ENABLED must be yes or no"),
     };
     let mut router = web::router(enrollment);
+    if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
+        router = router.merge(profile_relay::edge_router(std::path::Path::new(&path))?);
+    }
     if let Some(path) = env::var_os("CAS_CLAIMANT_UPSTREAM") {
         let routes = lnurl::edge_router(std::path::Path::new(&path))
             .map_err(|_| "invalid claimant upstream")?;

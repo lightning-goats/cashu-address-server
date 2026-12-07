@@ -10,7 +10,7 @@ use nostr::{Event, JsonUtil};
 use serde_json::Value;
 use tokio::net::{TcpStream, lookup_host};
 use tokio_tungstenite::{
-    client_async_tls_with_config,
+    MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 use url::{Host, Url};
@@ -40,33 +40,7 @@ pub fn valid_relay(relay: &Url) -> bool {
 }
 
 async fn publish_direct(relay: &Url, event: &Event) -> bool {
-    if !valid_relay(relay) {
-        return false;
-    }
-    let Some(host) = relay.host_str() else {
-        return false;
-    };
-    let Ok(addresses) = lookup_host((host, 443)).await else {
-        return false;
-    };
-    let mut tcp = None;
-    for address in addresses.filter(|address| public_ip(address.ip())).take(3) {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_millis(900), TcpStream::connect(address)).await
-        {
-            tcp = Some(stream);
-            break;
-        }
-    }
-    let Some(tcp) = tcp else { return false };
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(131_072))
-        .max_frame_size(Some(131_072));
-    // Use the original DNS name for SNI and certificate validation. The
-    // connected TCP stream is the exact address vetted above.
-    let Ok((mut ws, _)) =
-        client_async_tls_with_config(relay.as_str(), tcp, Some(config), None).await
-    else {
+    let Some(mut ws) = connect_public(relay).await else {
         return false;
     };
     let frame = format!("[\"EVENT\",{}]", event.as_json());
@@ -91,6 +65,35 @@ async fn publish_direct(relay: &Url, event: &Event) -> bool {
         }
     }
     false
+}
+
+pub(crate) async fn connect_public(
+    relay: &Url,
+) -> Option<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+    if !valid_relay(relay) {
+        return None;
+    }
+    let host = relay.host_str()?;
+    let addresses = lookup_host((host, 443)).await.ok()?;
+    let mut tcp = None;
+    for address in addresses.filter(|address| public_ip(address.ip())).take(3) {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_millis(900), TcpStream::connect(address)).await
+        {
+            tcp = Some(stream);
+            break;
+        }
+    }
+    let tcp = tcp?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(131_072))
+        .max_frame_size(Some(131_072));
+    // Use the original DNS name for SNI and certificate validation. The
+    // connected TCP stream is the exact address vetted above.
+    client_async_tls_with_config(relay.as_str(), tcp, Some(config), None)
+        .await
+        .ok()
+        .map(|(ws, _)| ws)
 }
 
 fn ack(frame: &str, event: &str) -> Option<bool> {

@@ -1,0 +1,46 @@
+# Role for lg1. Review the deployment gate before activation.
+[Unit]
+Description=Cashu Address Server Nostr profile relay lookup
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=cas_profile_relay
+Group=cas-profile-http
+EnvironmentFile=/etc/cashu-address/profile-relay.env
+ExecStart=/opt/cashu-address/current/cashu-address-server profile-relay
+RuntimeDirectory=cas-profile-relay
+RuntimeDirectoryMode=0750
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+Slice=cas.slice
+
+[Install]
+WantedBy=multi-user.target
