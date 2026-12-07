@@ -47,6 +47,7 @@ http {
         server_name addresses.example.com;
         include $project/deploy/ingress/server.conf;
         location = /untouched { return 200 "site"; }
+        location = /browser-cors.html { root $root; }
     }
     server {
         listen 127.0.0.1:$port;
@@ -84,10 +85,53 @@ check '/cas/assets/recovery.mjs' cas
 status() {
     curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$@"
 }
+cors_header() {
+    curl --noproxy '*' -sS -D - -o /dev/null -H 'Origin: http://localhost' "$@" |
+        tr -d '\r' | awk 'tolower($1) == "access-control-allow-origin:" {print $2}'
+}
+[[ "$(cors_header "$base/.well-known/lnurlp/public-name")" == '*' ]]
+[[ "$(cors_header -I "$base/lnurlp/public-name/callback")" == '*' ]]
+[[ -z "$(cors_header -X POST "$base/api/v1/inbox/challenge")" ]]
+[[ -z "$(cors_header -X POST "$base/api/v1/account/challenge")" ]]
+[[ -z "$(cors_header "$base/.well-known/lnurlp/fixture-herd")" ]]
+
+if [[ -n "${CAS_CHROMIUM:-}" ]]; then
+    cat > "$root/browser-cors.html" <<'HTML'
+<!doctype html><title>LNURL CORS</title><body>waiting
+<script>
+(async () => {
+    const origin = new URL(location.href);
+    origin.hostname = "127.0.0.1";
+    const get = (path, options) => fetch(new URL(path, origin), {credentials: "omit", ...options});
+    try {
+        const discovery = await (await get("/.well-known/lnurlp/browser-cas")).json();
+        const zap = "/lnurlp/browser-cas/callback?amount=15000&nostr=%7B%22kind%22%3A9734%7D";
+        const invoice = await (await get(zap)).json();
+        const denied = await get(zap, {method: "HEAD"});
+        if (discovery.role !== "cas" || invoice.path !== zap || denied.status !== 405) {
+            throw new Error("unexpected public responses");
+        }
+        for (const path of ["/api/v1/account/challenge", "/api/v1/inbox/challenge"]) {
+            const readable = await get(path, {method: "POST"}).then(() => true, () => false);
+            if (readable) throw new Error("private API readable from another origin");
+        }
+        document.body.textContent = "LNURL CORS passed";
+    } catch (error) {
+        document.body.textContent = String(error);
+    }
+})();
+</script>
+HTML
+    timeout 20s "$CAS_CHROMIUM" --headless --no-sandbox --disable-gpu \
+        --user-data-dir="$root/chromium" --virtual-time-budget=10000 --dump-dom \
+        "http://localhost:$port/browser-cors.html" > "$root/browser-result.html" 2> "$root/chromium.log"
+    rg -q '<body>LNURL CORS passed</body>' "$root/browser-result.html"
+fi
 for number in {11..19}; do
     [[ "$(status --interface "127.0.0.$number" "$base/lnurlp/limited/callback?amount=${number}000")" == 200 ]]
 done
 [[ "$(status --interface 127.0.0.20 "$base/lnurlp/lim%69ted/callback?amount=20000&nostr=sentinel")" == 429 ]]
+[[ "$(cors_header --interface 127.0.0.20 "$base/lnurlp/lim%69ted/callback?amount=20000&nostr=sentinel")" == '*' ]]
 [[ "$(status --interface 127.0.0.20 "$base/lnurlp/another/callback?amount=20000")" == 200 ]]
 [[ "$(status --interface 127.0.0.20 -H 'Host: other.example.test' "$base/lnurlp/limited/callback?amount=20000")" == 200 ]]
 [[ "$(status --interface 127.0.0.20 -X POST "$base/api/v1/inbox/challenge")" == 200 ]]

@@ -15,7 +15,7 @@ use cashu_address_server::{
     enrollment::Enrollment,
     inbox::{self, Inbox},
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
-    payment::{MintInvoicePolicy, PaymentError, PaymentJobKind, PaymentStore},
+    payment::{MintInvoicePolicy, PaymentError, PaymentJobKind, PaymentStore, PollQueue},
     profile::{self, LegacyDirectory},
     proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
@@ -43,6 +43,7 @@ use roles::{apply_role_grants, assert_denied, role_pool};
 const ORIGIN: &str = "https://addresses.example.com/";
 const MINT: &str = "https://mint.example.com/";
 const RELAY: &str = "wss://relay.example.com";
+const REPLACEMENT_RELAY: &str = "wss://replacement.example.com";
 const PAID_ALIAS: &str = "fixture-member";
 const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
@@ -153,9 +154,27 @@ async fn payment_invoice(
 ) -> (String, String) {
     request = request.query(&[("amount", amount_msat)]);
     if let Some(raw) = zap {
-        request = request.query(&[("nostr", raw)]);
+        request = request
+            .query(&[("nostr", raw)])
+            .header("Origin", "https://wallet.example.net");
     }
-    let response = json_response(request).await;
+    let response = request.send().await.unwrap();
+    assert!(response.status().is_success());
+    if zap.is_some() {
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "*"
+        );
+        assert!(
+            !response
+                .headers()
+                .contains_key("access-control-allow-credentials")
+        );
+    }
+    let response: Value = response.json().await.unwrap();
     let invoice = response["pr"]
         .as_str()
         .unwrap_or_else(|| panic!("expected invoice for fixture recipient: {response}"))
@@ -179,6 +198,96 @@ fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
         )
         .sign_with_keys(keys)
         .unwrap()
+}
+
+async fn verify_browser_zap(root: &Path, callback: &str, request: &str, invoice: &str) {
+    use axum::{
+        Router,
+        response::Html,
+        routing::{get, post},
+    };
+    use tokio::sync::oneshot;
+
+    let Some(chromium) = std::env::var_os("CAS_CHROMIUM").filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let mut callback: Url = callback.parse().unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("amount", "15000")
+        .append_pair("nostr", request);
+    let page = format!(
+        r#"<!doctype html><body>
+<script>
+(async () => {{
+    const endpoint = {};
+    const expected = {};
+    let result = "zap-fetch";
+    try {{
+        const reply = await fetch(endpoint, {{credentials: "omit"}});
+        result = "zap-http-" + reply.status;
+        if (reply.ok && (await reply.json()).pr === expected) {{
+            const invalid = new URL(endpoint);
+            invalid.searchParams.set("amount", "1");
+            result = "rejection-fetch";
+            const denied = await fetch(invalid, {{credentials: "omit"}});
+            result = "rejection-http-" + denied.status;
+            if (denied.status === 429 || (await denied.json()).status === "ERROR") {{
+                result = "passed";
+            }}
+        }}
+    }} finally {{
+        await fetch("/result", {{method: "POST", body: result}});
+    }}
+}})();
+</script>"#,
+        json!(callback.as_str()),
+        json!(invoice)
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (send, receive) = oneshot::channel();
+    let results = Arc::new(Mutex::new(Some(send)));
+    let site = Router::new()
+        .route("/", get(move || async move { Html(page) }))
+        .route(
+            "/result",
+            post(move |body: String| async move {
+                if let Some(channel) = results.lock().unwrap().take() {
+                    let _ = channel.send(body);
+                }
+            }),
+        );
+    let site = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let mut browser = Command::new(chromium)
+        .args([
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--no-proxy-server",
+            "--host-resolver-rules=MAP addresses.example.com 127.0.0.1",
+        ])
+        .arg(format!(
+            "--user-data-dir={}",
+            root.join("chromium").display()
+        ))
+        .arg(format!("http://{address}/"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(12), receive).await;
+    let _ = browser.kill();
+    browser.wait().unwrap();
+    site.abort();
+    assert_eq!(
+        result.unwrap().unwrap(),
+        "passed",
+        "cross-origin signed zap"
+    );
+    println!(
+        "Chromium on a second origin read the exact signed-zap invoice and the public rejection through staged Nginx."
+    );
 }
 
 async fn signed_post(
@@ -242,10 +351,19 @@ async fn signed_post_response(
 }
 
 fn wallet_request(transport: &Keys, spending: &SecretKey, request_id: &str) -> String {
+    wallet_request_at(transport, spending, request_id, RELAY)
+}
+
+fn wallet_request_at(
+    transport: &Keys,
+    spending: &SecretKey,
+    request_id: &str,
+    relay: &str,
+) -> String {
     let mut profile = vec![0, 32];
     profile.extend(hex::decode(transport.public_key().to_hex()).unwrap());
-    profile.extend([1, u8::try_from(RELAY.len()).unwrap()]);
-    profile.extend(RELAY.as_bytes());
+    profile.extend([1, u8::try_from(relay.len()).unwrap()]);
+    profile.extend(relay.as_bytes());
     let profile =
         bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("nprofile").unwrap(), &profile)
             .unwrap();
@@ -403,7 +521,7 @@ async fn native_application_against_disposable_mint() {
     let stock_request = std::env::var_os("CAS_TEST_STOCK_WALLET_REQUEST_FILE")
         .filter(|path| !path.is_empty())
         .map(|path| fs::read_to_string(path).expect("stock wallet request file"));
-    let mut configured_relays = vec![RELAY.parse().unwrap()];
+    let mut configured_relays = vec![RELAY.parse().unwrap(), REPLACEMENT_RELAY.parse().unwrap()];
     if stock_request.is_some() {
         configured_relays.extend(
             [
@@ -466,6 +584,15 @@ async fn native_application_against_disposable_mint() {
                     PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
                     receipt_key,
                 )),
+            )
+            .unwrap()
+    };
+    let store_without_receipts = |pool: PgPool| {
+        PaymentStore::new(pool.clone(), enrollment(pool), "fixture".into(), &[23; 32])
+            .unwrap()
+            .with_publication(
+                PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+                None,
             )
             .unwrap()
     };
@@ -789,6 +916,12 @@ async fn native_application_against_disposable_mint() {
         .unwrap()
     };
     let first_expiry = first_invoice.expires_at().unwrap().as_secs();
+    let unpaid_zap_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM personal_payment_job WHERE kind = 'zap_receipt'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(unpaid_zap_jobs, 0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let wait = Duration::from_secs(first_expiry + 1).saturating_sub(now);
     assert!(wait <= Duration::from_secs(11));
@@ -842,15 +975,58 @@ async fn native_application_against_disposable_mint() {
 
     fs::write(&pause, "").unwrap();
     fs::remove_file(disconnect).unwrap();
-    let mut settled = 0;
-    for _ in 0..30 {
-        settled += routes.claimant.poll(8).await.unwrap().0;
-        if settled == payment_count {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    assert_eq!(settled, payment_count);
+    let settlement_worker = QuoteService::new(
+        store_without_receipts(role_pool(&pool, "cas_claimant").await),
+        mint.clone(),
+        journal_client.clone(),
+        Currency::Bitcoin,
+        invoice_key,
+        1000,
+    );
+    let expired = sqlx::query(
+        "INSERT INTO personal_payment (
+           operation, domain, name, owner, route_version, mint, amount_msat, keyset_id, redemption_fee,
+           description_hash, journal_key_id, journal_nonce, encrypted_capsule, journal_digest,
+           journal_confirmed_at, quote_id, invoice, payment_hash, invoice_expires_at, next_poll_at)
+         SELECT gen_random_uuid(), p.domain, p.name, p.owner, p.route_version, p.mint, p.amount_msat,
+           p.keyset_id, p.redemption_fee, p.description_hash, p.journal_key_id, p.journal_nonce,
+           p.encrypted_capsule, p.journal_digest, p.journal_confirmed_at, 'fixture-overdue-' || n,
+           'fixture expired only', sha256(convert_to('fixture-overdue-' || n, 'UTF8')), 1,
+           statement_timestamp() - interval '1 hour'
+         FROM personal_payment p CROSS JOIN generate_series(1,10000) n WHERE p.payment_hash = $1",
+    ).bind(hex::decode(&invoices[0].1).unwrap()).execute(&pool).await.unwrap();
+    assert_eq!(expired.rows_affected(), 10_000);
+    sqlx::query(
+        "UPDATE personal_payment SET next_poll_at = statement_timestamp() -
+                    CASE WHEN payment_hash = $1 THEN interval '2 hours' ELSE interval '1 second' END
+                 WHERE invoice IS NOT NULL AND quote_id NOT LIKE 'fixture-overdue-%'",
+    )
+    .bind(hex::decode(&invoices[0].1).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let fresh = tokio::time::timeout(
+        Duration::from_secs(5),
+        settlement_worker.poll_queue(PollQueue::Current, 4),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(fresh, (payment_count - 1, 0));
+    assert_eq!(
+        settlement_worker
+            .poll_queue(PollQueue::Expired, 1)
+            .await
+            .unwrap(),
+        (1, 0)
+    );
+    assert_eq!(
+        sqlx::query("DELETE FROM personal_payment WHERE quote_id LIKE 'fixture-overdue-%' AND paid_at IS NULL")
+            .execute(&pool).await.unwrap().rows_affected(), 10_000,
+    );
+    println!(
+        "Three current payments settled with 10,000 expired invoices queued, and the expired queue reconciled a late payment. Settlement ran with receipt configuration disabled."
+    );
     assert!(routes.admission_paused());
     assert!(routes.claimant.mint_keyset_available().await);
     let prior = payment_invoice(rollback_client.get(&callback), ZAP_MSAT, Some(&zaps[0])).await;
@@ -1008,7 +1184,7 @@ async fn native_application_against_disposable_mint() {
     let operation = &suspended_payments[0]["operation"];
     // Give the recovery wallet a separate client under the normal edge rate limit.
     let recovery_client = fixture_client("127.0.0.3");
-    let foreign = export_payment(&client, &edge, &owners[0], operation).await;
+    let foreign = export_payment(&fixture_client("127.0.0.8"), &edge, &owners[0], operation).await;
     assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
     assert!(
         foreign
@@ -1022,12 +1198,65 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(full_export.status(), reqwest::StatusCode::OK);
     assert_eq!(full_export.headers()["cache-control"], "no-store");
     let full_proofs = exported_proofs(&full_export.json().await.unwrap(), 50);
+    let recovered_first = FixtureRelay::default();
+    let new_relay = Publisher::new(
+        delivery_db.clone(),
+        "addresses.example.com".into(),
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        delivery_signer.clone(),
+        vec![REPLACEMENT_RELAY.parse().unwrap()],
+        recovered_first.clone(),
+    )
+    .unwrap();
+    let b_operation: uuid::Uuid = operation.as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE personal_payment_job SET next_attempt_at = statement_timestamp() + interval '1 hour'
+                 WHERE kind = 'private_delivery' AND operation <> $1")
+        .bind(b_operation).execute(&pool).await.unwrap();
+    assert!(new_relay.run_one().await.is_err());
+    assert!(recovered_first.received.lock().unwrap().is_empty());
+    let first_retarget_client = fixture_client("127.0.0.9");
+    let first_retarget = signed_post_response(
+        &first_retarget_client,
+        &edge,
+        &owners[1],
+        first_retarget_client
+            .post(format!("{edge}/api/v1/inbox/challenge"))
+            .json(&json!({"action":"retarget"})),
+        json!({"operation":operation, "wallet_request":wallet_request_at(
+            &transports[1], &spending[1], ids[1], REPLACEMENT_RELAY
+        )})
+        .to_string(),
+        Some(&transports[1]),
+    )
+    .await;
+    assert_eq!(first_retarget.status(), reqwest::StatusCode::OK);
+    assert!(new_relay.observe_one(&proof_status).await.unwrap());
+    assert!(new_relay.run_one().await.unwrap());
+    let first_b_gift = recovered_first.received.lock().unwrap()[0].clone();
+    let first_b_proof = nip59::extract_rumor(&transports[1], &first_b_gift)
+        .await
+        .unwrap();
+    let first_b_payload: Value = serde_json::from_str(&first_b_proof.rumor.content).unwrap();
+    assert_eq!(first_b_payload["proofs"], json!(full_proofs));
+    assert!(!routes.claimant.issue_one().await.unwrap());
+    sqlx::query(
+        "UPDATE personal_payment_job SET next_attempt_at = statement_timestamp()
+                 WHERE kind = 'private_delivery' AND operation <> $1",
+    )
+    .bind(b_operation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    println!(
+        "Removing the relay before first publication held the envelope. A signed retarget sent the original proofs to the replacement relay without reissuance."
+    );
 
     let delivered = FixtureRelay {
         drop_first_ack: true,
         ..FixtureRelay::default()
     };
     let receipts = FixtureRelay::default();
+    let replacement_receipt_signer = Keys::generate();
     let delivery = Publisher::new(
         delivery_db,
         "addresses.example.com".into(),
@@ -1041,10 +1270,12 @@ async fn native_application_against_disposable_mint() {
         signer_db.clone(),
         "addresses.example.com".into(),
         receipt_key_material,
-        receipt_signer.clone(),
+        replacement_receipt_signer.clone(),
         configured_relays.clone(),
         receipts.clone(),
     )
+    .unwrap()
+    .with_previous_receipt_signer(receipt_signer.clone())
     .unwrap();
     assert!(delivery.run_one().await.unwrap());
     let dropped = delivered.received.lock().unwrap()[0].clone();
@@ -1061,7 +1292,7 @@ async fn native_application_against_disposable_mint() {
         .unwrap()
     };
     assert_eq!(relay_status().await, (1, false));
-    let mut attempts = 1;
+    let mut attempts = 2;
     for _ in 0..16 {
         if delivery.run_one().await.unwrap() {
             attempts += 1;
@@ -1141,6 +1372,7 @@ async fn native_application_against_disposable_mint() {
         }
     }
     let mut gifts = delivered.received.lock().unwrap().clone();
+    gifts.push(first_b_gift);
     let repeated: Vec<_> = gifts
         .iter()
         .filter(|event| event.id == dropped.id)
@@ -1186,7 +1418,7 @@ async fn native_application_against_disposable_mint() {
     .unwrap();
 
     assert!(apply_role_grants(&restored_db));
-    let restored_store = payment_store(role_pool(&restored_db, "cas_claimant").await);
+    let restored_store = store_without_receipts(role_pool(&restored_db, "cas_claimant").await);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")
             .fetch_one(&restored_db)
@@ -1223,6 +1455,30 @@ async fn native_application_against_disposable_mint() {
         restored_payment,
         (invoices[2].0.clone(), original_settlement, true)
     );
+    let restored_store = PaymentStore::new(
+        role_pool(&restored_db, "cas_claimant").await,
+        enrollment(role_pool(&restored_db, "cas_claimant").await),
+        "fixture".into(),
+        &[23; 32],
+    )
+    .unwrap()
+    .with_publication(
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        Some((
+            PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
+            replacement_receipt_signer
+                .public_key()
+                .to_hex()
+                .parse()
+                .unwrap(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        restored_store.reconcile_receipt().await.unwrap(),
+        Some(true)
+    );
+    assert_eq!(restored_store.reconcile_receipt().await.unwrap(), None);
     let restored_claimant = QuoteService::new(
         restored_store,
         mint,
@@ -1247,10 +1503,12 @@ async fn native_application_against_disposable_mint() {
         role_pool(&restored_db, "cas_signer").await,
         "addresses.example.com".into(),
         PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
-        receipt_signer.clone(),
+        replacement_receipt_signer,
         configured_relays.clone(),
         restored_events.clone(),
     )
+    .unwrap()
+    .with_previous_receipt_signer(receipt_signer.clone())
     .unwrap();
     assert!(!restored_delivery.run_one().await.unwrap());
     assert!(restored_delivery.observe_one(&proof_status).await.unwrap());
@@ -1386,6 +1644,14 @@ async fn native_application_against_disposable_mint() {
         );
     }
     let retarget_client = fixture_client("127.0.0.7");
+    sqlx::query(
+        "UPDATE personal_delivery_observation SET last_user_refresh_at =
+                 statement_timestamp() - interval '11 minutes' WHERE operation = $1",
+    )
+    .bind(b_operation)
+    .execute(&pool)
+    .await
+    .unwrap();
     let retarget = signed_post_response(
         &retarget_client,
         &edge,
@@ -1541,6 +1807,7 @@ async fn native_application_against_disposable_mint() {
         serde_json::to_vec(&proofs_for_redemption).unwrap(),
     )
     .unwrap();
+    verify_browser_zap(root, &callback, &zaps[0], &invoices[2].0).await;
     edge_task.abort();
     assert!(edge_task.await.unwrap_err().is_cancelled());
     let down = client

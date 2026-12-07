@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::{StreamExt, stream};
 use lightning_invoice::Currency;
 use secp256k1::PublicKey;
 use sha2::{Digest, Sha256};
@@ -11,7 +12,7 @@ use crate::{
     issuance::{BlindedOutput, Keyset},
     payment::{
         JournalRecord, MintInvoicePolicy, PaymentError, PaymentIntent, PaymentJobKind,
-        PaymentLease, PaymentStore, PreparedPayment,
+        PaymentLease, PaymentStore, PendingQuote, PollQueue, PreparedPayment,
     },
     provider::{
         ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, RecoveryQuoteReply, StatusReply,
@@ -165,15 +166,43 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
 
     /// Continue rotating due quotes when an individual upstream lookup fails.
     pub async fn poll(&self, limit: i64) -> Result<(usize, usize), QuoteError> {
-        let quotes = self.store.due_quotes(limit).await?;
+        let mut quotes = self.store.due_quotes(PollQueue::Current, limit).await?;
+        let remaining = limit - quotes.len() as i64;
+        if remaining > 0 {
+            quotes.extend(self.store.due_quotes(PollQueue::Expired, remaining).await?);
+        }
+        self.poll_quotes(quotes, 1).await
+    }
+
+    pub async fn poll_queue(
+        &self,
+        queue: PollQueue,
+        limit: i64,
+    ) -> Result<(usize, usize), QuoteError> {
+        let quotes = self.store.due_quotes(queue, limit).await?;
+        let parallel = match queue {
+            PollQueue::Current => 4,
+            PollQueue::Expired => 1,
+        };
+        self.poll_quotes(quotes, parallel).await
+    }
+
+    async fn poll_quotes(
+        &self,
+        quotes: Vec<PendingQuote>,
+        parallel: usize,
+    ) -> Result<(usize, usize), QuoteError> {
         let mut settled = 0;
         let mut failures = 0;
         let latest = match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(now) => now.as_secs().saturating_add(15),
             Err(_) => return Err(ProviderError::Unavailable.into()),
         };
-        for quote in quotes {
-            match self.mint.status(quote.operation).await {
+        let mut replies = stream::iter(quotes)
+            .map(|quote| async { (self.mint.status(quote.operation).await, quote) })
+            .buffer_unordered(parallel);
+        while let Some((reply, quote)) = replies.next().await {
+            match reply {
                 Ok(reply)
                     if reply.operation == quote.operation
                         && reply.quote == quote.quote
@@ -212,6 +241,10 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
             self.store.defer(&lease, delay).await?;
         }
         result.map(|()| true)
+    }
+
+    pub async fn reconcile_receipt(&self) -> Result<Option<bool>, QuoteError> {
+        Ok(self.store.reconcile_receipt().await?)
     }
 
     async fn issue_leased(&self, lease: &PaymentLease) -> Result<(), QuoteError> {

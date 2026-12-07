@@ -101,6 +101,11 @@ switch and preserve original claims, proof material and pending work. The
 first rehearsal has no prior installed CAS binary. It can rehearse legacy
 ingress restoration and queue drain. [Staging and rollback](native-staging.md)
 
+Earlier preview binaries expect a settlement timestamp inside each encrypted
+receipt handoff. New invoice-time handoffs take their timestamp from confirmed
+settlement. Keep receipt admission paused and drain those obligations with a
+compatible signer before a code rollback across this change.
+
 A GitHub pre-release asset has no configured automatic expiry. Keep its
 signature and checksum with the authorized handoff. A replacement build
 requires a new identifier and new verification record.

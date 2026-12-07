@@ -35,6 +35,7 @@ pub struct PaymentStore {
     key: LessSafeKey,
     delivery: Option<PublicationKey>,
     receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
+    legacy_receipt_signer: Option<String>,
 }
 
 impl PaymentStore {
@@ -82,6 +83,8 @@ struct JournalCapsule {
     amount_msat: u64,
     exact_description: String,
     zap_event: Option<[u8; 32]>,
+    #[serde(default)]
+    receipt_signer: Option<String>,
     plan: ClaimPlan,
 }
 
@@ -157,6 +160,7 @@ impl PaymentStore {
             key: LessSafeKey::new(key),
             delivery: None,
             receipt: None,
+            legacy_receipt_signer: None,
         })
     }
 
@@ -175,6 +179,11 @@ impl PaymentStore {
         self.delivery = Some(delivery);
         self.receipt = receipt;
         Ok(self)
+    }
+
+    pub fn with_legacy_receipt_signer(mut self, signer: Option<secp256k1::XOnlyPublicKey>) -> Self {
+        self.legacy_receipt_signer = signer.map(|key| key.to_string());
+        self
     }
 
     /// During an admission pause, return only a previously recorded invoice
@@ -229,6 +238,17 @@ impl PaymentStore {
         if let Some(row) = self.find_existing(&intent).await? {
             return self.reopen(row, &intent);
         }
+        let receipt_signer = if intent.verified_zap.is_some() {
+            Some(
+                self.receipt
+                    .as_ref()
+                    .ok_or(PaymentError::Unavailable)?
+                    .1
+                    .to_string(),
+            )
+        } else {
+            None
+        };
         let route =
             self.enrollment
                 .payment_route(intent.name)
@@ -255,6 +275,7 @@ impl PaymentStore {
             amount_msat: intent.amount_msat,
             exact_description: intent.exact_description.into(),
             zap_event: intent.verified_zap,
+            receipt_signer,
             plan,
         };
         let record = self.seal(&capsule)?;
@@ -481,6 +502,7 @@ impl PaymentStore {
         )
         .map_err(|_| PaymentError::Terms)?;
         let expires = i64::try_from(verified.expires_at).map_err(|_| PaymentError::Terms)?;
+        let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
         let changed = sqlx::query(
             "UPDATE personal_payment SET quote_id = $2, invoice = $3, payment_hash = $4, invoice_expires_at = $5
              WHERE operation = $1 AND domain = $6 AND journal_digest = $7 AND journal_confirmed_at IS NOT NULL AND (invoice IS NULL OR
@@ -493,10 +515,16 @@ impl PaymentStore {
         .bind(expires)
         .bind(self.enrollment.domain())
         .bind(payment.record.digest().as_slice())
-          .execute(&self.db).await.map_err(|_| PaymentError::Storage)?;
+          .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
         if changed.rows_affected() != 1 {
             return Err(PaymentError::Conflict);
         }
+        if payment.capsule.zap_event.is_some()
+            && !self.enqueue_receipt(&mut tx, payment, encoded).await?
+        {
+            return Err(PaymentError::Durability);
+        }
+        tx.commit().await.map_err(|_| PaymentError::Storage)?;
         Ok(verified)
     }
 
@@ -594,6 +622,8 @@ impl PaymentStore {
         if inserted.rows_affected() != 1 {
             return Err(PaymentError::Conflict);
         }
+        self.enqueue_receipt(&mut tx, payment, &reply.request)
+            .await?;
         if recovered.issued && self.delivery.is_some() && already_restore_only != Some(true) {
             sqlx::query(
                 "INSERT INTO personal_delivery_observation (operation, refresh_after)
@@ -651,33 +681,101 @@ impl PaymentStore {
              SELECT $1, kind FROM (VALUES ('issue', true), ('zap_receipt', $2)) AS jobs(kind, enabled)
              WHERE enabled ON CONFLICT DO NOTHING",
         ).bind(operation).bind(zap).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
-        if zap && let Some((key, expected_signer)) = &self.receipt {
-            let row = sqlx::query_as::<_, PaymentRow>(
-                "SELECT operation, name, amount_msat, description_hash, zap_event, journal_key_id,
-                 journal_nonce, encrypted_capsule, journal_digest, journal_confirmed_at IS NOT NULL AS journaled, restore_only
-                 FROM personal_payment WHERE operation = $1",
-            ).bind(operation).fetch_one(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
-            let (invoice, time): (String, i64) = sqlx::query_as(
-                "SELECT invoice, floor(extract(epoch FROM paid_at))::bigint FROM personal_payment WHERE operation = $1",
-            ).bind(operation).fetch_one(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
-            let prepared = self.open(row)?;
-            let zap_id = prepared.capsule.zap_event.ok_or(PaymentError::Durability)?;
-            let time = u64::try_from(time).map_err(|_| PaymentError::Storage)?;
-            key.enqueue(
-                &mut tx,
-                operation,
-                &PublicationInput::Receipt {
-                    raw: prepared.capsule.exact_description,
-                    invoice,
-                    ts: time,
-                    zap_id,
-                    receipt_key: expected_signer.to_string(),
-                },
-            )
-            .await
-            .map_err(|_| PaymentError::Storage)?;
-        }
         tx.commit().await.map_err(|_| PaymentError::Storage)
+    }
+
+    async fn enqueue_receipt(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        payment: &PreparedPayment,
+        invoice: &str,
+    ) -> Result<bool, PaymentError> {
+        let capsule = &payment.capsule;
+        let (Some(zap_id), Some((key, _))) = (capsule.zap_event, self.receipt.as_ref()) else {
+            return Ok(false);
+        };
+        let legacy_tag = || {
+            let (event, _) = crate::nostr::Event::verify(capsule.exact_description.as_bytes())?;
+            event.tags.into_iter().find_map(|tag| {
+                let [name, value, ..] = tag.as_slice() else {
+                    return None;
+                };
+                if name == "P" {
+                    value
+                        .parse::<secp256k1::XOnlyPublicKey>()
+                        .ok()
+                        .map(|key| key.to_string())
+                } else {
+                    None
+                }
+            })
+        };
+        let Some(receipt_key) = capsule
+            .receipt_signer
+            .clone()
+            .or_else(legacy_tag)
+            .or_else(|| self.legacy_receipt_signer.clone())
+        else {
+            return Ok(false);
+        };
+        key.enqueue(
+            tx,
+            capsule.operation,
+            &PublicationInput::Receipt {
+                raw: capsule.exact_description.clone(),
+                invoice: invoice.to_owned(),
+                ts: None,
+                zap_id,
+                receipt_key,
+            },
+        )
+        .await
+        .map_err(|_| PaymentError::Storage)?;
+        Ok(true)
+    }
+
+    pub async fn reconcile_receipt(&self) -> Result<Option<bool>, PaymentError> {
+        if self.receipt.is_none() {
+            return Ok(None);
+        }
+        #[derive(sqlx::FromRow)]
+        struct ReceiptRow {
+            #[sqlx(flatten)]
+            payment: PaymentRow,
+            invoice: String,
+        }
+        let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
+        let row: Option<ReceiptRow> = sqlx::query_as(
+            "SELECT p.operation, p.name, p.amount_msat, p.description_hash, p.zap_event, p.journal_key_id,
+                    p.journal_nonce, p.encrypted_capsule, p.journal_digest,
+                    p.journal_confirmed_at IS NOT NULL AS journaled, p.restore_only, p.invoice
+             FROM personal_payment_job j JOIN personal_payment p ON p.operation = j.operation
+             WHERE p.domain = $1 AND p.invoice IS NOT NULL AND p.paid_at IS NOT NULL
+               AND j.kind = 'zap_receipt' AND j.finished_at IS NULL AND j.next_attempt_at <= statement_timestamp()
+               AND (j.lease_until IS NULL OR j.lease_until <= statement_timestamp())
+               AND NOT EXISTS (SELECT 1 FROM personal_publication_input i
+                   WHERE i.operation = j.operation AND i.kind = j.kind)
+             ORDER BY j.next_attempt_at, j.operation LIMIT 1 FOR UPDATE OF j SKIP LOCKED",
+        ).bind(self.enrollment.domain()).fetch_optional(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let operation = row.payment.operation;
+        let reconciled = match self.open(row.payment) {
+            Ok(payment) => {
+                self.enqueue_receipt(&mut tx, &payment, &row.invoice)
+                    .await?
+            }
+            Err(_) => false,
+        };
+        if !reconciled {
+            sqlx::query(
+                "UPDATE personal_payment_job SET next_attempt_at = statement_timestamp() + interval '5 minutes'
+                 WHERE operation = $1 AND kind = 'zap_receipt'",
+            ).bind(operation).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        }
+        tx.commit().await.map_err(|_| PaymentError::Storage)?;
+        Ok(Some(reconciled))
     }
 }
 
@@ -862,16 +960,17 @@ impl PaymentStore {
             )
             .await
             .map_err(|_| PaymentError::Storage)?;
-            if payment.restore_only {
-                sqlx::query(
-                    "INSERT INTO personal_delivery_observation (operation, refresh_after)
-                     VALUES ($1, clock_timestamp())",
-                )
-                .bind(lease.operation)
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| PaymentError::Storage)?;
-            }
+            sqlx::query(
+                "INSERT INTO personal_delivery_observation (operation, next_observation_at, refresh_after)
+                 VALUES ($1,
+                   clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '5 minutes' END,
+                   clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '4 days' END)",
+            )
+            .bind(lease.operation)
+            .bind(payment.restore_only)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| PaymentError::Storage)?;
         }
         tx.commit().await.map_err(|_| PaymentError::Storage)
     }
@@ -881,6 +980,12 @@ pub struct PendingQuote {
     pub operation: Uuid,
     pub quote: String,
     pub payment_hash: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PollQueue {
+    Current,
+    Expired,
 }
 
 impl PreparedPayment {
@@ -900,20 +1005,43 @@ impl PreparedPayment {
 impl PaymentStore {
     /// Rotate unconfirmed invoices through a bounded polling queue. Keep
     /// polling after expiry so late payments reach the same operation.
-    pub async fn due_quotes(&self, limit: i64) -> Result<Vec<PendingQuote>, PaymentError> {
+    pub async fn due_quotes(
+        &self,
+        queue: PollQueue,
+        limit: i64,
+    ) -> Result<Vec<PendingQuote>, PaymentError> {
         if !(1..=32).contains(&limit) {
             return Err(PaymentError::Terms);
         }
-        let rows: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(
+        let expiry = match queue {
+            PollQueue::Current => {
+                "invoice_expires_at > floor(extract(epoch FROM statement_timestamp()))::bigint"
+            }
+            PollQueue::Expired => {
+                "invoice_expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint"
+            }
+        };
+        let rows: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(&format!(
             "WITH due AS (
                 SELECT operation FROM personal_payment
-                WHERE domain = $1 AND invoice IS NOT NULL AND paid_at IS NULL AND next_poll_at <= clock_timestamp()
+                WHERE domain = $1 AND invoice IS NOT NULL AND paid_at IS NULL
+                  AND next_poll_at <= statement_timestamp() AND {expiry}
                 ORDER BY next_poll_at, operation LIMIT $2 FOR UPDATE SKIP LOCKED
              )
-             UPDATE personal_payment p SET next_poll_at = clock_timestamp() + interval '15 seconds'
+             UPDATE personal_payment p SET
+                next_poll_at = statement_timestamp() + make_interval(secs =>
+                    CASE WHEN $3 THEN LEAST(3600, 60 * (1 << p.expired_poll_attempts)) ELSE 15 END),
+                expired_poll_attempts = CASE WHEN $3 THEN LEAST(7, p.expired_poll_attempts + 1)
+                                             ELSE p.expired_poll_attempts END
              FROM due WHERE p.operation = due.operation
              RETURNING p.operation, p.quote_id, p.payment_hash",
-        ).bind(self.enrollment.domain()).bind(limit).fetch_all(&self.db).await.map_err(|_| PaymentError::Storage)?;
+        ))
+        .bind(self.enrollment.domain())
+        .bind(limit)
+        .bind(matches!(queue, PollQueue::Expired))
+        .fetch_all(&self.db)
+        .await
+        .map_err(|_| PaymentError::Storage)?;
         rows.into_iter()
             .map(|(operation, quote, hash)| {
                 Ok(PendingQuote {

@@ -21,10 +21,19 @@ server {
         if ($request_method != GET) { return 405; }
         limit_req zone=cas_invoice burst=4 nodelay;
         limit_req zone=cas_invoice_destination burst=8 nodelay;
+        proxy_hide_header Access-Control-Allow-Origin;
+        add_header Access-Control-Allow-Origin "*" always;
         proxy_pass http://unix:@SOCKET@;
     }
 
-    location ~ "^(/\.well-known/(?:lnurlp/[a-z0-9_-]{1,63}|nostr\.json)|/cas(?:/setup|/inbox|/recovery|/assets/[a-zA-Z0-9.]+)?|/@[a-z0-9_-]{1,63}|/api/v1/address/[a-z0-9_-]{1,63})$" {
+    location ~ "^/\.well-known/lnurlp/[a-z0-9_-]{1,63}$" {
+        limit_req zone=cas_public_read burst=10 nodelay;
+        proxy_hide_header Access-Control-Allow-Origin;
+        add_header Access-Control-Allow-Origin "*" always;
+        proxy_pass http://unix:@SOCKET@;
+    }
+
+    location ~ "^(/\.well-known/nostr\.json|/cas(?:/setup|/inbox|/recovery|/assets/[a-zA-Z0-9.]+)?|/@[a-z0-9_-]{1,63}|/api/v1/address/[a-z0-9_-]{1,63})$" {
         limit_req zone=cas_public_read burst=10 nodelay;
         proxy_pass http://unix:@SOCKET@;
     }

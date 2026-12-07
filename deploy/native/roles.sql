@@ -6,6 +6,8 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member, cas_webhook, cas_organization, cas_organization_automation;
 GRANT SELECT ON cas_operator_summary TO cas_metrics;
 GRANT SELECT ON cas_keyset_issuance_backlog TO cas_metrics;
+GRANT SELECT ON cas_invoice_poll_lag TO cas_metrics;
+GRANT SELECT ON cas_receipt_handoff_health TO cas_metrics;
 GRANT USAGE ON SCHEMA public TO cas_cleanup;
 GRANT EXECUTE ON FUNCTION public.cas_prune_expired_challenges() TO cas_cleanup;
 GRANT SELECT ON payable_address TO cas_web, cas_claimant;
@@ -63,6 +65,7 @@ GRANT SELECT (operation) ON personal_issuance TO cas_inbox;
 GRANT SELECT, INSERT, UPDATE ON personal_payment_job TO cas_claimant;
 GRANT SELECT, UPDATE ON personal_payment_job TO cas_delivery, cas_signer;
 GRANT INSERT ON personal_publication_input TO cas_claimant;
+GRANT SELECT (operation, kind) ON personal_publication_input TO cas_claimant;
 GRANT SELECT ON personal_publication_input TO cas_delivery, cas_signer, cas_inbox;
 GRANT SELECT, INSERT, UPDATE ON personal_publication TO cas_delivery, cas_signer;
 GRANT SELECT, INSERT, UPDATE ON personal_publication_relay TO cas_delivery, cas_signer;
@@ -70,7 +73,7 @@ GRANT DELETE ON personal_publication_relay TO cas_delivery;
 GRANT SELECT ON personal_publication_relay TO cas_inbox;
 GRANT SELECT, INSERT, UPDATE ON personal_delivery_observation TO cas_delivery;
 GRANT SELECT (operation, state, refresh_after, next_observation_at),
-    INSERT (operation, refresh_after), UPDATE (refresh_after, next_observation_at)
+    INSERT (operation, refresh_after, next_observation_at), UPDATE (refresh_after, next_observation_at)
     ON personal_delivery_observation TO cas_claimant;
 GRANT SELECT ON personal_delivery_observation TO cas_inbox;
 GRANT UPDATE (refresh_after, next_observation_at, last_user_refresh_at) ON personal_delivery_observation TO cas_inbox;
@@ -86,6 +89,9 @@ DROP POLICY IF EXISTS claimant_jobs ON personal_payment_job;
 CREATE POLICY claimant_jobs ON personal_payment_job TO cas_claimant USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS claimant_inputs ON personal_publication_input;
 CREATE POLICY claimant_inputs ON personal_publication_input FOR INSERT TO cas_claimant WITH CHECK (true);
+DROP POLICY IF EXISTS claimant_receipt_input_exists ON personal_publication_input;
+CREATE POLICY claimant_receipt_input_exists ON personal_publication_input
+    FOR SELECT TO cas_claimant USING (kind = 'zap_receipt');
 
 -- The publisher roles can access only their own message kind.
 DO $$

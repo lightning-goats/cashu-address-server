@@ -214,6 +214,8 @@ psql "${psql_args[@]}" -c "
 " >/dev/null
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_delivery; SELECT kind FROM personal_payment_job')" == private_delivery ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_signer; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
+[[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_claimant; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
+deny 'SET ROLE cas_claimant; SELECT ciphertext FROM personal_publication_input'
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_inbox; SELECT kind FROM personal_publication_input')" == private_delivery ]]
 CAS_DB_USER=cas_metrics "$binary" report | python3 -c '
 import json
@@ -222,8 +224,11 @@ import sys
 summary = json.load(sys.stdin)
 assert set(summary) == {"schema_version", "generated_at", "payments", "pending_jobs",
                         "proof_observations", "proof_check_lag", "relay_publications",
-                        "membership_reconciliation", "database_bytes", "pending_issuance_by_keyset"}
-assert summary["schema_version"] == 3
+                        "membership_reconciliation", "database_bytes", "pending_issuance_by_keyset",
+                        "invoice_poll_oldest_due_seconds", "paid_zaps_missing_handoff"}
+assert summary["schema_version"] == 4
+assert summary["invoice_poll_oldest_due_seconds"] == {"current": 0, "expired": 0}
+assert summary["paid_zaps_missing_handoff"] == 0
 assert summary["pending_issuance_by_keyset"] == {
     "0011223344556677": {"quotes_without_invoice": 1, "unpaid_invoices": 0,
                          "paid_unissued": 1, "paid_unissued_sats": 2},

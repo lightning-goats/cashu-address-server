@@ -5,7 +5,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 use cashu_address_server::{
     enrollment::Enrollment,
     inbox, lnurl, membership, operations, organization,
-    payment::{MintInvoicePolicy, PaymentStore},
+    payment::{MintInvoicePolicy, PaymentStore, PollQueue},
     profile::{self, LegacyDirectory},
     profile_relay,
     proof_state::PublicMintStatus,
@@ -149,7 +149,9 @@ async fn operator_report() -> Result<(), &'static str> {
         .map_err(|_| "report unavailable")?;
     let report: String = sqlx::query_scalar(
         "SELECT (summary || jsonb_build_object(
-            'schema_version', 3,
+            'schema_version', 4,
+            'invoice_poll_oldest_due_seconds', (SELECT oldest_due_seconds FROM public.cas_invoice_poll_lag),
+            'paid_zaps_missing_handoff', (SELECT paid_zaps_missing_handoff FROM public.cas_receipt_handoff_health),
             'pending_issuance_by_keyset', (
                 SELECT coalesce(jsonb_object_agg(k.keyset_id, to_jsonb(k) - 'keyset_id'), '{}'::jsonb)
                 FROM public.cas_keyset_issuance_backlog k
@@ -308,12 +310,22 @@ async fn claimant() -> Result<(), &'static str> {
     let ops_listener = env::var_os("CAS_CLAIMANT_OPS_ENDPOINT")
         .map(|_| bind("CAS_CLAIMANT_OPS_ENDPOINT"))
         .transpose()?;
-    let reconciliation = routes.clone();
-    let polling = tokio::spawn(async move {
-        loop {
-            let _ = reconciliation.claimant.poll(4).await;
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        }
+    let polling = [PollQueue::Current, PollQueue::Expired].map(|queue| {
+        let reconciliation = routes.clone();
+        tokio::spawn(async move {
+            loop {
+                match reconciliation.claimant.poll_queue(queue, 4).await {
+                    Ok((_, failed)) if failed > 0 => {
+                        eprintln!(
+                            "Cashu Address Server: {queue:?} invoice poll failures: {failed}"
+                        );
+                    }
+                    Err(_) => eprintln!("Cashu Address Server: {queue:?} invoice poll unavailable"),
+                    _ => {}
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        })
     });
     let issuance = routes.clone();
     let issuing = tokio::spawn(async move {
@@ -321,6 +333,19 @@ async fn claimant() -> Result<(), &'static str> {
             if !matches!(issuance.claimant.issue_one().await, Ok(true)) {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
+        }
+    });
+    let reconciliation = routes.clone();
+    let receipts = tokio::spawn(async move {
+        loop {
+            match reconciliation.claimant.reconcile_receipt().await {
+                Ok(Some(false)) => {
+                    eprintln!("Cashu Address Server: zap receipt handoff needs reconciliation")
+                }
+                Err(_) => eprintln!("Cashu Address Server: zap receipt reconciliation unavailable"),
+                _ => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         }
     });
     let app = axum::serve(listener, lnurl::router(routes.clone()));
@@ -354,8 +379,11 @@ async fn claimant() -> Result<(), &'static str> {
     } else {
         app.await.map_err(|_| "claimant HTTP listener failed")
     };
-    polling.abort();
+    for task in polling {
+        task.abort();
+    }
     issuing.abort();
+    receipts.abort();
     result
 }
 
@@ -369,8 +397,17 @@ fn payment_store(
         .map_err(|_| "payment-key must contain 32 bytes")?;
     let key_id = env::var("CAS_PAYMENT_KEY_ID").map_err(|_| "CAS_PAYMENT_KEY_ID is required")?;
     let delivery = publication_key(PublicationKind::Delivery, "delivery-handoff-key")?;
+    let legacy_receipt_signer = match env::var("CAS_LEGACY_RECEIPT_PUBLIC_KEY") {
+        Ok(raw) => Some(
+            raw.parse()
+                .map_err(|_| "invalid CAS_LEGACY_RECEIPT_PUBLIC_KEY")?,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => return Err("invalid CAS_LEGACY_RECEIPT_PUBLIC_KEY"),
+    };
     PaymentStore::new(database, enrollment, key_id, &key)
         .and_then(|store| store.with_publication(delivery, receipt))
+        .map(|store| store.with_legacy_receipt_signer(legacy_receipt_signer))
         .map_err(|_| "invalid payment store or handoff key configuration")
 }
 
@@ -667,15 +704,16 @@ fn receipt_configuration() -> Result<ReceiptConfiguration, &'static str> {
     let key = raw
         .parse::<secp256k1::XOnlyPublicKey>()
         .map_err(|_| "invalid CAS_RECEIPT_PUBLIC_KEY")?;
-    let relays = relay_policy("CAS_RECEIPT_RELAYS")?;
     let handoff = publication_key(PublicationKind::Receipt, "receipt-handoff-key")?;
-    Ok((
-        Some((handoff, key)),
-        Some(lnurl::ZapPolicy {
+    let zap_policy = match env::var("CAS_ZAP_ADMISSION_ENABLED").as_deref() {
+        Ok("yes") | Err(env::VarError::NotPresent) => Some(lnurl::ZapPolicy {
             receipt_key: key,
-            receipt_relays: relays,
+            receipt_relays: relay_policy("CAS_RECEIPT_RELAYS")?,
         }),
-    ))
+        Ok("no") => None,
+        _ => return Err("CAS_ZAP_ADMISSION_ENABLED must be yes or no"),
+    };
+    Ok((Some((handoff, key)), zap_policy))
 }
 
 fn publication_key(
@@ -723,7 +761,7 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
     let raw =
         String::from_utf8(credential(signing_name)?).map_err(|_| "invalid signing credential")?;
     let signing = nostr::Keys::parse(raw.trim()).map_err(|_| "invalid signing credential")?;
-    let publisher = Publisher::new(
+    let mut publisher = Publisher::new(
         database().await?,
         domain.into(),
         publication_key(role, handoff_name)?,
@@ -732,6 +770,20 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
         DirectRelay,
     )
     .map_err(|_| "invalid publisher configuration")?;
+    if role == PublicationKind::Receipt
+        && matches!(
+            env::var("CAS_RECEIPT_PREVIOUS_SIGNER_ENABLED").as_deref(),
+            Ok("yes")
+        )
+    {
+        let raw = String::from_utf8(credential("receipt-previous-signing-key")?)
+            .map_err(|_| "invalid previous receipt signing credential")?;
+        let signing = nostr::Keys::parse(raw.trim())
+            .map_err(|_| "invalid previous receipt signing credential")?;
+        publisher = publisher
+            .with_previous_receipt_signer(signing)
+            .map_err(|_| "invalid previous receipt signer configuration")?;
+    }
     let proof_status = if role == PublicationKind::Delivery {
         Some(
             PublicMintStatus::new(url("CAS_MINT_URL")?)

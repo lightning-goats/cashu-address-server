@@ -764,6 +764,7 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
     use cashu_address_server::{
         issuance::Keyset,
         payment::{MintInvoicePolicy, PaymentError, PaymentIntent, PaymentJobKind, PaymentStore},
+        publication::{PublicationKey, PublicationKind},
     };
     use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
     use uuid::Uuid;
@@ -789,6 +790,14 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
         enrollment.clone(),
         "fixture-journal".into(),
         &[17; 32],
+    )
+    .unwrap()
+    .with_publication(
+        PublicationKey::new(PublicationKind::Delivery, &[18; 32]).unwrap(),
+        Some((
+            PublicationKey::new(PublicationKind::Receipt, &[19; 32]).unwrap(),
+            signer(26).x_only_public_key().0,
+        )),
     )
     .unwrap();
     let mint_key = signer(25).public_key();

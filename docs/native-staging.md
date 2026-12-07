@@ -100,6 +100,30 @@ Give its private TLS frontend the `cas-recovery-http` group. Verify the
 separate mTLS and bearer boundary and perform an off-host restore drill before
 enabling invoice admission.
 
+## Drain zap receipts during signer rotation
+
+New zap invoices freeze the advertised signer in the encrypted recovery
+journal and store a separate encrypted receipt handoff before returning the
+invoice. The claimant can recognize payment and issue the original proofs
+with receipt admission disabled. The signer publishes only after settlement.
+
+Set `CAS_ZAP_ADMISSION_ENABLED=no` to pause new zaps while retaining the
+claimant's receipt configuration and handoff key for reconciliation. Keep
+the same receipt handoff encryption key while old obligations drain. For a
+signer rotation, provision the trusted former signing key as the
+`receipt-previous-signing-key` credential on the signer unit and set
+`CAS_RECEIPT_PREVIOUS_SIGNER_ENABLED=yes` there. The signer selects the key
+frozen for each invoice. Keep the request's allowed receipt relays reachable.
+Remove the former credential after verifying that its obligations have drained.
+
+The claimant periodically reconciles paid receipt jobs without a handoff.
+For legacy records that lack a frozen signer and a signed signer tag,
+`CAS_LEGACY_RECEIPT_PUBLIC_KEY` can identify the original signer once it is
+independently verified. Apply this setting only if the remaining legacy
+obligations all used that signer. Check `paid_zaps_missing_handoff` and stalled
+receipt jobs after restore or rotation. A missing signer or handoff leaves the
+receipt obligation pending while ecash issuance continues.
+
 ## Expired challenge cleanup
 
 Apply migration 0020 and the grants, and add the `cas_cleanup` peer-authenticated
@@ -149,6 +173,13 @@ moving its original targets to the named legacy locations. Leave unrelated
 site routes and mint proxies untouched. Inspect the patch against the actual
 site and run `nginx -t` before an explicitly approved reload.
 
+CAS discovery and callback routes allow noncredentialed browser GETs from
+other origins. Preserve any inherited security headers on those locations
+when integrating the template, since a location-level `add_header` can
+replace inherited headers. Verify cross-origin reads on both public paths,
+including rejected requests. Legacy LNURL, account, and inbox routes follow
+their own existing header policy.
+
 Load `http.conf` once at HTTP scope for the primary and Organization vhosts.
 The invoice callback limits are 8 requests per minute per source with a burst
 allowance of 4, and 24 requests per minute per destination with a burst
@@ -193,7 +224,7 @@ curl -sS --unix-socket /run/cas-claimant-ops/http.sock -w '\n%{http_code}\n' htt
 
 The recovery ingress owner must allow the exact `GET /private/cas/v1/recovery/ready` route under the same mTLS and claimant application credential controls used for recovery appends. This read-only probe checks that the configured directory exists with mode `0700`. Confirm free space and successful fsync separately during the journal drill. The mint probe verifies the configured private keyset contract and identity. Lightning settlement and reserve liquidity require separate evidence.
 
-Run `cashu-address-server report` as `cas_metrics` against the local database socket. The report includes oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. Version 3 adds `pending_issuance_by_keyset`. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
+Run `cashu-address-server report` as `cas_metrics` against the local database socket. The report includes oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. Version 3 adds `pending_issuance_by_keyset`. Version 4 adds `invoice_poll_oldest_due_seconds` for current and expired invoices and `paid_zaps_missing_handoff`. Current and expired polls use independent capacity. After expiry, repeat checks back off from one minute up to one hour. The claimant logs poll failures by queue. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
 
 Initial staging thresholds assume a small pilot. Evaluate queue alarms over two consecutive one-minute summaries, and adjust thresholds after measuring the staged load and recovery drills.
 

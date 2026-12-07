@@ -144,7 +144,8 @@ pub(crate) enum PublicationInput {
     Receipt {
         raw: String,
         invoice: String,
-        ts: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<u64>,
         zap_id: [u8; 32],
         receipt_key: String,
     },
@@ -162,6 +163,7 @@ impl PublicationInput {
         self,
         keys: &Keys,
         allowlist: &[Url],
+        settled_at: Option<u64>,
     ) -> Result<(Event, Vec<Url>), PublicationError> {
         match self {
             Self::Delivery {
@@ -204,6 +206,7 @@ impl PublicationInput {
                 if keys.public_key().to_hex() != receipt_key {
                     return Err(PublicationError::Configuration);
                 }
+                let ts = ts.or(settled_at).ok_or(PublicationError::Invalid)?;
                 paid_receipt(raw, invoice, ts, zap_id, keys, allowlist)
             }
         }
@@ -271,6 +274,7 @@ pub struct Publisher<R> {
     domain: String,
     key: PublicationKey,
     signing: Keys,
+    previous_receipt_signer: Option<Keys>,
     relays: Vec<Url>,
     transport: R,
 }
@@ -298,9 +302,20 @@ impl<R: RelaySink> Publisher<R> {
             domain,
             key,
             signing,
+            previous_receipt_signer: None,
             relays,
             transport,
         })
+    }
+
+    pub fn with_previous_receipt_signer(mut self, signing: Keys) -> Result<Self, PublicationError> {
+        if self.key.kind != PublicationKind::Receipt
+            || self.signing.public_key() == signing.public_key()
+        {
+            return Err(PublicationError::Configuration);
+        }
+        self.previous_receipt_signer = Some(signing);
+        Ok(self)
     }
 
     pub async fn run_one(&self) -> Result<bool, PublicationError> {
@@ -422,7 +437,36 @@ impl<R: RelaySink> Publisher<R> {
         if input.kind() != self.key.kind {
             return Err(PublicationError::Invalid);
         }
-        let (event, relays) = input.event(&self.signing, &self.relays).await?;
+        let (signing, settled_at) = match &input {
+            PublicationInput::Receipt {
+                ts, receipt_key, ..
+            } => {
+                let signing = if self.signing.public_key().to_hex() == *receipt_key {
+                    &self.signing
+                } else {
+                    self.previous_receipt_signer
+                        .as_ref()
+                        .filter(|key| key.public_key().to_hex() == *receipt_key)
+                        .ok_or(PublicationError::Configuration)?
+                };
+                let time = if ts.is_none() {
+                    let paid: i64 = sqlx::query_scalar(
+                        "SELECT floor(extract(epoch FROM paid_at))::bigint FROM personal_payment
+                         WHERE operation = $1 AND paid_at IS NOT NULL",
+                    )
+                    .bind(lease.operation)
+                    .fetch_one(&self.db)
+                    .await
+                    .map_err(|_| PublicationError::Storage)?;
+                    Some(u64::try_from(paid).map_err(|_| PublicationError::Invalid)?)
+                } else {
+                    None
+                };
+                (signing, time)
+            }
+            PublicationInput::Delivery { .. } => (&self.signing, None),
+        };
+        let (event, relays) = input.event(signing, &self.relays, settled_at).await?;
         let (nonce, ciphertext) =
             self.key
                 .seal(b"cas-publication-envelope-v1", lease.operation, &event)?;
@@ -454,11 +498,17 @@ impl<R: RelaySink> Publisher<R> {
             .map_err(|_| PublicationError::Storage)?;
         }
         if self.key.kind == PublicationKind::Delivery {
-            sqlx::query("INSERT INTO personal_delivery_observation (operation) VALUES ($1)")
-                .bind(lease.operation)
-                .execute(&mut *tx)
-                .await
-                .map_err(|_| PublicationError::Storage)?;
+            // Older claimants may finish a pre-upgrade job between migration and restart.
+            sqlx::query(
+                "INSERT INTO personal_delivery_observation (operation)
+                 SELECT $1 WHERE NOT EXISTS (
+                    SELECT 1 FROM personal_delivery_observation WHERE operation = $1
+                 ) ON CONFLICT DO NOTHING",
+            )
+            .bind(lease.operation)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| PublicationError::Storage)?;
         }
         tx.commit().await.map_err(|_| PublicationError::Storage)?;
         Ok(event)
@@ -621,7 +671,7 @@ impl<R: RelaySink> Publisher<R> {
                     mint,
                     proofs: unspent,
                 }
-                .event(&self.signing, &self.relays)
+                .event(&self.signing, &self.relays, None)
                 .await?,
             )
         } else {
