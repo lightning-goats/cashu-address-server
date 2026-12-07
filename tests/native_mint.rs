@@ -719,11 +719,32 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(settlement, reserve_settlement.parse::<i64>().unwrap());
     assert!(settlement > expiry);
     assert_eq!(pending_keysets().await, [(0, 0, 4)]);
-    for _ in &invoices {
-        assert!(routes.claimant.issue_one().await.unwrap());
+    fs::write(root.join("rotate-keyset"), "").unwrap();
+    assert!(routes.claimant.mint_keyset_available().await);
+    assert!(root.join("rotated-keyset").is_file());
+    assert!(routes.claimant.issue_one().await.is_err());
+    assert!(root.join("inactive-keyset-rejected").is_file());
+    assert_eq!(pending_keysets().await, [(0, 0, 4)]);
+    fs::write(root.join("restore-keyset"), "").unwrap();
+    assert!(routes.claimant.mint_keyset_available().await);
+    assert!(root.join("restored-keyset").is_file());
+    let mut issued = 0;
+    for _ in 0..15 {
+        if routes.claimant.issue_one().await.unwrap() {
+            issued += 1;
+            if issued == payment_count {
+                break;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
+    assert_eq!(issued, payment_count);
     assert!(!routes.claimant.issue_one().await.unwrap());
     assert!(pending_keysets().await.is_empty());
+    println!(
+        "After disposable Nutshell rotated its keyset, it rejected issuance under the inactive original keyset. CAS kept the payment on hold and issued the original locked outputs after the fixture reactivated the keyset."
+    );
 
     let suspended_inbox = list_payments(&client, &edge, &owners[1]).await;
     let suspended_payments = suspended_inbox["payments"].as_array().unwrap();

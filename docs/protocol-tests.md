@@ -92,6 +92,16 @@ proof from the 50-sat invoice, exports only the remaining 18 sats after
 a real Nutshell NUT-07 query, then redeems that remainder. Two swaps
 return 31 and 17 sats after
 fees. After both spends, export returns HTTP 409 with no proofs to recover.
+
+Between settlement and issuance, the copied disposable mint switches
+its active keyset using Nutshell's mnemonic rotation. Nutshell can still
+return the previous public keys and rejects signing new outputs under
+that inactive keyset. CAS retains all four pending issuances under the
+original keyset. The disposable fixture reactivates the old keyset,
+after which the workers retry and issue the identical blinded outputs.
+Redemption uses the original recipient keys. The test-only reactivation
+route is installed into the copied mint launcher.
+
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
