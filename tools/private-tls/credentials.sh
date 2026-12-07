@@ -8,7 +8,7 @@ root=${1:?Pass the disposable credential directory}
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -nodes -days 1 -subj "/CN=CAS fixture $ca" -keyout "$ca.key" -out "$ca.crt"
     done
-    for name in server claimant edge recovery journal; do
+    for name in server claimant edge recovery journal merchant; do
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
             -subj "/CN=cas-fixture-$name" -keyout "$name.key" -out "$name.csr"
         if [[ "$name" == server ]]; then
@@ -23,4 +23,5 @@ root=${1:?Pass the disposable credential directory}
     openssl rand -hex 24 > token
     openssl rand -hex 24 > recovery-token
     openssl rand -hex 24 > journal-token
+    openssl rand -hex 24 > merchant-token
 ) 2>"$root/openssl.log"

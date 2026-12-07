@@ -11,6 +11,9 @@ on:
       - src/main.rs
       - src/web.rs
       - src/enrollment.rs
+      - src/membership.rs
+      - src/membership/**
+      - tests/enrollment.rs
 
 permissions:
   contents: read
@@ -31,4 +34,8 @@ jobs:
           fi
           cargo build --locked --bin cashu-address-server
       - name: Run the packaged CAS units
-        run: bash tools/ingress/test-systemd-runtime.sh target/debug/cashu-address-server /usr/lib/postgresql/16/bin
+        run: |
+          membership_test=$(cargo test --locked --test enrollment --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "enrollment" and .executable != null) | .executable')
+          test -x "$membership_test"
+          bash tools/ingress/test-systemd-runtime.sh target/debug/cashu-address-server /usr/lib/postgresql/16/bin "$membership_test"

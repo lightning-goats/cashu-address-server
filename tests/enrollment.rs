@@ -84,6 +84,140 @@ fn service(pool: PgPool) -> Enrollment {
     .unwrap()
 }
 
+#[tokio::test]
+#[ignore = "run tools/ingress/test-systemd-runtime.sh on the disposable systemd runner"]
+async fn native_membership_checkout() {
+    use std::{fs, path::PathBuf, time::Duration};
+
+    let socket = PathBuf::from(std::env::var_os("CAS_TEST_SYSTEMD_EDGE").unwrap());
+    let fixture = PathBuf::from(std::env::var_os("CAS_TEST_SYSTEMD_MERCHANT").unwrap());
+    let client = reqwest::Client::builder()
+        .unix_socket(socket)
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let sign = signer(33);
+    let signed_post = |mut url: Url, bytes: Vec<u8>| {
+        assert_eq!(
+            url.origin().ascii_serialization(),
+            "https://addresses.example.com"
+        );
+        let auth = authorization(&sign, &url, "POST", &bytes, now(), false);
+        url.set_scheme("http").unwrap();
+        url.set_host(Some("localhost")).unwrap();
+        client
+            .post(url)
+            .header("Authorization", auth)
+            .header("Content-Type", "application/json")
+            .body(bytes)
+            .send()
+    };
+    let enrollment: serde_json::Value = client
+        .post("http://localhost/api/v1/account/challenge")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    signed_post(
+        enrollment["sign_url"].as_str().unwrap().parse().unwrap(),
+        form(0, false),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let membership = |action: &'static str, body: serde_json::Value| {
+        let client = &client;
+        async move {
+            let reply: serde_json::Value = client
+                .post("http://localhost/api/v1/membership/challenge")
+                .json(&json!({"action": action}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            signed_post(
+                reply["sign_url"].as_str().unwrap().parse().unwrap(),
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+        }
+    };
+
+    let operation = uuid::Uuid::new_v4();
+    let terms = json!({"operation":operation,"rail":"cashu","alias":"native-member"});
+    let order = membership("open", terms.clone()).await;
+    assert_eq!(
+        order["checkout"],
+        format!("https://checkout.example.com/checkout/{operation}")
+    );
+    assert_eq!(order["amount_sat"], 1000);
+    assert!(order["settled_unix"].is_null());
+    assert_eq!(membership("open", terms).await, order);
+    let status = || membership("status", json!({"operation":operation}));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fixture.join("merchant-polled").is_file() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(status().await["settled_unix"].is_null());
+    assert!(membership("entitlement", json!({})).await["member"].is_null());
+
+    let paid_unix = now();
+    let pending = fixture.join("merchant-settled.tmp");
+    fs::write(&pending, paid_unix.to_string()).unwrap();
+    fs::rename(pending, fixture.join("merchant-settled-unix")).unwrap();
+    let credited = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let order = status().await;
+            if !order["settled_unix"].is_null() {
+                break order;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    })
+    .await
+    .expect("membership worker should credit the synthetic redemption");
+    assert_eq!(credited["settled_unix"], paid_unix);
+    assert_eq!(credited["alias_activated"], true);
+    let entitlement = membership("entitlement", json!({})).await;
+    assert_eq!(entitlement["member"]["state"], "active");
+    assert_eq!(
+        entitlement["member"]["active_until_unix"],
+        credited["granted_until_unix"]
+    );
+    assert_eq!(entitlement["aliases"], json!(["native-member"]));
+    let address: serde_json::Value = client
+        .get("http://localhost/.well-known/lnurlp/native-member")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(address["tag"], "payRequest");
+    assert_eq!(status().await, credited);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn requires_exact_signed_action_and_consumes_the_challenge(pool: PgPool) {
     let service = service(pool.clone());
