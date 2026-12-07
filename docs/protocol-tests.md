@@ -16,7 +16,13 @@ nor iOS behavior has been tested on a device. The harness exercises the existing
 project endpoint only inside the disposable reference mint. CAS requires its own
 reviewed contract before staging.
 
-The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wallet receipt, relay catch-up and repeat payments. NIP-61 and Primal NWC require separate client runs.
+The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wallet receipt, relay catch-up and repeat payments. Primal NWC requires a separate device run.
+
+## NIP-61 client run with a disposable relay and mint
+
+NDK 2.18.1 and NDK Wallet 0.7.1 signed, published, and independently retrieved a kind 10019 preference and a kind 9321 nutzap over a local WebSocket relay. The sender used cashu-ts 3.7.2 to swap 14 sats of existing Cashu into 13 sats locked to the separately advertised recipient key. The client verified the mint's DLEQ proofs. NDK Wallet's monitor skipped the swap before the key was present, then credited 12 sats after the mint fee and suppressed reprocessing. NUT-07 returned spent for the original proofs. The mint and reserve fixture observed no additional Lightning invoice or reserve payment.
+
+NDK Wallet's default cashu-ts 2.9.0 rejected this fixture's fee-bearing `01` keyset at load time. The passing run uses a fixture adapter that passes the event unit into cashu-ts 3.7.2 and requires DLEQ at redemption. The mint responses and cryptographic checks are unchanged by the adapter. This evidence covers SDK interoperability on the disposable mint and relay. Stock Cashu Wallet, public relay behavior, and the live HOME mint still require their own acceptance runs.
 
 ## Reproduce
 
@@ -38,3 +44,10 @@ tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
 The harness needs permission to bind temporary Unix sockets and uses Node 24 to
 run the pinned wrapper. It runs with a clean environment and requires no wallets
 holding funds, open ports or production credentials.
+
+For the separate NIP-61 run, use Bun 1.3.11 on PATH. This adds a temporary loopback relay and keeps the wallet packages scoped to the fixture.
+
+```sh
+npm --prefix tools/protocol-harness/ndk ci --ignore-scripts --no-audit --no-fund
+CAS_TEST_NDK_NUTZAP=yes tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
+```

@@ -16,7 +16,7 @@
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
 - [x] Direct same-mint payment against the published wallet request with independent decoding, locked swap and redemption on the disposable mint. [Protocol test evidence](protocol-tests.md)
 - [x] NIP-61 capability import verifies the enrolled author's signed kind 10019 and separate consent to share or hide the receiving details. [Wallet guide](wallet.md)
-- [ ] Test NIP-61 kind 9321 with a compatible independent wallet and record public nutzap redemption separately from NUT-18 receipts.
+- [x] NDK Wallet and cashu-ts verified kind 9321 delivery and redemption through the disposable relay and mint. The fixture records the default NDK dependency's fee-bearing keyset incompatibility. [Protocol test evidence](protocol-tests.md#nip-61-client-run-with-a-disposable-relay-and-mint)
 - [x] Rust claim preparation, NUT-20 signing, BOLT11 validation and recovery proof verification exercised against disposable patched Nutshell.
 - [x] LNURL socket routing, authenticated claimant client and lost-response recovery verified with disposable adapters. [Private interface](private-api.md)
 - [x] Recovery receiver verified for duplicate appends, conflicts, restart, and durable acknowledgment ordering on disposable storage.
