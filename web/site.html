@@ -106,6 +106,18 @@
       <p class="lead">Sign in with the Nostr key you used to set up the address. Exported ecash requires the original wallet spending key.</p>
       <div class="actions"><button id="load-inbox" class="primary" type="button">Sign to view payments</button><button id="next-page" type="button" hidden>Next page</button></div>
       <ul id="payment-list" aria-label="Incoming payments"></ul>
+      <form id="recovery-transport-form" class="callout" hidden>
+        <h2>Send unspent ecash to a new inbox</h2>
+        <p>Use a Receive Locked Ecash request with the original spending key. You’ll sign first as the account owner, then as the new wallet’s Nostr receiving identity.</p>
+        <label for="recovery-wallet-request">New wallet’s locked request</label>
+        <textarea id="recovery-wallet-request" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off"></textarea>
+        <button type="submit">Sign recovery request as owner</button>
+      </form>
+      <div id="recovery-transport-confirm" class="callout" hidden>
+        <p>Select the new wallet’s Nostr receiving identity in your signer.</p>
+        <button type="button" id="sign-recovery-transport">Sign as the new receiving identity</button>
+        <button type="button" id="cancel-recovery-transport">Cancel recovery request</button>
+      </div>
       <section id="export-result" class="callout" hidden>
         <h2>Wallet recovery token</h2>
         <p>Only proofs confirmed unspent at export are included. Import with the original wallet key.</p>

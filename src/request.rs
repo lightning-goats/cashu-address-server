@@ -50,6 +50,27 @@ pub struct LockedRequest {
 }
 
 impl LockedRequest {
+    /// Use a verified replacement transport with the original request ID and spending lock.
+    pub(crate) fn retarget(
+        original: &str,
+        replacement: &str,
+        mint: &Url,
+        approved_relays: &[Url],
+    ) -> Result<Self, RequestError> {
+        let original = wire::decode(original)?;
+        let replacement = Self::parse(replacement, mint, approved_relays)?;
+        let lock = original.nut10.ok_or(RequestError::Lock)?;
+        if lock.k != "P2PK" || lock.t.is_some() || lock.d != replacement.spending_key.to_string() {
+            return Err(RequestError::Lock);
+        }
+        let wire = wire::decode(replacement.direct_request())?;
+        let [transport] = wire.t.as_deref().unwrap_or_default() else {
+            return Err(RequestError::Transport);
+        };
+        let direct_request =
+            wire::encode_direct(original.i.as_deref(), mint.as_str(), &lock.d, transport)?;
+        Self::parse(&direct_request, mint, approved_relays)
+    }
     /// `approved_relays` is operator policy, applied to exact normalized URLs.
     /// The relay worker must separately enforce public-address egress at connection time.
     pub fn parse(

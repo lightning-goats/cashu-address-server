@@ -695,11 +695,17 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
 async fn inbox_service() -> Result<(), &'static str> {
     let status = PublicMintStatus::new(url("CAS_MINT_URL")?)
         .map_err(|_| "invalid proof-status mint origin")?;
-    let router = inbox::Inbox::router(
+    let recovery_relays = match env::var("CAS_INBOX_RETARGET_ENABLED").as_deref() {
+        Ok("yes") => relay_policy("CAS_APPROVED_RELAYS")?,
+        Ok("no") | Err(env::VarError::NotPresent) => Vec::new(),
+        _ => return Err("CAS_INBOX_RETARGET_ENABLED must be yes or no"),
+    };
+    let router = inbox::Inbox::router_with_retarget(
         database().await?,
         url("CAS_ORIGIN")?,
         publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
         status,
+        recovery_relays,
     )?;
     axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
         .await

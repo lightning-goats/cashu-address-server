@@ -33,6 +33,8 @@ pub enum PublicationKind {
     Receipt,
 }
 
+pub(crate) const RECOVERY_TARGET_AAD: &[u8] = b"cas-recovery-transport-v1";
+
 impl PublicationKind {
     const fn as_str(self) -> &'static str {
         match self {
@@ -68,7 +70,7 @@ impl PublicationKey {
         aad
     }
 
-    fn seal<T: Serialize>(
+    pub(crate) fn seal<T: Serialize + ?Sized>(
         &self,
         purpose: &'static [u8],
         operation: Uuid,
@@ -464,10 +466,13 @@ fn retry_delay(attempts: i64) -> i32 {
     2_i32.pow(attempts.clamp(1, 10) as u32) + (rand::random::<u8>() % 8) as i32
 }
 
+#[derive(sqlx::FromRow)]
 struct ObservationLease {
     operation: Uuid,
     token: Uuid,
     refresh: bool,
+    recovery_target_nonce: Option<Vec<u8>>,
+    recovery_target_ciphertext: Option<Vec<u8>>,
 }
 
 struct ProofSnapshot {
@@ -501,7 +506,7 @@ impl<R: RelaySink> Publisher<R> {
             return Err(PublicationError::Configuration);
         }
         let token = Uuid::new_v4();
-        let job: Option<(Uuid, bool)> = sqlx::query_as(
+        let lease: Option<ObservationLease> = sqlx::query_as(
             "WITH due AS (
                 SELECT s.operation FROM personal_delivery_observation s
                 JOIN personal_payment p ON p.operation = s.operation AND p.domain = $2
@@ -512,20 +517,16 @@ impl<R: RelaySink> Publisher<R> {
              UPDATE personal_delivery_observation s SET check_token = $1,
                  check_until = clock_timestamp() + interval '60 seconds'
              FROM due WHERE s.operation = due.operation
-             RETURNING s.operation, s.refresh_after <= clock_timestamp()",
+             RETURNING s.operation, s.check_token AS token, s.refresh_after <= clock_timestamp() AS refresh,
+                 s.recovery_target_nonce, s.recovery_target_ciphertext",
         )
         .bind(token)
         .bind(&self.domain)
         .fetch_optional(&self.db)
         .await
         .map_err(|_| PublicationError::Storage)?;
-        let Some((operation, refresh)) = job else {
+        let Some(lease) = lease else {
             return Ok(false);
-        };
-        let lease = ObservationLease {
-            operation,
-            token,
-            refresh,
         };
         match self.observe(&lease, mint_status).await {
             Ok(()) => Ok(true),
@@ -579,6 +580,19 @@ impl<R: RelaySink> Publisher<R> {
             }
         }
         let fresh = if lease.refresh && !unspent.is_empty() {
+            let request = match (
+                &lease.recovery_target_nonce,
+                &lease.recovery_target_ciphertext,
+            ) {
+                (Some(nonce), Some(ciphertext)) => self.key.open(
+                    RECOVERY_TARGET_AAD,
+                    lease.operation,
+                    ciphertext.clone(),
+                    nonce.clone(),
+                )?,
+                (None, None) => request,
+                _ => return Err(PublicationError::Invalid),
+            };
             Some(
                 PublicationInput::Delivery {
                     request,

@@ -46,7 +46,11 @@ function post(path, body) {
     }).then(result);
 }
 
-async function sign(path, challengePath, challengeInput, payload) {
+function nostrAuthorization(event) {
+    return "Nostr " + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(event))));
+}
+
+async function sign(path, challengePath, challengeInput, payload, verifyTransport = false) {
     const {sign_url: challenge} = await post(challengePath, JSON.stringify(challengeInput));
     const url = new URL(challenge);
     if (url.origin !== window.location.origin || url.pathname !== path || !url.searchParams.has("challenge")) {
@@ -61,10 +65,16 @@ async function sign(path, challengePath, challengeInput, payload) {
     };
     const signed = window.nostr?.signEvent
         ? await window.nostr.signEvent(unsigned) : await mobileSign(unsigned);
-    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(signed))));
+    const headers = {"Content-Type": "application/json", "Authorization": nostrAuthorization(signed)};
+    if (verifyTransport) {
+        await confirmRecoveryTransport();
+        const proof = {...unsigned, created_at: Math.floor(Date.now() / 1000)};
+        const transport = window.nostr?.signEvent ? await window.nostr.signEvent(proof) : await mobileSign(proof);
+        headers["X-CAS-Transport-Authorization"] = nostrAuthorization(transport);
+    }
     return fetch(url.href, {
         method: "POST", body, cache: "no-store", referrerPolicy: "no-referrer",
-        headers: {"Content-Type": "application/json", "Authorization": "Nostr " + encoded},
+        headers,
     }).then(result);
 }
 
@@ -350,11 +360,49 @@ byId("show-token-qr").addEventListener("click", () => run(async () => {
 
 function inboxRequest(action, body) {
     const suffix = action === "list" ? "" : "/" + action;
-    return sign("/api/v1/inbox" + suffix, "/api/v1/inbox/challenge", {action}, body);
+    return sign("/api/v1/inbox" + suffix, "/api/v1/inbox/challenge", {action}, body, action === "retarget");
 }
+
+function confirmRecoveryTransport() {
+    const panel = byId("recovery-transport-confirm");
+    const proceed = byId("sign-recovery-transport");
+    const cancel = byId("cancel-recovery-transport");
+    panel.hidden = false;
+    proceed.focus();
+    return new Promise((resolve, reject) => {
+        const finish = (callback) => {
+            clearTimeout(timer);
+            panel.hidden = true;
+            proceed.onclick = cancel.onclick = null;
+            callback();
+        };
+        const timer = setTimeout(() => finish(() => reject(new Error("Start a fresh recovery request."))), 90000);
+        proceed.onclick = () => finish(resolve);
+        cancel.onclick = () => finish(() => reject(new Error("Recovery request canceled.")));
+    });
+}
+
+let recoveryOperation;
+function clearRecoveryTransport() {
+    recoveryOperation = undefined;
+    byId("recovery-wallet-request").value = "";
+    byId("recovery-transport-form").hidden = true;
+}
+byId("recovery-transport-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        if (!recoveryOperation) return;
+        const wallet_request = byId("recovery-wallet-request").value.trim();
+        if (!wallet_request) throw new Error("Paste the new wallet’s locked request.");
+        const data = await inboxRequest("retarget", {operation: recoveryOperation, wallet_request});
+        if (data.refresh_scheduled) clearRecoveryTransport();
+        notice(data.refresh_scheduled ? "Delivery to the verified inbox is scheduled after a mint proof check." : "Recovery could not be scheduled. Check the payment status and try again later.");
+    });
+};
 
 async function showInbox(before) {
     clearExport();
+    clearRecoveryTransport();
     const data = await inboxRequest("list", before ? {before} : {});
     const list = byId("payment-list");
     list.replaceChildren();
@@ -392,6 +440,19 @@ async function showInbox(before) {
                 notice(data.refresh_scheduled ? "Delivery retry scheduled." : "No additional retry was scheduled.");
             });
             actions.append(recover, retry);
+            if (data.retarget_enabled && payment.proof_state !== "spent") {
+                const retarget = document.createElement("button");
+                retarget.textContent = "Send to a new inbox";
+                retarget.onclick = () => {
+                    if (busy) return;
+                    clearRecoveryTransport();
+                    clearExport();
+                    recoveryOperation = payment.operation;
+                    byId("recovery-transport-form").hidden = false;
+                    byId("recovery-wallet-request").focus();
+                };
+                actions.append(retarget);
+            }
             item.append(actions);
         }
         list.append(item);

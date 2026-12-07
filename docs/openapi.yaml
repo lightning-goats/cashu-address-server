@@ -363,7 +363,7 @@ paths:
               required: [action]
               properties:
                 action:
-                  enum: [list, export, retry]
+                  enum: [list, export, retry, retarget]
       responses:
         "200":
           description: Canonical URL for the NIP-98 u tag
@@ -385,7 +385,7 @@ paths:
                   format: uuid
       responses:
         "200":
-          description: Private page of payments and the next cursor
+          description: Private page of payments, the next cursor and whether transport recovery is enabled
         "401":
           description: Invalid or consumed authorization
   /api/v1/inbox/export:
@@ -410,7 +410,7 @@ paths:
           description: Recovery or mint observation unavailable
   /api/v1/inbox/retry:
     post:
-      summary: Schedule a fresh delivery to the existing wallet transport
+      summary: Schedule a fresh delivery to the current verified transport for that payment
       security:
         - Nostr: []
       parameters:
@@ -424,6 +424,45 @@ paths:
           description: Invalid or consumed authorization
         "404":
           description: Payment unavailable to the signer
+  /api/v1/inbox/retarget:
+    post:
+      summary: Verify a new receiving transport for the original locked payment
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+        - in: header
+          name: X-CAS-Transport-Authorization
+          required: true
+          description: NIP-98 authorization by the replacement wallet's Nostr transport key for the same URL, POST method and exact body
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation, wallet_request]
+              properties:
+                operation: {type: string, format: uuid}
+                wallet_request: {type: string, maxLength: 8192}
+      responses:
+        "200":
+          description: A fresh proof check was scheduled if the payment was eligible and idle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [refresh_scheduled]
+                properties:
+                  refresh_scheduled: {type: boolean}
+        "401":
+          description: Missing, invalid or consumed owner or transport authorization
+        "404":
+          description: Recovery is disabled or payment unavailable to the signer
+        "422":
+          description: The wallet request changed the spending lock or had incompatible terms, mint or relays
   /api/v1/membership/catalog:
     get:
       summary: Read the current fixed-sat Member offer and admission status
