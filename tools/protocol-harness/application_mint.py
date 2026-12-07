@@ -124,6 +124,9 @@ class Adapter(BaseHTTPRequestHandler):
                     return
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             payload, status = self.handle_request(raw)
+            if status is None:
+                self.close_connection = True
+                return
             self.reply(payload, status)
         except Exception as error:
             self.server.errors.append(error)
@@ -171,10 +174,19 @@ class Adapter(BaseHTTPRequestHandler):
             outputs = json.loads(raw)
             assert outputs == original["outputs"]
             promises = expect(mint.post("/v1/restore", json={"outputs": outputs}))
+            if server.lost_issuance_reply is not None and operation == server.lost_issuance_reply[0]:
+                restored_outputs = [
+                    {field: output[field] for field in ("amount", "id", "B_")}
+                    for output in promises["outputs"]
+                ]
+                assert restored_outputs == outputs, "restored blinded outputs changed"
+                assert promises["signatures"] == server.lost_issuance_reply[1], "restored signatures changed"
+                (server.root / "lost-issuance-restored").touch()
             return {key: promises[key] for key in ("outputs", "signatures")}, 200
         if self.command == "PUT" and action == "issuance":
             claim = json.loads(raw)
             assert claim["outputs"] == original["outputs"]
+            assert operation not in server.issued
             response = mint.post("/v1/mint/bolt11", json={**claim, "quote": quote["quote"]})
             if response.status_code == 400 and response.json().get("code") == KEYSET_INACTIVE:
                 assert (server.root / "rotate-keyset").is_file()
@@ -183,6 +195,10 @@ class Adapter(BaseHTTPRequestHandler):
                 return {}, 503
             issued = expect(response)
             server.issued.append(operation)
+            if (server.root / "drop-issuance-reply").is_file() and server.lost_issuance_reply is None:
+                server.lost_issuance_reply = operation, issued["signatures"]
+                (server.root / "issuance-reply-dropped").touch()
+                return None, None
             return {"outputs": claim["outputs"], "signatures": issued["signatures"]}, 200
         return {}, 404
 
@@ -346,6 +362,7 @@ def run(support, test_binary, pg_bin):
             server.journal_authorization = "Bearer " + (root / "recovery-token").read_text().strip()
             server.keyset, server.keys = current["id"], current["keys"]
             server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
+            server.lost_issuance_reply = None
             server.disconnected_requests = 0
             with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
                               base_url="http://journal", timeout=5) as journal, background(server):

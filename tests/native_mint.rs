@@ -728,6 +728,10 @@ async fn native_application_against_disposable_mint() {
     fs::write(root.join("restore-keyset"), "").unwrap();
     assert!(routes.claimant.mint_keyset_available().await);
     assert!(root.join("restored-keyset").is_file());
+    fs::write(root.join("drop-issuance-reply"), "").unwrap();
+    assert!(routes.claimant.issue_one().await.is_err());
+    assert!(root.join("issuance-reply-dropped").is_file());
+    assert_eq!(pending_keysets().await, [(0, 0, 4)]);
     let mut issued = 0;
     for _ in 0..15 {
         if routes.claimant.issue_one().await.unwrap() {
@@ -742,6 +746,10 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(issued, payment_count);
     assert!(!routes.claimant.issue_one().await.unwrap());
     assert!(pending_keysets().await.is_empty());
+    assert!(root.join("lost-issuance-restored").is_file());
+    println!(
+        "Nutshell accepted an issuance before the bridge dropped its reply. The claimant recovered the same promises through NUT-09 without a second issuance request."
+    );
     println!(
         "After disposable Nutshell rotated its keyset, it rejected issuance under the inactive original keyset. CAS kept the payment on hold and issued the original locked outputs after the fixture reactivated the keyset."
     );
