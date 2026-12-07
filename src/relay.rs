@@ -1,7 +1,7 @@
 //! Direct WSS publication with public-address enforcement and event-bound ACKs.
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     time::Duration,
 };
 
@@ -10,7 +10,7 @@ use nostr::{Event, JsonUtil};
 use serde_json::Value;
 use tokio::net::{TcpStream, lookup_host};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
+    Connector, MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 use url::{Host, Url};
@@ -81,25 +81,38 @@ pub(crate) async fn connect_public(
     }
     let host = relay.host_str()?;
     let addresses = lookup_host((host, 443)).await.ok()?;
-    let mut tcp = None;
-    for address in addresses.filter(|address| public_ip(address.ip())).take(3) {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(Duration::from_millis(900), TcpStream::connect(address)).await
-        {
-            tcp = Some(stream);
-            break;
-        }
-    }
-    let tcp = tcp?;
+    connect_vetted(
+        relay,
+        addresses.filter(|address| public_ip(address.ip())),
+        None,
+    )
+    .await
+}
+
+async fn connect_vetted(
+    relay: &Url,
+    addresses: impl Iterator<Item = SocketAddr>,
+    connector: Option<Connector>,
+) -> Option<WebSocketStream<MaybeTlsStream<TcpStream>>> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(131_072))
         .max_frame_size(Some(131_072));
-    // Use the original DNS name for SNI and certificate validation. The
-    // connected TCP stream is the exact address vetted above.
-    client_async_tls_with_config(relay.as_str(), tcp, Some(config), None)
-        .await
-        .ok()
-        .map(|(ws, _)| ws)
+    for address in addresses.take(3) {
+        // Keep the original DNS name for SNI and certificate validation, and
+        // use only the vetted address for TCP. An address is usable only after
+        // the TLS and WebSocket handshakes both complete.
+        let attempt = async {
+            let tcp = TcpStream::connect(address).await.ok()?;
+            client_async_tls_with_config(relay.as_str(), tcp, Some(config), connector.clone())
+                .await
+                .ok()
+                .map(|(socket, _)| socket)
+        };
+        if let Ok(Some(socket)) = tokio::time::timeout(Duration::from_millis(1500), attempt).await {
+            return Some(socket);
+        }
+    }
+    None
 }
 
 fn ack(frame: &str, event: &str) -> Option<bool> {
@@ -139,6 +152,10 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
         && a != 0x2002
         && (a & 0xfff0) != 0x3ff0
 }
+
+#[cfg(test)]
+#[path = "relay_tls_tests.rs"]
+mod relay_tls_tests;
 
 #[cfg(test)]
 mod tests {
