@@ -1217,6 +1217,55 @@ async fn native_application_against_disposable_mint() {
     println!(
         "After the relay stored the gift and lost its acknowledgment, CAS resent the same signed gift and persisted the second acknowledgment."
     );
+    let evicted_id = original_gift.id;
+    let acknowledged: bool = sqlx::query_scalar(
+        "SELECT acknowledged_at IS NOT NULL FROM personal_publication_relay
+         WHERE operation = $1 AND kind = 'private_delivery'",
+    )
+    .bind(restored_operation)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(acknowledged);
+    delivered
+        .received
+        .lock()
+        .unwrap()
+        .retain(|gift| gift.id != evicted_id);
+    assert!(!delivery.run_one().await.unwrap());
+    // Advance the persisted schedule by eight days without changing signed events.
+    let advanced = sqlx::query(
+        "UPDATE personal_delivery_observation
+         SET next_observation_at = next_observation_at - interval '8 days',
+             refresh_after = refresh_after - interval '8 days'
+         WHERE operation = $1",
+    )
+    .bind(restored_operation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(advanced.rows_affected(), 1);
+    assert!(delivery.observe_one(&proof_status).await.unwrap());
+    assert!(delivery.run_one().await.unwrap());
+    assert!(!delivery.run_one().await.unwrap());
+    let refreshed = delivered.received.lock().unwrap().last().unwrap().clone();
+    assert!(received_ids.insert(refreshed.id));
+    let refreshed_payload = nip59::extract_rumor(&transports[0], &refreshed)
+        .await
+        .unwrap()
+        .rumor
+        .content;
+    let evicted_payload: Value = serde_json::from_str(&original_wallet_payload).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&refreshed_payload).unwrap(),
+        evicted_payload
+    );
+    let original_position = gifts.iter().position(|gift| gift.id == evicted_id).unwrap();
+    let refreshed_id = refreshed.id;
+    gifts[original_position] = refreshed;
+    println!(
+        "After the fixture relay evicted an acknowledged gift and the persisted refresh schedule advanced eight days, CAS queried Nutshell and published a fresh gift carrying the same locked proofs."
+    );
     let mut counts = [0, 0];
     let mut proofs_for_redemption = Vec::new();
     for gift in gifts {
@@ -1245,9 +1294,13 @@ async fn native_application_against_disposable_mint() {
             hex::encode(spending[1].secret_bytes()),
             hex::encode(replacement_spending.secret_bytes()),
         ];
-        proofs_for_redemption.push(json!({"proofs":payload["proofs"],
+        let mut payment = json!({"proofs":payload["proofs"],
             "recipient":hex::encode(spending[recipient].secret_bytes()),
-            "wrong":wrong}));
+            "wrong":wrong});
+        if gift.id == refreshed_id {
+            payment["replayed"] = evicted_payload["proofs"].clone();
+        }
+        proofs_for_redemption.push(payment);
     }
     assert_eq!(counts, [3, 1]);
     let (spent, remaining): (Vec<_>, Vec<_>) = full_proofs

@@ -143,6 +143,14 @@ the original promises through NUT-09. The new private gift decrypts to
 the original proofs and the recreated zap receipt keeps its original
 event ID. The original and recovered publications use isolated test sinks.
 
+The fixture relay evicts an acknowledged event and the database fixture
+advances that payment's refresh schedule by eight days. The native delivery
+worker checks the original proofs against Nutshell and publishes a fresh
+signed gift for the same wallet. The fixture wallet redeems the refreshed
+gift and Nutshell rejects the original gift's proofs on a second swap with
+fresh outputs. The independent offline wallet test above also exercises
+the seven-day subscription filter using signed timestamps.
+
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
