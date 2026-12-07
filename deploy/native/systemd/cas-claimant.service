@@ -12,6 +12,7 @@ User=cas_claimant
 Group=cas-claimant-http
 EnvironmentFile=/etc/cashu-address/claimant.env
 ExecStart=/opt/cashu-address/current/cashu-address-server claimant
+ExecStopPost=-/usr/bin/rm -f /run/cas-claimant-ops/http.sock
 RuntimeDirectory=cas-claimant
 RuntimeDirectoryMode=0750
 LoadCredential=route-key:/etc/cashu-address/credentials/claimant/route-key

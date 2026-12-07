@@ -92,6 +92,14 @@ pub struct QuoteService<M, J> {
 }
 
 impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
+    pub async fn database_available(&self) -> bool {
+        self.store.database_available().await
+    }
+
+    pub async fn mint_keyset_available(&self) -> bool {
+        self.mint.keyset(None).await.is_ok()
+    }
+
     pub fn new(
         store: PaymentStore,
         mint: M,

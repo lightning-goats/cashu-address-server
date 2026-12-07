@@ -4,7 +4,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 
 use cashu_address_server::{
     enrollment::Enrollment,
-    inbox, lnurl, membership, organization,
+    inbox, lnurl, membership, operations, organization,
     payment::{MintInvoicePolicy, PaymentStore},
     profile::{self, LegacyDirectory},
     profile_relay,
@@ -230,7 +230,7 @@ async fn claimant() -> Result<(), &'static str> {
         QuoteService::new(
             store,
             mint,
-            journal,
+            journal.clone(),
             policy.currency,
             policy.signer,
             policy.max_lifetime,
@@ -243,6 +243,9 @@ async fn claimant() -> Result<(), &'static str> {
     }
     let routes = Arc::new(routes);
     let listener = bind("CAS_CLAIMANT_ENDPOINT")?;
+    let ops_listener = env::var_os("CAS_CLAIMANT_OPS_ENDPOINT")
+        .map(|_| bind("CAS_CLAIMANT_OPS_ENDPOINT"))
+        .transpose()?;
     let reconciliation = routes.clone();
     let polling = tokio::spawn(async move {
         loop {
@@ -258,9 +261,36 @@ async fn claimant() -> Result<(), &'static str> {
             }
         }
     });
-    let result = axum::serve(listener, lnurl::router(routes))
-        .await
-        .map_err(|_| "claimant HTTP listener failed");
+    let app = axum::serve(listener, lnurl::router(routes.clone()));
+    let result = if let Some(ops_listener) = ops_listener {
+        let health = operations::serve(ops_listener, || {
+            let routes = routes.clone();
+            let journal = journal.clone();
+            async move {
+                let (database, mint_keyset, journal_directory) = tokio::join!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        routes.claimant.database_available()
+                    ),
+                    routes.claimant.mint_keyset_available(),
+                    journal.journal_directory_available(),
+                );
+                operations::Checks {
+                    database: database.unwrap_or(false),
+                    mint_keyset,
+                    journal_directory,
+                    admissions_paused: routes.admission_paused(),
+                    invoice_callbacks: routes.invoice_callbacks(),
+                }
+            }
+        });
+        tokio::select! {
+            result = app => result.map_err(|_| "claimant HTTP listener failed"),
+            result = health => result.map_err(|_| "claimant operations listener failed"),
+        }
+    } else {
+        app.await.map_err(|_| "claimant HTTP listener failed")
+    };
     polling.abort();
     issuing.abort();
     result

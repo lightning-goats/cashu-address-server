@@ -35,6 +35,16 @@ INSERT INTO personal_payment (operation,domain,name,owner,route_version,mint,amo
 INSERT INTO personal_issuance (operation, key_id, nonce, encrypted_proofs)
     VALUES ('00000000-0000-4000-8000-000000000003','fixture',
       decode(repeat('11',12),'hex'),decode(repeat('11',32),'hex'));
+UPDATE personal_payment SET paid_at = now() - interval '5 minutes'
+    WHERE operation = '00000000-0000-4000-8000-000000000002';
+UPDATE personal_payment_job SET lease_token='00000000-0000-4000-8000-000000000019',
+    lease_until=now() - interval '2 minutes', attempts=2
+    WHERE operation = '00000000-0000-4000-8000-000000000001' AND kind = 'issue';
+INSERT INTO membership_order (operation,owner,domain,rail,amount_sat,term_seconds,grace_seconds,
+    alias_limit,expires_unix,checkout_ref,checkout_payload,next_check_at)
+    VALUES ('00000000-0000-4000-8000-000000000020',decode(repeat('11',32),'hex'),
+        'addresses.example.com','lightning',100,86400,0,1,extract(epoch FROM now()-interval '4 minutes')::bigint,
+        repeat('a',64),'fixture-checkout',now()-interval '1 minute');
 SET ROLE cas_web;
 SELECT version, public_request FROM wallet_route;
 RESET ROLE;
@@ -167,13 +177,24 @@ import sys
 
 summary = json.load(sys.stdin)
 assert set(summary) == {"schema_version", "generated_at", "payments", "pending_jobs",
-                        "proof_observations", "relay_publications", "database_bytes"}
-assert summary["schema_version"] == 1
+                        "proof_observations", "proof_check_lag", "relay_publications",
+                        "membership_reconciliation", "database_bytes"}
+assert summary["schema_version"] == 2
 assert summary["payments"]["unconfirmed_journal_records"] == 1
 assert summary["payments"]["paid_unissued_sats"] == 2
+assert summary["payments"]["oldest_paid_unissued_seconds"] >= 300
 assert summary["payments"]["issued_pending_publication_sats"] == 2
 assert summary["pending_jobs"]["issue"]["count"] == 1
+assert summary["pending_jobs"]["issue"]["due_unleased"] == 1
+assert summary["pending_jobs"]["issue"]["expired_leases"] == 1
+assert summary["pending_jobs"]["issue"]["retrying"] == 1
 assert summary["proof_observations"] == {}
+assert summary["proof_check_lag"]["never_observed"] == 0
+assert summary["membership_reconciliation"]["unreconciled_checkouts"] == 1
+assert summary["membership_reconciliation"]["expired_unreconciled_checkouts"] == 1
+assert summary["membership_reconciliation"]["oldest_due_lag_seconds"] >= 60
+assert summary["relay_publications"]["acknowledgments_last_hour"] == 0
 assert summary["database_bytes"] > 0
+assert "fixture-checkout" not in json.dumps(summary)
 '
 echo 'Scoped database roles permit their expected entry paths and deny unrelated material.'

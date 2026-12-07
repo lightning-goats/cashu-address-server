@@ -37,6 +37,15 @@ pub struct PaymentStore {
     receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
 }
 
+impl PaymentStore {
+    pub(crate) async fn database_available(&self) -> bool {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.db)
+            .await
+            .is_ok_and(|value| value == 1)
+    }
+}
+
 pub struct PaymentIntent<'a> {
     pub operation: Uuid,
     pub name: &'a str,

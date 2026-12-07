@@ -103,6 +103,34 @@ both a stopped CAS process and a stopped private mint path. Only the merged
 NIP-05 directory falls back during a CAS outage. Unknown payment names never
 fall through to the herd.
 
+## Private pilot monitoring
+
+On lg1, apply `deploy/native/sysusers.conf` and `deploy/native/tmpfiles.conf` before enabling `CAS_CLAIMANT_OPS_ENDPOINT=/run/cas-claimant-ops/http.sock` for the claimant. The setgid runtime directory gives the operations socket to `cas-claimant-ops`. The `cas_metrics` account can read it. Keep the socket out of Nginx and keep the `cas_web` account outside the operations group. During staging, verify the socket mode is `0660` and verify access using both identities.
+
+```sh
+curl -sS --unix-socket /run/cas-claimant-ops/http.sock -o /dev/null -w '%{http_code}\n' http://localhost/live
+curl -sS --unix-socket /run/cas-claimant-ops/http.sock -w '\n%{http_code}\n' http://localhost/ready
+```
+
+`/live` checks the claimant operations listener. `/ready` is `200` when the last fresh sample sees admission open, PostgreSQL available, an authenticated private mint keyset response, and an authenticated recovery-directory response. Otherwise it returns `503`. The claimant samples every 30 seconds and stops treating a sample as current after 75 seconds. A request to the operations socket reads the cached result. A readiness failure leaves the existing claim and delivery workers available for reconciliation. An intentional admissions pause reports `503` with `checks.admissions_paused=true`.
+
+The recovery ingress owner must allow the exact `GET /private/cas/v1/recovery/ready` route under the same mTLS and claimant application credential controls used for recovery appends. This read-only probe checks that the configured directory exists with mode `0700`. Confirm free space and successful fsync separately during the journal drill. The mint probe verifies the configured private keyset contract and identity. Lightning settlement and reserve liquidity require separate evidence.
+
+Run `cashu-address-server report` as `cas_metrics` against the local database socket. Version 2 keeps the original counters and adds oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
+
+Initial staging thresholds assume a small pilot. Evaluate queue alarms over two consecutive one-minute summaries, and adjust thresholds after measuring the staged load and recovery drills.
+
+| Signal | Initial threshold and action |
+| --- | --- |
+| Liveness or readiness | Page after two failed liveness checks 30 seconds apart. If readiness is `503` for two checks, inspect the failed dependency or the operator's pause. |
+| Invoice success | Flag three new unavailable responses within five minutes outside an intentional pause. Review private dependency status and admission load. |
+| Paid work | Investigate oldest paid-unissued age above 120 seconds with a nonzero paid balance. Page above 300 seconds. Use the one-hour issuance delay to check whether new work has recovered. |
+| Poll and issuance leases | Investigate invoice poll lag over 60 seconds, job due lag over 120 seconds, or expired leases persisting across both checks. |
+| Private delivery and zaps | Investigate pending `private_delivery` or `zap_receipt` work older than 300 seconds. Check retry counts and relay ACKs together. Review proof observation lag over 600 seconds. |
+| Merchant renewal | Investigate merchant due lag above 300 seconds or expired checkouts with a growing backlog. Correlate with the isolated merchant's settlement data before changing entitlements. |
+| PostgreSQL, journal storage and clock | Measure free space where PostgreSQL, WAL and the journal live. Alert before crossing the host's approved restore-space floor. Flag absolute clock drift over two seconds with the host time monitor. |
+| Backups | Monitor the backup tool's latest confirmed off-host recovery point and restore-test age. Alert when either exceeds the pilot's accepted recovery objectives. Record an unknown value until the backup integration produces that evidence. |
+
 ## Pause and roll back
 
 Set `CAS_ADMISSION_PAUSE_FILE=/etc/cashu-address/pause-admission` on the

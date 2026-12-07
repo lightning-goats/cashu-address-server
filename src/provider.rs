@@ -24,6 +24,12 @@ pub struct PrivateHttp {
 }
 
 impl PrivateHttp {
+    pub async fn journal_directory_available(&self) -> bool {
+        self.get::<JournalReadiness>("/private/cas/v1/recovery/ready")
+            .await
+            .is_ok_and(|result| result.directory_ready)
+    }
+
     pub fn new(
         origin: Url,
         trust_anchor_pem: &[u8],
@@ -102,6 +108,12 @@ impl PrivateHttp {
         )
         .await
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JournalReadiness {
+    directory_ready: bool,
 }
 
 pub(crate) async fn read_response<R: DeserializeOwned>(

@@ -69,6 +69,13 @@ done
     umask 077
     printf 'Authorization: Bearer %s\n' "$(cat "$root/creds/journal-token")" > "$root/journal.header"
 )
+ready_url=http://journal/private/cas/v1/recovery/ready
+[[ "$(curl --noproxy '*' --unix-socket "$socket" -sS -o /dev/null -w '%{http_code}' "$ready_url")" == 401 ]]
+[[ "$(curl --noproxy '*' --unix-socket "$socket" -fsS -H "@$root/journal.header" "$ready_url")" == '{"directory_ready":true}' ]]
+[[ -z "$(ls -A "$root/recovery")" ]]
+chmod 0500 "$root/recovery"
+[[ "$(curl --noproxy '*' --unix-socket "$socket" -sS -H "@$root/journal.header" -o /dev/null -w '%{http_code}' "$ready_url")" == 503 ]]
+chmod 0700 "$root/recovery"
 operation=$(python3 -c 'import uuid; print(uuid.uuid4())')
 python3 -c 'import json,sys; print(json.dumps(dict(operation=sys.argv[1],key_id="fixture",nonce=[3]*12,ciphertext=[7]*32)))' \
     "$operation" > "$root/journal.json"
