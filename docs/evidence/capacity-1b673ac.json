@@ -1,0 +1,389 @@
+{
+  "confidence": "Measured local execution with a simulated mint and relay. Preliminary only for sizing lg1.",
+  "enrollment": {
+    "count": 16,
+    "database_growth_bytes": 122880,
+    "elapsed_seconds": 0.041288917
+  },
+  "host_class": {
+    "description": "HOME disposable fixture process and PostgreSQL only",
+    "fixture_filesystem": "tmpfs",
+    "logical_cpus_available": 28,
+    "machine": "x86_64",
+    "os": "Linux"
+  },
+  "phases": [
+    {
+      "concurrency": 2,
+      "count": 32,
+      "elapsed_seconds": 0.145615065,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 15.817599000000001,
+        "p99": 20.267854,
+        "peak": 20.267854,
+        "sample_count": 32
+      },
+      "succeeded": 32,
+      "successful_per_second": 219.75748182373852,
+      "workload": "steady_quotes"
+    },
+    {
+      "concurrency": 8,
+      "count": 96,
+      "elapsed_seconds": 0.11388422,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 14.067549,
+        "p99": 20.702708,
+        "peak": 20.702708,
+        "sample_count": 96
+      },
+      "succeeded": 96,
+      "successful_per_second": 842.9613865731354,
+      "workload": "burst_quotes"
+    },
+    {
+      "concurrency": 24,
+      "count": 128,
+      "elapsed_seconds": 0.013053493,
+      "errors": 120,
+      "latency_ms": {
+        "p95": 12.685448000000001,
+        "p99": 12.834439,
+        "peak": 12.996977,
+        "sample_count": 128
+      },
+      "succeeded": 8,
+      "successful_per_second": 612.8627793342365,
+      "workload": "overload_quotes"
+    },
+    {
+      "concurrency": 1,
+      "count": 17,
+      "elapsed_seconds": 0.600660516,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 51.758391,
+        "p99": 51.758391,
+        "peak": 51.758391,
+        "sample_count": 17
+      },
+      "succeeded": 17,
+      "successful_per_second": 28.302176599202333,
+      "workload": "settlement_batches"
+    },
+    {
+      "concurrency": 1,
+      "count": 136,
+      "elapsed_seconds": 0.882491178,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 7.4270179999999995,
+        "p99": 9.1385,
+        "peak": 9.410068,
+        "sample_count": 136
+      },
+      "succeeded": 136,
+      "successful_per_second": 154.10918929322148,
+      "workload": "verified_issuance"
+    },
+    {
+      "concurrency": 1,
+      "count": 136,
+      "elapsed_seconds": 0.252473981,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 3.599013,
+        "p99": 4.778687000000001,
+        "peak": 9.278145,
+        "sample_count": 136
+      },
+      "succeeded": 136,
+      "successful_per_second": 538.669368864588,
+      "workload": "relay_refusal"
+    },
+    {
+      "concurrency": 1,
+      "count": 136,
+      "elapsed_seconds": 0.128195743,
+      "errors": 0,
+      "latency_ms": {
+        "p95": 1.765736,
+        "p99": 2.665362,
+        "peak": 2.744411,
+        "sample_count": 136
+      },
+      "succeeded": 136,
+      "successful_per_second": 1060.8776611248315,
+      "workload": "delivery_catch_up"
+    }
+  ],
+  "relay": {
+    "encoded_event_bytes": 1994576,
+    "frames": 272
+  },
+  "resources": {
+    "by_phase": {
+      "burst_quotes": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 14,
+            "peak": 14,
+            "sample_count": 2
+          },
+          "pss_bytes": {
+            "p95": 7409664,
+            "peak": 7409664,
+            "sample_count": 2
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 379,
+            "peak": 379,
+            "sample_count": 2
+          },
+          "pss_bytes": {
+            "p95": 65439744,
+            "peak": 65439744,
+            "sample_count": 2
+          }
+        }
+      },
+      "delivery_catch_up": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 14,
+            "peak": 14,
+            "sample_count": 2
+          },
+          "pss_bytes": {
+            "p95": 7539712,
+            "peak": 7539712,
+            "sample_count": 2
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 541,
+            "peak": 541,
+            "sample_count": 2
+          },
+          "pss_bytes": {
+            "p95": 71050240,
+            "peak": 71050240,
+            "sample_count": 2
+          }
+        }
+      },
+      "enrollment": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 8,
+            "peak": 8,
+            "sample_count": 1
+          },
+          "pss_bytes": {
+            "p95": 5678080,
+            "peak": 5678080,
+            "sample_count": 1
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 86,
+            "peak": 86,
+            "sample_count": 1
+          },
+          "pss_bytes": {
+            "p95": 34231296,
+            "peak": 34231296,
+            "sample_count": 1
+          }
+        }
+      },
+      "idle": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 7,
+            "peak": 7,
+            "sample_count": 57
+          },
+          "pss_bytes": {
+            "p95": 3527680,
+            "peak": 3527680,
+            "sample_count": 57
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 50,
+            "peak": 50,
+            "sample_count": 57
+          },
+          "pss_bytes": {
+            "p95": 27006976,
+            "peak": 27006976,
+            "sample_count": 57
+          }
+        }
+      },
+      "relay_refusal": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 14,
+            "peak": 14,
+            "sample_count": 5
+          },
+          "pss_bytes": {
+            "p95": 7527424,
+            "peak": 7527424,
+            "sample_count": 5
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 493,
+            "peak": 493,
+            "sample_count": 5
+          },
+          "pss_bytes": {
+            "p95": 70566912,
+            "peak": 70566912,
+            "sample_count": 5
+          }
+        }
+      },
+      "settlement_batches": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 14,
+            "peak": 14,
+            "sample_count": 11
+          },
+          "pss_bytes": {
+            "p95": 7437312,
+            "peak": 7437312,
+            "sample_count": 11
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 424,
+            "peak": 424,
+            "sample_count": 11
+          },
+          "pss_bytes": {
+            "p95": 67850240,
+            "peak": 67850240,
+            "sample_count": 11
+          }
+        }
+      },
+      "startup": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 3,
+            "peak": 3,
+            "sample_count": 1
+          },
+          "pss_bytes": {
+            "p95": 250880,
+            "peak": 250880,
+            "sample_count": 1
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 41,
+            "peak": 41,
+            "sample_count": 1
+          },
+          "pss_bytes": {
+            "p95": 25298944,
+            "peak": 25298944,
+            "sample_count": 1
+          }
+        }
+      },
+      "steady_quotes": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 10,
+            "peak": 10,
+            "sample_count": 3
+          },
+          "pss_bytes": {
+            "p95": 7057408,
+            "peak": 7057408,
+            "sample_count": 3
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 215,
+            "peak": 215,
+            "sample_count": 3
+          },
+          "pss_bytes": {
+            "p95": 48096256,
+            "peak": 48096256,
+            "sample_count": 3
+          }
+        }
+      },
+      "verified_issuance": {
+        "application_fixture": {
+          "file_descriptors": {
+            "p95": 14,
+            "peak": 14,
+            "sample_count": 15
+          },
+          "pss_bytes": {
+            "p95": 7437312,
+            "peak": 7437312,
+            "sample_count": 15
+          }
+        },
+        "postgres": {
+          "file_descriptors": {
+            "p95": 456,
+            "peak": 456,
+            "sample_count": 15
+          },
+          "pss_bytes": {
+            "p95": 68960256,
+            "peak": 68960256,
+            "sample_count": 15
+          }
+        }
+      }
+    },
+    "sample_interval_seconds": 0.05,
+    "sampled_cpu_seconds_by_component": {
+      "application_fixture": 0.77,
+      "postgres": 0.85
+    }
+  },
+  "revision": "1b673ac4d15e9c6c313358c2b901fdf39f74e03b",
+  "storage": {
+    "approximate_bytes_per_enrollment": 7680.0,
+    "approximate_database_bytes_per_payment": 25419.29411764706,
+    "backup_archive_bytes": 2566400,
+    "backup_restore_issuance_rows_match": true,
+    "backup_seconds": 0.202772896,
+    "database_after_bytes": 12901399,
+    "database_before_bytes": 9321495,
+    "encrypted_journal_file_bytes": 1512541,
+    "journal_bytes_per_payment": 11121.625,
+    "restore_seconds": 0.104886167,
+    "wal_generated_bytes": 3638584
+  },
+  "successful_payments": 136,
+  "window_unix": {
+    "begin": 1796620302.967229,
+    "end": 1796620308.1699526
+  },
+  "worktree_dirty": false
+}
