@@ -76,6 +76,28 @@ source. Keep its synthetic invoices in the test environment. Enter `quit`
 after collecting the evidence to close the listeners and discard the
 disposable mint and recovery data.
 
+### Render the disposable mint and relay ingress
+
+Once the host owner supplies approved DNS names, TLS certificates, and test
+source addresses, render the two vhosts for review in the existing Nginx
+`http` context. The defaults route the mint to loopback port 9490 and the
+relay to loopback port 9482. Use `--listen-ip` for each approved IPv4 or IPv6
+listener. The renderer expects `fullchain.pem` and `privkey.pem` below each
+hostname directory in the existing certificate root.
+
+```sh
+python3 deploy/ingress/render-wallet-staging.py "$MINT_HOST" "$RELAY_HOST" \
+  --listen-ip "$STAGING_BIND_IP" --allow "$CAS_SOURCE" --allow "$DEVICE_SOURCE" \
+  > wallet-staging-vhosts.conf
+```
+
+The mint vhost forwards key discovery, checkstate, restore and swap. The
+relay vhost accepts WebSocket upgrades on `/`. Both enforce the configured
+source addresses and matching TLS and HTTP hostnames. Stage the reviewed
+configuration with the host owner and run `nginx -t` before any authorized
+reload. Keep the private mint, journal and CAS operations origins outside
+these vhosts.
+
 ### Record stock Android balance and receipt evidence
 
 Use the pinned APK, an empty disposable wallet, the staging mint, and the
