@@ -154,6 +154,19 @@ async fn set_wallet_route(
         .to_owned()
 }
 
+async fn list_payments(client: &reqwest::Client, edge: &str, owner: &Keys) -> Value {
+    signed_post(
+        client,
+        edge,
+        owner,
+        client
+            .post(format!("{edge}/api/v1/inbox/challenge"))
+            .json(&json!({"action":"list"})),
+        "{}".to_owned(),
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "run tools/protocol-harness/run.sh with pinned checkouts and a PostgreSQL bin directory"]
 async fn native_application_against_disposable_mint() {
@@ -369,6 +382,14 @@ async fn native_application_against_disposable_mint() {
     .await;
     assert_eq!(rotated_name, names[0]);
 
+    let suspended =
+        sqlx::query("UPDATE account SET suspended_at = clock_timestamp() WHERE pubkey = $1")
+            .bind(owners[1].public_key().to_bytes().as_slice())
+            .execute(&pool)
+            .await
+            .unwrap();
+    assert_eq!(suspended.rows_affected(), 1);
+
     let first_invoice: Bolt11Invoice = invoices[0].0.parse().unwrap();
     assert_eq!(first_invoice.expiry_time(), Duration::from_secs(10));
     let first_expiry = first_invoice.expires_at().unwrap().as_secs();
@@ -415,16 +436,7 @@ async fn native_application_against_disposable_mint() {
     let payment_page =
         json_response(client.get(format!("{edge}/api/v1/address/{}", names[0]))).await;
     assert_eq!(payment_page["display_name"], "Fixture recipient");
-    let listed = signed_post(
-        &client,
-        &edge,
-        &owners[0],
-        client
-            .post(format!("{edge}/api/v1/inbox/challenge"))
-            .json(&json!({"action":"list"})),
-        "{}".to_owned(),
-    )
-    .await;
+    let listed = list_payments(&client, &edge, &owners[0]).await;
     let payments = listed["payments"].as_array().unwrap();
     assert_eq!(payments.len(), 2);
     assert!(
@@ -443,6 +455,11 @@ async fn native_application_against_disposable_mint() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     assert_eq!(settled, 3);
+    let inactive_callback = format!("{edge}/lnurlp/{}/callback", names[1]);
+    assert_eq!(
+        json_response(client.get(&inactive_callback).query(&[("amount", "15000")])).await,
+        json!({"status":"ERROR","reason":"Unknown payment address"})
+    );
     let (expiry, settlement): (i64, i64) = sqlx::query_as(
         "SELECT invoice_expires_at, floor(extract(epoch FROM paid_at))::bigint
          FROM personal_payment WHERE payment_hash = $1",
@@ -459,6 +476,12 @@ async fn native_application_against_disposable_mint() {
         assert!(routes.claimant.issue_one().await.unwrap());
     }
     assert!(!routes.claimant.issue_one().await.unwrap());
+
+    let suspended_inbox = list_payments(&client, &edge, &owners[1]).await;
+    let suspended_payments = suspended_inbox["payments"].as_array().unwrap();
+    assert_eq!(suspended_payments.len(), 1);
+    assert_eq!(suspended_payments[0]["paid"], true);
+    assert_eq!(suspended_payments[0]["issued"], true);
 
     let delivered = FixtureRelay::default();
     let receipts = FixtureRelay::default();
@@ -547,6 +570,9 @@ async fn native_application_against_disposable_mint() {
     );
     println!(
         "CAS delivered both outstanding payments to the original route after the recipient replaced their wallet."
+    );
+    println!(
+        "CAS refused new invoices for the suspended account and still issued the previously admitted payment."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();
