@@ -1,5 +1,25 @@
 # Native staging and rollback
 
+## Read-only operator report
+
+After applying the migrations and grants, run the aggregate report through the
+local PostgreSQL peer identity. Use the actual role, database and socket path
+agreed with the host owner.
+
+```sh
+sudo -u cas_metrics env CAS_DB_SOCKET=/var/run/postgresql \
+  CAS_DB_USER=cas_metrics CAS_DB_NAME=cashu_address \
+  /opt/cashu-address/current/cashu-address-server report
+```
+
+The JSON reports queue counts and ages, pending sat totals, proof observation
+counts, relay attempt outcomes, and the CAS database size. It runs one bounded
+aggregate query with a three-second timeout. Treat payment aggregates as
+operator data. Keep the report out of public HTTP responses and unattended
+public logs. A relay acknowledgment indicates relay acceptance. Proof states
+are the latest observations from the mint. Backup age, host storage, clock
+drift and mint reachability require their own checks.
+
 Use the [deployment issue](https://github.com/lightning-goats/cashu-address-server/issues/1)
 for the selected artifact, owner acknowledgments, host baseline and staging
 results. These templates prepare an isolated deployment. Current resource limits

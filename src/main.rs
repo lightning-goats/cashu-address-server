@@ -52,8 +52,9 @@ async fn run() -> Result<(), &'static str> {
         Some("inbox") => inbox_service().await,
         Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
+        Some("report") => operator_report().await,
         _ => Err(
-            "use the serve, claimant, journal, inbox, deliver, sign-receipts or migrate command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate or report command",
         ),
     }
 }
@@ -76,6 +77,30 @@ async fn database() -> Result<sqlx::PgPool, &'static str> {
         )
         .await
         .map_err(|_| "PostgreSQL unavailable")
+}
+
+async fn operator_report() -> Result<(), &'static str> {
+    let pool = database().await?;
+    let mut transaction = pool.begin().await.map_err(|_| "report unavailable")?;
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| "report unavailable")?;
+    sqlx::query("SET LOCAL statement_timeout = '3s'")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| "report unavailable")?;
+    let report: String =
+        sqlx::query_scalar("SELECT summary::text FROM public.cas_operator_summary")
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| "report unavailable")?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| "report unavailable")?;
+    println!("{report}");
+    Ok(())
 }
 
 async fn serve() -> Result<(), &'static str> {
