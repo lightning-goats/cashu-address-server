@@ -48,6 +48,11 @@ http {
         include $project/deploy/ingress/server.conf;
         location = /untouched { return 200 "site"; }
     }
+    server {
+        listen 127.0.0.1:$port;
+        server_name other.example.test;
+        include $project/deploy/ingress/server.conf;
+    }
 }
 NGINX
 nginx -t -p "$root" -c "$root/nginx.conf"
@@ -75,6 +80,25 @@ check '/cas/recovery' cas
 check '/cas/assets/recovery.mjs' cas
 [[ "$(curl --noproxy '*' -sSI -o /dev/null -w '%{http_code}' "$base/lnurlp/new-name/callback?amount=6000&nostr=sentinel")" == 405 ]]
 [[ "$(curl --noproxy '*' -fsS "$base/untouched")" == site ]]
+
+status() {
+    curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$@"
+}
+for number in {11..19}; do
+    [[ "$(status --interface "127.0.0.$number" "$base/lnurlp/limited/callback?amount=${number}000")" == 200 ]]
+done
+[[ "$(status --interface 127.0.0.20 "$base/lnurlp/lim%69ted/callback?amount=20000&nostr=sentinel")" == 429 ]]
+[[ "$(status --interface 127.0.0.20 "$base/lnurlp/another/callback?amount=20000")" == 200 ]]
+[[ "$(status --interface 127.0.0.20 -H 'Host: other.example.test' "$base/lnurlp/limited/callback?amount=20000")" == 200 ]]
+[[ "$(status --interface 127.0.0.20 -X POST "$base/api/v1/inbox/challenge")" == 200 ]]
+for number in {1..5}; do
+    [[ "$(status --interface 127.0.0.30 "$base/lnurlp/from-one-$number/callback?amount=6000")" == 200 ]]
+done
+[[ "$(status --interface 127.0.0.30 "$base/lnurlp/from-one-6/callback?amount=6000")" == 429 ]]
+for _ in {1..10}; do
+    [[ "$(status --interface 127.0.0.30 "$base/lnurlp/fixture-herd/callback?amount=6000")" == 200 ]]
+done
+
 kill "$cas_pid"
 wait "$cas_pid" 2>/dev/null || true
 cas_pid=
@@ -86,4 +110,4 @@ if grep -Fq 'sentinel' "$root/nginx.log" "$root/access.log"; then
     exit 1
 fi
 grep -q 'GET /untouched HTTP/' "$root/access.log"
-echo 'Ingress fixture preserved legacy paths and raw queries, omitted invoice query secrets from logs, and ran legacy routes during CAS outage.'
+echo 'Ingress fixture verified per-source and per-destination limits, independent domains and recovery, legacy routing, and callback query redaction.'
