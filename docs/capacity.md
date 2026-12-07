@@ -30,6 +30,40 @@ steal, independent relay latency, long-term DB bloat and scenario-specific
 backup retention. A logical restore of the fixture is different from the
 independent journal replay drill.
 
+## HOME measurement on 2026-12-07 UTC
+
+The clean `da59d9b19212b7b399f8abc2a88c89aa2d4db1e6` checkout ran with
+PostgreSQL 16, Linux x86-64, and temporary storage. The 4.60-second
+observation started at 04:31:19 UTC and recorded 88 resource samples for
+each process tree. The shared report omits the host kernel release.
+[Machine-readable evidence](evidence/capacity-da59d9b.json)
+
+| Workload | Concurrency | Completed / attempted | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Steady invoices | 2 | 32 / 32 | 9.32 ms | 9.36 ms |
+| Invoice burst | 8 | 96 / 96 | 10.71 ms | 14.41 ms |
+| Invoice overload | 24 | 8 / 128 | 8.08 ms | 8.17 ms |
+| Settlement batches | 1 | 17 / 17 | 37.04 ms | 37.04 ms |
+| Proof issuance | 1 | 136 / 136 | 5.36 ms | 5.71 ms |
+| Relay refusal processing | 1 | 136 / 136 | 1.43 ms | 2.51 ms |
+| Delivery catch-up | 1 | 136 / 136 | 0.78 ms | 1.42 ms |
+
+The steady and burst phases recorded 324 and 966 fixture invoices per
+second. The overload phase returned no invoice for 120 callbacks. The
+simulated publisher drained 136 queued deliveries in about 58 ms after
+the relay resumed. The benchmark observed peak PSS of 7.29 MiB for the
+application fixture and 67.19 MiB for PostgreSQL across their sampled
+phases. The overload phase finished between resource samples, so its
+resource peak is unknown. The process tree measurements do not establish the
+per-unit budgets of a multi-process lg1 deployment.
+
+The run allocated about 7.50 KiB per enrollment and 25.24 KiB of database
+space plus 10.85 KiB of encrypted journal storage per payment. It generated
+3.44 MiB of WAL over the benchmark. The 2.45 MiB logical backup restored
+with the same issuance row count. These are short-run measurements on
+temporary storage. Measure host filesystem and concurrent backup costs
+before applying unit budgets or sizing backup retention for lg1.
+
 ## Handoff and fit decisions
 
 lg1 supplies current edge measurements and jointly measured scenario peaks.
@@ -39,8 +73,11 @@ lg1 may populate available `capacity` and measured `joint_peak` for
 `edge`, `edge_cas`, and `edge_cas_mint` under `scenarios`. Units are
 `cpu_cores`, `ram_bytes`, `disk_bytes`, `iops`, and
 `egress_bytes_per_second`. Each scenario records `measured_joint_window`
-and gates for edge latency, memory pressure, backup/restore space and backlog
-drain. The initial example reserve threshold is 25 percent so operators
+with UTC Unix seconds in `begin` and `end`, and a positive
+`sample_count`. The gates `edge_latency_ok`, `memory_pressure_ok`,
+`backup_restore_space_ok`, and `backlog_drain_ok` take JSON booleans.
+The report lists which evidence each scenario still needs.
+The initial example reserve threshold is 25 percent so operators
 can accommodate short bursts and verify operational space. It is a reporting
 criterion. Effective unit limits need staging measurements.
 
@@ -49,6 +86,7 @@ reports raw and fractional margins without summing unrelated percentiles.
 The provisional pilot fit and future mint fit remain **UNKNOWN**. The future
 case also needs a separate assessment of common-host failure, operator and
 provider access, credential isolation, off-host recovery and measured outage
-benefit. The optional working-data projection is a lower bound. WAL retention,
+benefit. The optional working-data projection reports the database and
+independent journal separately. It is a lower bound. WAL retention,
 logs, staging, backup copies, scratch space and observed retry history must
 be added before a six- or twelve-month capacity decision.
