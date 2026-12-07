@@ -28,6 +28,7 @@
 - [x] Native service templates, scoped role checks, disabled-by-default ingress wiring, legacy preservation and admission pause verified in disposable fixtures. [Staging runbook](native-staging.md)
 - [x] Pinned native rehearsal packaging and bounded application capacity harness available. [Capacity method](capacity.md) and [release verification](rehearsal-release.md).
 - [x] Read-only operator CLI reports aggregate queues, pending sats, proof observations, relay outcomes and database size through a dedicated database role. [Staging runbook](native-staging.md)
+- [x] Lost-host replay reproduced the original unspent proofs and zap receipt ID against a disposable PostgreSQL restore and simulated providers. [Disaster recovery runbook](disaster-recovery.md)
 - [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [ ] Free and Member, then Creator and Organization.

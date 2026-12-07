@@ -373,6 +373,10 @@ impl Enrollment {
             .domain()
             .expect("constructor validates canonical domain")
     }
+
+    pub(crate) fn mint_origin(&self) -> &Url {
+        &self.mint
+    }
 }
 
 pub(crate) struct PaymentRoute {

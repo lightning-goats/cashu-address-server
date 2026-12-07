@@ -33,6 +33,34 @@ pub fn verify_invoice(
     encoded: &str,
     terms: InvoiceTerms<'_>,
 ) -> Result<VerifiedInvoice, InvoiceError> {
+    let now = terms.current_time;
+    let (_, verified) = verify_committed_invoice(encoded, terms)?;
+    if verified.expires_at <= now {
+        return Err(InvoiceError::Expiry);
+    }
+    Ok(verified)
+}
+
+pub(crate) fn verify_recovery_invoice(
+    encoded: &str,
+    terms: InvoiceTerms<'_>,
+    settled_at: Option<u64>,
+) -> Result<VerifiedInvoice, InvoiceError> {
+    let now = terms.current_time;
+    let (invoice, verified) = verify_committed_invoice(encoded, terms)?;
+    let created_at = invoice.duration_since_epoch().as_secs();
+    if settled_at.is_some_and(|time| {
+        time == 0 || time.saturating_add(15) < created_at || time > now.saturating_add(15)
+    }) {
+        return Err(InvoiceError::Expiry);
+    }
+    Ok(verified)
+}
+
+fn verify_committed_invoice(
+    encoded: &str,
+    terms: InvoiceTerms<'_>,
+) -> Result<(Bolt11Invoice, VerifiedInvoice), InvoiceError> {
     if encoded.is_empty() || encoded.len() > 8192 {
         return Err(InvoiceError::Encoding);
     }
@@ -47,14 +75,16 @@ pub fn verify_invoice(
         return Err(InvoiceError::Terms);
     }
     let expires = invoice.expires_at().ok_or(InvoiceError::Expiry)?.as_secs();
-    if invoice.duration_since_epoch().as_secs() > terms.current_time.saturating_add(15)
+    let created_at = invoice.duration_since_epoch().as_secs();
+    if invoice.expiry_time().is_zero()
+        || created_at > terms.current_time.saturating_add(15)
         || invoice.expiry_time() > Duration::from_secs(terms.maximum_lifetime)
-        || expires <= terms.current_time
     {
         return Err(InvoiceError::Expiry);
     }
-    Ok(VerifiedInvoice {
+    let verified = VerifiedInvoice {
         payment_hash: invoice.payment_hash().to_byte_array(),
         expires_at: expires,
-    })
+    };
+    Ok((invoice, verified))
 }

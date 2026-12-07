@@ -1,4 +1,4 @@
-"""Disposable HTTPS fixture requiring a claimant certificate and role token."""
+"""Disposable HTTPS fixture verifying certificate and token roles."""
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -7,24 +7,48 @@ import ssl
 import sys
 
 root = Path(sys.argv[1])
+operation = "00000000-0000-4000-8000-000000000001"
 
 
 class Server(BaseHTTPRequestHandler):
-    def do_GET(self):
+    def authorized(self, role, filename):
         subject = self.connection.getpeercert().get("subject", ())
-        token = (root / "token").read_text().strip()
-        if (("commonName", "cas-fixture-claimant"),) not in subject or not hmac.compare_digest(
+        token = (root / filename).read_text().strip()
+        return (("commonName", f"cas-fixture-{role}"),) in subject and hmac.compare_digest(
             self.headers.get("Authorization", ""), f"Bearer {token}"
-        ):
-            self.send_error(403)
+        )
+
+    def do_GET(self):
+        if self.path == f"/private/cas/v1/quotes/{operation}/recovery":
+            if not self.authorized("recovery", "recovery-token"):
+                self.send_error(403)
+                return
+            self.send_json({
+                "quote": {
+                    "operation": operation, "quote": f"cas-{operation}",
+                    "request": "synthetic-invoice", "payment_hash": "00" * 32,
+                    "claim_pubkey": "synthetic-claim-key", "commitment": "11" * 32,
+                },
+                "settled_at": 1800000000,
+                "issued": True,
+            })
             return
         if self.path != "/private/cas/v1/keysets/active":
             self.send_error(404)
             return
-        raw = json.dumps({
+        if not self.authorized("claimant", "token"):
+            self.send_error(403)
+            return
+        self.send_json({
             "id": "009aa77b12345678", "unit": "sat", "input_fee_ppk": 100,
             "keys": {"1": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"},
-        }).encode()
+        })
+
+    def do_PUT(self):
+        self.send_error(409 if self.authorized("claimant", "token") else 403)
+
+    def send_json(self, reply):
+        raw = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))

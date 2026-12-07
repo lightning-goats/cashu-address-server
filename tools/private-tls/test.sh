@@ -17,7 +17,7 @@ trap cleanup EXIT
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -nodes -days 1 -subj "/CN=CAS fixture $ca" -keyout "$ca.key" -out "$ca.crt"
     done
-    for name in server claimant edge; do
+    for name in server claimant edge recovery; do
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
             -subj "/CN=cas-fixture-$name" -keyout "$name.key" -out "$name.csr"
         if [[ "$name" == server ]]; then
@@ -30,6 +30,7 @@ trap cleanup EXIT
         cat "$name.crt" "$name.key" > "$name.pem"
     done
     openssl rand -hex 24 > token
+    openssl rand -hex 24 > recovery-token
 ) 2>"$root/openssl.log"
 python3 "$here/fixture.py" "$root" &
 pid=$!

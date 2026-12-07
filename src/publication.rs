@@ -671,10 +671,20 @@ impl<R: RelaySink> Publisher<R> {
         sqlx::query("DELETE FROM personal_publication_relay WHERE operation = $1 AND kind = 'private_delivery'")
             .bind(operation).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
         sqlx::query(
-            "UPDATE personal_publication SET generation = generation + 1, event_id = $2, nonce = $3,
-                ciphertext = $4, created_at = clock_timestamp() WHERE operation = $1 AND kind = 'private_delivery'",
-        ).bind(operation).bind(event.id.as_bytes().as_slice()).bind(nonce.as_slice()).bind(ciphertext)
-          .execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+            "INSERT INTO personal_publication (operation, kind, event_id, nonce, ciphertext)
+             VALUES ($1, 'private_delivery', $2, $3, $4)
+             ON CONFLICT (operation, kind) DO UPDATE
+             SET generation = personal_publication.generation + 1, event_id = EXCLUDED.event_id,
+                nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext,
+                created_at = EXCLUDED.created_at",
+        )
+        .bind(operation)
+        .bind(event.id.as_bytes().as_slice())
+        .bind(nonce.as_slice())
+        .bind(ciphertext)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| PublicationError::Storage)?;
         for relay in relays {
             sqlx::query(
                 "INSERT INTO personal_publication_relay (operation, kind, relay) VALUES ($1, 'private_delivery', $2)",

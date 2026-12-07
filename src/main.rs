@@ -5,12 +5,12 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 use cashu_address_server::{
     enrollment::Enrollment,
     inbox, lnurl,
-    payment::PaymentStore,
+    payment::{MintInvoicePolicy, PaymentStore},
     profile::{self, LegacyDirectory},
     proof_state::PublicMintStatus,
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
-    quote::QuoteService,
+    quote::{QuoteService, recover_record},
     recovery,
     relay::DirectRelay,
     web,
@@ -53,8 +53,9 @@ async fn run() -> Result<(), &'static str> {
         Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
         Some("report") => operator_report().await,
+        Some("recover-record") => recovery_import().await,
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate or report command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report or recover-record command",
         ),
     }
 }
@@ -146,49 +147,22 @@ async fn serve() -> Result<(), &'static str> {
 }
 
 async fn claimant() -> Result<(), &'static str> {
-    let database = database().await?;
-    let enrollment = Arc::new(enrollment(database.clone())?);
-    let raw_key = credential("payment-key")?;
-    let key: [u8; 32] = raw_key
-        .try_into()
-        .map_err(|_| "payment-key must contain 32 bytes")?;
-    let key_id = env::var("CAS_PAYMENT_KEY_ID").map_err(|_| "CAS_PAYMENT_KEY_ID is required")?;
     let (receipt, zap_policy) = receipt_configuration()?;
-    let store = PaymentStore::new(database, enrollment, key_id, &key)
-        .and_then(|store| {
-            store.with_publication(
-                publication_key(PublicationKind::Delivery, "delivery-handoff-key")
-                    .map_err(|_| cashu_address_server::payment::PaymentError::Terms)?,
-                receipt,
-            )
-        })
-        .map_err(|_| "invalid payment store or handoff key configuration")?;
+    let store = payment_store(receipt).await?;
     let mint = private_client(
         "CAS_MINT_PRIVATE_ORIGIN",
         "mint-ca",
         "mint-client",
         "mint-token",
     )?;
+    let policy = mint_invoice_policy()?;
     let journal = private_client(
         "CAS_JOURNAL_ORIGIN",
         "journal-ca",
         "journal-client",
         "journal-token",
     )?;
-    let signer = env::var("CAS_INVOICE_KEY")
-        .ok()
-        .and_then(|key| key.parse().ok())
-        .ok_or("CAS_INVOICE_KEY must contain a mint invoice public key")?;
-    let currency = match env::var("CAS_NETWORK").as_deref() {
-        Ok("bitcoin") => lightning_invoice::Currency::Bitcoin,
-        Ok("regtest") => lightning_invoice::Currency::Regtest,
-        _ => return Err("CAS_NETWORK must select bitcoin or regtest"),
-    };
-    let max_lifetime = integer("CAS_INVOICE_MAX_AGE_SECS")?;
-    if !(60..=86_400).contains(&max_lifetime) {
-        return Err("CAS_INVOICE_MAX_AGE_SECS is outside the supported range");
-    }
-    let policy = lnurl::PayPolicy::new(
+    let lnurl_policy = lnurl::PayPolicy::new(
         url("CAS_ORIGIN")?,
         integer("CAS_MIN_MSAT")?,
         integer("CAS_MAX_MSAT")?,
@@ -196,8 +170,15 @@ async fn claimant() -> Result<(), &'static str> {
     )
     .map_err(|_| "invalid LNURL policy")?;
     let mut routes = lnurl::PayRoutes::new(
-        policy,
-        QuoteService::new(store, mint, journal, currency, signer, max_lifetime),
+        lnurl_policy,
+        QuoteService::new(
+            store,
+            mint,
+            journal,
+            policy.currency,
+            policy.signer,
+            policy.max_lifetime,
+        ),
     );
     if let Some(path) = env::var_os("CAS_ADMISSION_PAUSE_FILE") {
         routes = routes
@@ -227,6 +208,73 @@ async fn claimant() -> Result<(), &'static str> {
     polling.abort();
     issuing.abort();
     result
+}
+
+async fn payment_store(
+    receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
+) -> Result<PaymentStore, &'static str> {
+    let database = database().await?;
+    let enrollment = Arc::new(enrollment(database.clone())?);
+    let key: [u8; 32] = credential("payment-key")?
+        .try_into()
+        .map_err(|_| "payment-key must contain 32 bytes")?;
+    let key_id = env::var("CAS_PAYMENT_KEY_ID").map_err(|_| "CAS_PAYMENT_KEY_ID is required")?;
+    let delivery = publication_key(PublicationKind::Delivery, "delivery-handoff-key")?;
+    PaymentStore::new(database, enrollment, key_id, &key)
+        .and_then(|store| store.with_publication(delivery, receipt))
+        .map_err(|_| "invalid payment store or handoff key configuration")
+}
+
+fn mint_invoice_policy() -> Result<MintInvoicePolicy, &'static str> {
+    let signer = env::var("CAS_INVOICE_KEY")
+        .ok()
+        .and_then(|key| key.parse().ok())
+        .ok_or("CAS_INVOICE_KEY must contain a mint invoice public key")?;
+    let currency = match env::var("CAS_NETWORK").as_deref() {
+        Ok("bitcoin") => lightning_invoice::Currency::Bitcoin,
+        Ok("regtest") => lightning_invoice::Currency::Regtest,
+        _ => return Err("CAS_NETWORK must select bitcoin or regtest"),
+    };
+    let max_lifetime = integer("CAS_INVOICE_MAX_AGE_SECS")?;
+    if !(60..=86_400).contains(&max_lifetime) {
+        return Err("CAS_INVOICE_MAX_AGE_SECS is outside the supported range");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "invalid system time")?
+        .as_secs();
+    Ok(MintInvoicePolicy {
+        signer,
+        currency,
+        now,
+        max_lifetime,
+    })
+}
+
+async fn recovery_import() -> Result<(), &'static str> {
+    let path =
+        env::var_os("CAS_RECOVERY_IMPORT_FILE").ok_or("CAS_RECOVERY_IMPORT_FILE is required")?;
+    let record = recovery::read_exported_record(&PathBuf::from(path))
+        .map_err(|_| "recovery record unavailable or invalid")?;
+    let (receipt, _) = receipt_configuration()?;
+    let store = payment_store(receipt).await?;
+    let mint = private_client(
+        "CAS_MINT_PRIVATE_ORIGIN",
+        "mint-ca",
+        "recovery-mint-client",
+        "recovery-mint-token",
+    )?;
+    let policy = mint_invoice_policy()?;
+    recover_record(&store, &mint, record, policy)
+        .await
+        .map_err(|error| match error {
+            cashu_address_server::quote::QuoteError::Provider(_) => "recovery held by mint lookup",
+            cashu_address_server::quote::QuoteError::Payment(_) => {
+                "recovery held by local validation or storage"
+            }
+        })?;
+    println!("Recovery record reconciled.");
+    Ok(())
 }
 
 type ReceiptConfiguration = (
