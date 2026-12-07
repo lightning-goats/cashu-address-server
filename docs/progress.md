@@ -34,7 +34,8 @@
 - [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
 - [x] Opt-in signed renewal notices and the Creator preview cover separate prepaid terms, campaign aliases, scoped aggregates and CSV, and revocable OBS goal links. [Creator preview](creator.md)
 - [x] Scoped signed settlement webhooks with durable retries, key rotation and revocation are available in the disabled-by-default Creator configuration. [Webhook contract](webhooks.md)
-- [ ] Verify the provisioned merchant and webhook host egress. Complete Organization.
+- [x] Organization preview covers renewable DNS proof, scoped administrators, recipient-signed bindings and a reviewed TLS vhost template. [Organization preview](organization.md)
+- [ ] Verify the provisioned merchant and webhook host egress. Complete Organization paid entitlements, scoped automation and matched host acceptance.
 
 ## Reuse decisions
 

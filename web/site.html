@@ -17,6 +17,7 @@
       <a href="/cas/setup">Set up</a>
       <a href="/cas/inbox">Inbox</a>
       <a id="member-nav" href="/cas/member" hidden>Membership</a>
+      <a id="organization-nav" href="/cas/organization" hidden>Organization</a>
     </nav>
   </header>
   <main id="main" tabindex="-1">
@@ -171,6 +172,52 @@
           <p class="muted">Changing this subscription cancels queued deliveries under its previous settings.</p>
           <button type="submit">Sign to save webhook</button>
         </form>
+      </section>
+    </section>
+
+    <section id="organization" hidden>
+      <h1>Organization domains</h1>
+      <button id="organization-load" type="button">Sign to view domains</button>
+      <ul id="organization-domains" aria-label="Organization domains"></ul>
+      <form id="organization-proof">
+        <label for="organization-domain">Custom domain</label>
+        <input id="organization-domain" required maxlength="248" autocomplete="off" spellcheck="false">
+        <div class="actions">
+          <button type="submit" name="begin">Sign to start DNS proof</button>
+          <button type="submit" name="verify">Sign to verify DNS</button>
+        </div>
+      </form>
+      <section id="organization-proof-result" class="callout" hidden>
+        <h2>DNS TXT record</h2>
+        <label for="organization-txt-name">Name</label><input id="organization-txt-name" readonly>
+        <label for="organization-txt-value">Value</label><input id="organization-txt-value" readonly>
+      </section>
+      <section id="organization-recipients" hidden>
+        <h2>Recipients and administrators</h2>
+        <label for="organization-managed-domain">Manage domain</label>
+        <select id="organization-managed-domain"></select>
+        <button id="organization-load-recipients" type="button">Sign to view recipients</button>
+        <ul id="organization-recipient-list" aria-label="Recipient bindings"></ul>
+        <form id="organization-invite">
+          <label for="organization-recipient-name">Payment address name</label>
+          <input id="organization-recipient-name" required maxlength="63" spellcheck="false">
+          <label for="organization-recipient-key">Recipient Nostr public key in hex</label>
+          <input id="organization-recipient-key" required maxlength="64" spellcheck="false">
+          <button type="submit">Sign to invite recipient</button>
+        </form>
+        <form id="organization-admin" hidden>
+          <label for="organization-admin-key">Administrator Nostr public key in hex</label>
+          <input id="organization-admin-key" required maxlength="64" spellcheck="false">
+          <div class="actions">
+            <button name="grant" type="submit">Sign to grant</button>
+            <button name="revoke" type="submit">Sign to revoke</button>
+          </div>
+        </form>
+      </section>
+      <section>
+        <h2>Recipient invitations</h2>
+        <button id="organization-load-invites" type="button">Sign to view invitations</button>
+        <ul id="organization-invite-list" aria-label="Recipient invitations"></ul>
       </section>
     </section>
 

@@ -73,6 +73,22 @@ deny 'SET ROLE cas_member; SELECT body FROM creator_webhook_delivery'
 deny 'SET ROLE cas_webhook; SELECT invoice FROM personal_payment'
 deny 'SET ROLE cas_webhook; UPDATE creator_webhook_delivery SET body = NULL'
 deny 'SET ROLE cas_claimant; SELECT destination FROM creator_webhook_worker_targets'
+deny 'SET ROLE cas_organization; SELECT encrypted_request FROM wallet_route'
+deny 'SET ROLE cas_organization; SELECT invoice FROM personal_payment'
+deny 'SET ROLE cas_organization; UPDATE organization_domain SET owner = NULL'
+deny "SET ROLE cas_organization; INSERT INTO address (domain,name,kind) VALUES ('customer.example.test','wrong','reserved')"
+psql "${psql_args[@]}" -c "
+    BEGIN;
+    SET LOCAL ROLE cas_organization;
+    INSERT INTO organization_domain (domain, owner, digest, verified_until)
+    VALUES ('customer.example.test',decode(repeat('11',32),'hex'),decode(repeat('22',32),'hex'),now()+interval '5 minutes');
+    INSERT INTO organization_recipient (domain, name, recipient, invited_by, expires_at, accepted_at)
+    VALUES ('customer.example.test','receiver',decode(repeat('11',32),'hex'),
+        decode(repeat('11',32),'hex'),now()+interval '1 day',now());
+    INSERT INTO organization_address_write (domain,name,owner,kind)
+    VALUES ('customer.example.test','receiver',decode(repeat('11',32),'hex'),'alias');
+    ROLLBACK;
+" >/dev/null
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_webhook; SELECT count(*) FROM creator_webhook_worker_targets')" == 0 ]]
 psql "${psql_args[@]}" -c "
     BEGIN;

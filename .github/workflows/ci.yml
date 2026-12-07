@@ -28,3 +28,4 @@ jobs:
             sudo apt-get install -y nginx
           fi
           tools/ingress/test.sh
+          tools/ingress/test-organization.sh

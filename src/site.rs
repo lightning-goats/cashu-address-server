@@ -63,6 +63,10 @@ pub(crate) async fn overlay_document() -> Response {
     page(include_str!("../web/site.html"))
 }
 
+pub(crate) async fn organization_document() -> Response {
+    page(include_str!("../web/site.html"))
+}
+
 fn page(html: &'static str) -> Response {
     let mut response = Html(html).into_response();
     let headers = response.headers_mut();

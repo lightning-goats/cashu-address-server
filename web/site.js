@@ -579,6 +579,122 @@ async function loadMemberCatalog(path) {
     }
 }
 
+const organizationApi = "/api/v1/organization";
+let managedDomains = [];
+
+function organizationRequest(action, payload) {
+    return sign(organizationApi + "/" + action, organizationApi + "/challenge", {action}, payload);
+}
+
+function listLine(text) {
+    const node = document.createElement("li");
+    node.textContent = text;
+    return node;
+}
+
+function showOrganizationAdmin() {
+    const domain = byId("organization-managed-domain").value;
+    byId("organization-admin").hidden = !managedDomains.some((item) => item.domain === domain && item.can_delegate);
+    byId("organization-recipient-list").replaceChildren();
+}
+byId("organization-managed-domain").onchange = showOrganizationAdmin;
+
+byId("organization-load").onclick = () => run(async () => {
+    const {domains} = await organizationRequest("domains", {});
+    managedDomains = domains;
+    byId("organization-domains").replaceChildren(...domains.map((entry) =>
+        listLine(entry.domain + (entry.routable ? " · verified until " + memberDate(entry.verified_until_unix) : " · DNS verification required"))
+    ));
+    byId("organization-managed-domain").replaceChildren(...domains.map((entry) => new Option(entry.domain, entry.domain)));
+    byId("organization-recipients").hidden = domains.length === 0;
+    showOrganizationAdmin();
+});
+
+byId("organization-proof").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const domain = byId("organization-domain").value.trim().toLowerCase();
+        if (event.submitter?.name === "verify") {
+            await organizationRequest("verify", {domain});
+            byId("organization-txt-name").value = byId("organization-txt-value").value = "";
+            byId("organization-proof-result").hidden = true;
+            notice("DNS proof verified. Sign to reload the domain list.");
+        } else {
+            const proof = await organizationRequest("begin", {domain});
+            byId("organization-txt-name").value = proof.name;
+            byId("organization-txt-value").value = proof.value;
+            byId("organization-proof-result").hidden = false;
+        }
+    });
+};
+
+byId("organization-invite").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const domain = byId("organization-managed-domain").value;
+        const name = byId("organization-recipient-name").value.trim();
+        const recipient = byId("organization-recipient-key").value.trim();
+        await organizationRequest("invite", {domain, name, recipient});
+        notice("The recipient can now sign to accept the invitation.");
+    });
+};
+
+byId("organization-admin").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const domain = byId("organization-managed-domain").value;
+        const identity = byId("organization-admin-key").value.trim();
+        const enabled = event.submitter?.name === "grant";
+        await organizationRequest("admin", {domain, identity, enabled});
+        notice(enabled ? "Administrator granted." : "Administrator revoked.");
+    });
+};
+
+byId("organization-load-recipients").onclick = () => run(async () => {
+    const domain = byId("organization-managed-domain").value;
+    const {recipients} = await organizationRequest("recipients", {domain});
+    byId("organization-recipient-list").replaceChildren(...recipients.map((entry) => {
+        const item = listLine(entry.name + "@" + domain + " · " + entry.recipient
+            + (entry.revoked ? " · revoked " : entry.accepted ? " · accepted " : " · invited "));
+        if (!entry.revoked) {
+            const remove = document.createElement("button");
+            remove.textContent = "Revoke recipient binding";
+            remove.onclick = () => run(async () => {
+                await organizationRequest("revoke", {domain, name: entry.name});
+                item.append(" Future payments paused.");
+                remove.remove();
+            });
+            item.append(remove);
+        }
+        return item;
+    }));
+});
+
+byId("organization-load-invites").onclick = () => run(async () => {
+    const {invitations} = await organizationRequest("invitations", {});
+    byId("organization-invite-list").replaceChildren(...invitations.map((entry) => {
+        const item = listLine(entry.name + "@" + entry.domain + " ");
+        if (entry.accepted) {
+            item.append("Accepted. Set up your wallet on the verified custom domain after the operator provisions HTTPS.");
+        } else {
+            const accept = document.createElement("button");
+            accept.textContent = "Sign to accept";
+            accept.onclick = () => run(async () => {
+                await organizationRequest("accept", {domain: entry.domain, name: entry.name});
+                accept.remove();
+                item.append("Accepted. Set up your wallet on the verified custom domain after the operator provisions HTTPS.");
+            });
+            item.append(accept);
+        }
+        return item;
+    }));
+});
+
+async function showOrganizationLink() {
+    const response = await fetch(organizationApi + "/available", {cache: "no-store", referrerPolicy: "no-referrer"});
+    if (response.ok) byId("organization-nav").hidden = false;
+}
+
 async function renderOverlay() {
     byId("overlay").hidden = false;
     document.body.classList.add("overlay-view");
@@ -649,7 +765,8 @@ if (path === "/cas/overlay") {
     run(() => showPayment(decodeURIComponent(path.slice(2))));
 } else {
     const section = path === "/cas/setup" ? "setup" : path === "/cas/inbox" ? "inbox"
-        : path === "/cas/member" ? "member" : "home";
+        : path === "/cas/member" ? "member" : path === "/cas/organization" ? "organization" : "home";
     byId(section).hidden = false;
     loadMemberCatalog(path).catch(() => {});
+    showOrganizationLink().catch(() => {});
 }

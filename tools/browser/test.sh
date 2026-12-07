@@ -57,7 +57,8 @@ psql -h "$root" -U cas_test -d postgres -f "$project/deploy/native/roles.sql" >/
 CAS_DB_USER=cas_inbox "$binary" inbox &
 inbox_pid=$!
 CAS_DB_USER=cas_web CAS_ENROLLMENT_ENABLED=yes CAS_PUBLIC_PAGES_ENABLED=yes CAS_LEGACY_NIP05_FILE="$root/legacy.json" \
-    CAS_INBOX_UPSTREAM="$CAS_INBOX_ENDPOINT" CAS_MEMBERSHIP_UPSTREAM="$root/sockets/membership.sock" "$binary" serve &
+    CAS_INBOX_UPSTREAM="$CAS_INBOX_ENDPOINT" CAS_MEMBERSHIP_UPSTREAM="$root/sockets/membership.sock" \
+    CAS_ORGANIZATION_UPSTREAM="$root/sockets/organization.sock" "$binary" serve &
 edge_pid=$!
 
 cat > "$root/nginx.conf" <<NGINX

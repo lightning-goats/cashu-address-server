@@ -2060,3 +2060,373 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
     assert!(!payable("creator-drive").await);
     assert!(payable("member-name").await);
 }
+
+#[sqlx::test]
+async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPool) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use cashu_address_server::{
+        issuance::Keyset,
+        organization::{self, DomainDns, Organization, OrganizationError},
+        payment::{PaymentError, PaymentIntent, PaymentStore},
+    };
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    #[derive(Clone, Default)]
+    struct Dns {
+        records: Arc<Mutex<HashMap<String, Vec<Vec<u8>>>>>,
+        outage: Arc<AtomicBool>,
+    }
+
+    impl DomainDns for Dns {
+        async fn txt(&self, name: &str) -> Result<Vec<Vec<u8>>, OrganizationError> {
+            if self.outage.load(Ordering::SeqCst) {
+                return Err(OrganizationError::Resolver);
+            }
+            Ok(self
+                .records
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .unwrap_or_default())
+        }
+    }
+
+    const DOMAIN: &str = "campaign.example.net";
+    let owner = signer(41);
+    let admin = signer(42);
+    let recipient = signer(43);
+    let second = signer(44);
+    let hostname = |key: Keypair| key.x_only_public_key().0.to_string();
+    for account in [owner, admin, recipient, second] {
+        let e = service(pool.clone());
+        let url = e.start_challenge().await.unwrap();
+        let body = form(0, false);
+        let signed = authorization(&account, &url, "POST", &body, now(), false);
+        e.apply_route(&challenge(&url), &signed, &body, now())
+            .await
+            .unwrap();
+    }
+    let dns = Dns::default();
+    let org = Arc::new(
+        Organization::new(
+            pool.clone(),
+            "https://addresses.example.com/".parse().unwrap(),
+            dns.clone(),
+        )
+        .unwrap(),
+    );
+    let router = organization::http::router(org.clone());
+    let call = |key: Keypair, action: &'static str, value: serde_json::Value| {
+        let router = router.clone();
+        async move {
+            let challenge = Request::post("/api/v1/organization/challenge")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"action": action}).to_string()))
+                .unwrap();
+            let response = router.clone().oneshot(challenge).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let response: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap())
+                    .unwrap();
+            let target: Url = response["sign_url"].as_str().unwrap().parse().unwrap();
+            let path = format!("{}?{}", target.path(), target.query().unwrap());
+            let raw = value.to_string();
+            let auth = authorization(&key, &target, "POST", raw.as_bytes(), now(), false);
+            let make = || {
+                Request::post(&path)
+                    .header("authorization", &auth)
+                    .body(Body::from(raw.clone()))
+                    .unwrap()
+            };
+            let response = router.clone().oneshot(make()).await.unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                router.oneshot(make()).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let status = response.status();
+            let body = serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            (status, body)
+        }
+    };
+
+    let (code, dns_proof) = call(owner, "begin", json!({"domain": DOMAIN})).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(dns_proof["name"], "_cas.campaign.example.net.");
+    let (code, _) = call(owner, "verify", json!({"domain": DOMAIN})).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(org.manifest().await.unwrap().is_empty());
+    let (code, _) = call(owner, "begin", json!({"domain": "127.0.0.1"})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    dns.records.lock().unwrap().insert(
+        dns_proof["name"].as_str().unwrap().into(),
+        vec![dns_proof["value"].as_str().unwrap().as_bytes().to_vec()],
+    );
+    assert_eq!(
+        call(owner, "verify", json!({"domain": DOMAIN})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(org.manifest().await.unwrap().len(), 1);
+    assert_eq!(
+        call(second, "begin", json!({"domain": DOMAIN})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            admin,
+            "invite",
+            json!({
+                "domain":DOMAIN, "name":"alice", "recipient":hostname(recipient)
+            })
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            owner,
+            "admin",
+            json!({
+                "domain":DOMAIN, "identity":hostname(admin), "enabled":true
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            admin,
+            "admin",
+            json!({
+                "domain":DOMAIN, "identity":hostname(second), "enabled":true
+            })
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(admin, "begin", json!({"domain":DOMAIN})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            admin,
+            "invite",
+            json!({
+                "domain":DOMAIN, "name":"alice", "recipient":hostname(recipient)
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            admin,
+            "invite",
+            json!({
+                "domain":DOMAIN, "name":"bob", "recipient":hostname(second)
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(admin, "accept", json!({"domain":DOMAIN,"name":"alice"}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, invites) = call(recipient, "invitations", json!({})).await;
+    assert_eq!(invites["invitations"][0]["name"], "alice");
+    assert_eq!(
+        call(recipient, "accept", json!({"domain":DOMAIN,"name":"alice"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(second, "accept", json!({"domain":DOMAIN,"name":"bob"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let custom = Arc::new(
+        Enrollment::new(
+            pool.clone(),
+            format!("https://{DOMAIN}/").parse().unwrap(),
+            "https://mint.example.com/".parse().unwrap(),
+            vec!["wss://relay.example.com".parse().unwrap()],
+            "fixture-organization".into(),
+            &[17; 32],
+        )
+        .unwrap()
+        .for_organization(),
+    );
+    for (actor, expected) in [
+        (admin, None),
+        (recipient, Some("alice")),
+        (second, Some("bob")),
+    ] {
+        let target = custom.start_challenge().await.unwrap();
+        let body = form(0, false);
+        let signed = authorization(&actor, &target, "POST", &body, now(), false);
+        let result = custom
+            .apply_route(&challenge(&target), &signed, &body, now())
+            .await;
+        match expected {
+            Some(name) => {
+                let result = result.unwrap();
+                assert_eq!(result.name, name);
+                assert_eq!(result.domain, DOMAIN);
+            }
+            None => assert!(matches!(result, Err(EnrollmentError::AddressUnavailable))),
+        }
+    }
+
+    let store = PaymentStore::new(
+        pool.clone(),
+        custom,
+        "organization-fixture".into(),
+        &[19; 32],
+    )
+    .unwrap();
+    assert_eq!(
+        store.recipient("alice").await.unwrap(),
+        recipient.x_only_public_key().0
+    );
+    assert_eq!(
+        store.recipient("bob").await.unwrap(),
+        second.x_only_public_key().0
+    );
+    let denomination = SecretKey::from_byte_array([20; 32])
+        .unwrap()
+        .public_key(SECP256K1);
+    let keys = Keyset {
+        id: "009aa77b12345678".into(),
+        denominations: BTreeMap::from([(1, denomination)]),
+        input_fee_ppk: 0,
+    };
+    let operation = Uuid::new_v4();
+    store
+        .prepare(
+            PaymentIntent {
+                operation,
+                name: "alice",
+                amount_msat: 1000,
+                exact_description: "organization fixture",
+                verified_zap: None,
+            },
+            &keys,
+        )
+        .await
+        .unwrap();
+    let due = || async {
+        sqlx::query("UPDATE organization_domain SET next_check_at=clock_timestamp()")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let verified_until = || async {
+        sqlx::query_scalar::<_, i64>("SELECT floor(extract(epoch FROM verified_until))::bigint FROM organization_domain WHERE domain=$1")
+            .bind(DOMAIN).fetch_one(&pool).await.unwrap()
+    };
+    let lease = verified_until().await;
+    dns.outage.store(true, Ordering::SeqCst);
+    due().await;
+    assert!(org.recheck_one().await.unwrap());
+    assert_eq!(verified_until().await, lease);
+    dns.outage.store(false, Ordering::SeqCst);
+    dns.records.lock().unwrap().clear();
+    due().await;
+    assert!(org.recheck_one().await.unwrap());
+    assert!(org.manifest().await.unwrap().is_empty());
+    assert_eq!(
+        store.recipient("alice").await,
+        Err(PaymentError::Unavailable)
+    );
+    assert_eq!(store.recipient("bob").await, Err(PaymentError::Unavailable));
+
+    let (_, replacement) = call(owner, "begin", json!({"domain": DOMAIN})).await;
+    assert_ne!(replacement["value"], dns_proof["value"]);
+    dns.records.lock().unwrap().insert(
+        replacement["name"].as_str().unwrap().into(),
+        vec![replacement["value"].as_str().unwrap().as_bytes().to_vec()],
+    );
+    assert_eq!(
+        call(owner, "verify", json!({"domain":DOMAIN})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        store.recipient("bob").await.unwrap(),
+        second.x_only_public_key().0
+    );
+    assert_eq!(
+        call(admin, "revoke", json!({"domain":DOMAIN,"name":"alice"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        store.recipient("alice").await,
+        Err(PaymentError::Unavailable)
+    );
+    assert_eq!(
+        call(
+            admin,
+            "invite",
+            json!({
+                "domain":DOMAIN, "name":"alice", "recipient":hostname(second)
+            })
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let retained: (Vec<u8>, i64) =
+        sqlx::query_as("SELECT owner,route_version FROM personal_payment WHERE operation=$1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        retained,
+        (recipient.x_only_public_key().0.serialize().to_vec(), 1)
+    );
+    let audit: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM organization_audit WHERE domain=$1 ORDER BY recorded_at",
+    )
+    .bind(DOMAIN)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for action in [
+        "proof_verified",
+        "admin_granted",
+        "recipient_accepted",
+        "proof_lost",
+        "recipient_revoked",
+    ] {
+        assert!(audit.iter().any(|entry| entry == action));
+    }
+}
