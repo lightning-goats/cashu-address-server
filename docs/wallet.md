@@ -12,7 +12,7 @@
 | Lightning | Paste the Lightning address or scan its Lightning QR in a compatible wallet. Review the amount and pay the invoice. | Check the private inbox for settlement and issuance, then the wallet for receipt and net sats. |
 | Nostr zap | Use a client that sends NIP-57 zaps to the CAS address. Review the target and amount before paying. | Verify the zap receipt in the client and check the locked ecash in the wallet. |
 | Direct Cashu | In a compatible Cashu wallet, scan or paste the direct request from the public page. Review the mint and send from that mint. | The wallets handle delivery and redemption directly. Look for it in the receiving wallet. CAS inbox, reports and webhooks have no record of that transfer. |
-| NIP-61 nutzap | Use a NIP-61 client for a recipient whose signed kind 10019 lists the mint and receiving key. The client sends a public kind 9321 event with locked ecash. | Use a compatible client that holds the matching nutzap spending key. CAS can show opted-in receiving details. Client interoperability remains pending. [NIP-61](https://github.com/nostr-protocol/nips/blob/master/61.md) |
+| NIP-61 nutzap | Use a NIP-61 client for a recipient whose signed kind 10019 lists the mint and receiving key. The client sends a public kind 9321 event with locked ecash. | Use a compatible client that holds the matching nutzap spending key. The NDK fixture records which wallet and mint versions redeemed successfully. [Protocol test evidence](protocol-tests.md#nip-61-client-run-with-a-disposable-relay-and-mint) |
 
 Mint input fees and proof denominations can reduce net sats. A relay acknowledgment records acceptance by the relay. A proof marked spent records consumption by the mint. The wallet history shows what arrived on the device.
 

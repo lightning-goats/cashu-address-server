@@ -1,6 +1,7 @@
 """Pay fixture invoices, restore blinded promises, decrypt gifts and redeem."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -224,6 +225,7 @@ def run(support):
                 alice, bob = PrivateKey(), PrivateKey()
                 alice_transport, bob_transport = PrivateKey(), PrivateKey()
                 hashes = set()
+                wallet_funds = []
                 for recipient, wrong, transport, other_transport in [
                     (alice, bob, alice_transport, bob_transport),
                     (bob, alice, bob_transport, alice_transport),
@@ -233,10 +235,19 @@ def run(support):
                         mint, reserve, root, recipient, transport, other_transport, keyset, keys, support,
                     )
                     hashes.add(payment_hash)
-                    funds = redeem(mint, keyset, keys, proofs, recipient, wrong, NET)
+                    wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, wrong, NET))
                 assert len(hashes) == 3
                 assert reserve.pay_attempts == 0
-                pay_direct(mint, reserve, keyset, keys, funds, support)
+                pay_direct(mint, reserve, keyset, keys, wallet_funds[-1], support)
+                if os.environ.get("CAS_TEST_NDK_NUTZAP") == "yes":
+                    receives_before = reserve.receives.copy()
+                    subprocess.run(
+                        ["bun", "nutzap.mjs"], cwd=Path(__file__).resolve().parent / "ndk",
+                        check=True, text=True, timeout=30,
+                        input=json.dumps({"socket": str(root / "mint.sock"), "funds": wallet_funds[0]}),
+                    )
+                    assert all(wallet_state(mint, item) == "SPENT" for item in wallet_funds[0])
+                    assert reserve.receives == receives_before and reserve.pay_attempts == 0
             finally:
                 mint.close()
                 process.terminate()
