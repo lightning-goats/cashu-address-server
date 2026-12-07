@@ -51,6 +51,10 @@ Use the three-argument harness command below to repeat this check. The edge is
 loopback HTTP and the mint API fixture uses mTLS. Stock phones, public relays,
 the live HOME mint and lg1 host isolation require separate acceptance.
 
+The GitHub Actions job `native-mint` fetches the same two upstream revisions,
+applies their pinned patches, and runs the three-argument fixture. It uses
+CPython 3.11.14 and Poetry 2.3.2 with the patched lockfile.
+
 ## NIP-61 client run with a disposable relay and mint
 
 NDK 2.18.1 and NDK Wallet 0.7.1 signed, published, and independently retrieved a kind 10019 preference and a kind 9321 nutzap over a local WebSocket relay. The sender used cashu-ts 3.7.2 to swap 14 sats of existing Cashu into 13 sats locked to the separately advertised recipient key. The client verified the mint's DLEQ proofs. NDK Wallet's monitor skipped the swap before the key was present, then credited 12 sats after the mint fee and suppressed reprocessing. NUT-07 returned spent for the original proofs. The mint and reserve fixture observed no additional Lightning invoice or reserve payment.
