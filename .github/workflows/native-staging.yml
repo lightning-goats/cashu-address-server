@@ -1,0 +1,33 @@
+name: Native systemd staging
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/native-staging.yml
+      - tools/ingress/test-systemd-runtime.sh
+      - deploy/native/**
+      - migrations/**
+      - src/main.rs
+      - src/web.rs
+      - src/enrollment.rs
+
+permissions:
+  contents: read
+
+jobs:
+  systemd-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Prepare native binary and PostgreSQL
+        run: |
+          if [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          cargo build --locked --bin cashu-address-server
+      - name: Run the packaged migration and web units
+        run: bash tools/ingress/test-systemd-runtime.sh target/debug/cashu-address-server /usr/lib/postgresql/16/bin

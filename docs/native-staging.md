@@ -213,14 +213,18 @@ operation and original proof set.
   restrictions and application behavior using disposable PostgreSQL.
 - `tools/ingress/test-units.sh` validates service, timer, and slice syntax
   with an existing executable.
+- The hosted `Native systemd staging` workflow installs the tracked migration
+  and web units on a disposable Ubuntu VM. It uses a separate PostgreSQL
+  socket with the tracked peer rules and checks schema migration, credential
+  loading, challenge creation, restricted socket access, restart and cleanup.
 - `tools/ingress/test-socket-acl.sh` starts the native edge twice using
   disposable numeric identities. It checks that the proxy's supplementary
   group connects to the mode-0660 socket without write access to the socket
   directory, an unrelated identity is denied, and the server refuses a
   group-writable directory. The fixture requires noninteractive sudo for
   temporary directory ownership and to drop privileges with `setpriv`.
-  The real unit manager, host identities, boot ordering, and egress policy
-  still require staging on the intended hosts.
+  Effective ingress, host identities, boot ordering, and egress policy still
+  require staging on the intended hosts.
 - The PostgreSQL roles and Nginx includes are templates for the operators'
   effective configuration. Stage and verify actual role grants, lease
   processing and proxy access using fixture credentials before enabling payment
