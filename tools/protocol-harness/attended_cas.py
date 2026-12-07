@@ -58,6 +58,8 @@ def start_cas(stack, binary, pg_bin, adapter, mint, edge, origin, mint_url, rela
         "CAS_MINT_URL": mint_url,
         "CAS_APPROVED_RELAYS": relay,
     }
+    if smoke:
+        environment["CAS_DB_MAX_CONNECTIONS"] = "1"
     subprocess.run(
         [binary, "migrate"], env={**environment, "CAS_DB_USER": "cas_migrate"}, check=True,
     )
@@ -154,9 +156,15 @@ def rehearse(edge, adapter, processes):
     with unix_client(edge) as client:
         account = signed_post(client, owner, "/api/v1/account/challenge", {
             "wallet_request": locked, "expected_version": 0, "disclose_direct_request": False,
+            "profile": {"visible": True, "publish_nip05": False, "display_name": "Fixture recipient",
+                        "about": "", "website": ""},
         })
         name, _, domain = account["address"].partition("@")
         assert name and domain == "addresses.example.com" and account["route_version"] == 1
+        profile = client.get(f"/api/v1/address/{name}")
+        assert profile.is_success and profile.json()["display_name"] == "Fixture recipient", (
+            "signed public profile did not resolve"
+        )
         discovery = client.get(f"/.well-known/lnurlp/{name}").json()
         callback = urlsplit(discovery["callback"])
         assert discovery["tag"] == "payRequest" and callback.hostname == domain
@@ -183,6 +191,25 @@ def rehearse(edge, adapter, processes):
 
         wait_for(issued, processes, "two settled and issued payments", timeout=60)
     report(signed_enrollment=True, distinct_fixture_invoices=2, issued_inbox_payments=2, amount_msat=15000)
+
+
+def check_pool_ceilings(binary, pg_bin, root):
+    for invalid in ("", "0", "9", "bad"):
+        result = subprocess.run(
+            [binary, "report"], env={**os.environ, "CAS_DB_MAX_CONNECTIONS": invalid},
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 1 and "CAS_DB_MAX_CONNECTIONS" in result.stderr, (
+            "invalid connection limit accepted"
+        )
+    rows = subprocess.check_output(
+        [pg_bin / "psql", "-XAt", "-h", root, "-U", "fixture", "-d", "postgres", "-c",
+         "SELECT usename, count(*) FROM pg_stat_activity WHERE datname = 'cashu_address' "
+         "AND backend_type = 'client backend' GROUP BY usename ORDER BY usename"],
+        text=True,
+    ).splitlines()
+    assert rows == ["cas_claimant|1", "cas_inbox|1", "cas_web|1"], f"unexpected fixture pool counts: {rows}"
+    report(per_process_db_ceiling=1, roles_with_one_connection=len(rows))
 
 
 def endpoint(value, scheme):
@@ -224,19 +251,22 @@ def main():
         if not stat.S_ISDIR(perms) or not perms & stat.S_ISGID or perms & 0o027:
             parser.error("the edge parent must be a restricted setgid directory")
 
+    binary = Path(binary)
+    pg_bin = args.pg_bin.resolve(strict=True)
     with ExitStack() as stack:
-        adapter, mint = stack.enter_context(fixture(Path(support), Path(binary), args.wallet_port))
+        adapter, mint = stack.enter_context(fixture(Path(support), binary, args.wallet_port))
         edge_dir = adapter.root
         if parent is not None:
             edge_dir = Path(stack.enter_context(TemporaryDirectory(prefix="cas-stage-", dir=parent)))
             edge_dir.chmod(0o2750)
         edge = edge_dir / "edge.sock"
         processes = start_cas(
-            stack, Path(binary), args.pg_bin.resolve(strict=True), adapter, mint,
+            stack, binary, pg_bin, adapter, mint,
             edge, args.origin, args.mint, args.relay, args.receipt_relay, smoke,
         )
         if smoke:
             rehearse(edge, adapter, processes)
+            check_pool_ceilings(binary, pg_bin, adapter.root)
         else:
             report(cas_edge_socket=str(edge), wallet_upstream=mint["wallet_upstream"],
                    receipt_signer=bool(args.receipt_relay), settlement="simulated")

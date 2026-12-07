@@ -73,6 +73,27 @@ still require the measured lg1 baseline and benchmark.
    `CAS_EDGE_ENDPOINT=/run/cas-edge/http.sock`. Configure the staged proxy
    to use that exact path.
 
+## Set PostgreSQL connection budgets
+
+Set `CAS_DB_MAX_CONNECTIONS` per service in its environment file. Each native
+process shares one pool across its database-backed features, including web
+enrollment and public pages. Values from 1 to 8 are supported. When the setting
+is absent the limit is 8. An invalid setting prevents database startup.
+
+Before staging on lg1, sum the ceilings of the enabled service instances and
+allow for migrations, reports, and recovery commands they may run alongside.
+Keep capacity for PostgreSQL administration and any other databases on the
+host. Rehearse the selected ceilings with concurrent discovery, callbacks,
+settlement, issuance and inbox access. Inspect `pg_stat_activity` grouped by
+CAS login and check claimant readiness and queue drain under that workload.
+
+If several processes share a login, a per-process ceiling applies to each
+instance. The database owner can enforce an additional aggregate limit for
+that login using PostgreSQL's role connection limit. Coordinate any role limit
+with the processes that need to use the login concurrently, including recovery.
+
+## Stage the independent recovery service
+
 The recovery owner uses `cas-recovery.service` on an independent protected
 host. Place the encrypted records in its systemd state directory with mode 0700.
 Give its private TLS frontend the `cas-recovery-http` group. Verify the

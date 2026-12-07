@@ -79,6 +79,19 @@ libraries from the HOME OS. PostgreSQL and Nginx remain separately managed
 host packages. Verify platform compatibility, staffing and disk headroom
 with the lg1 owner.
 
+On HOME, test the unpacked binary against an isolated PostgreSQL installation
+using the [pinned disposable mint inputs](protocol-tests.md#reproduce).
+
+```sh
+CAS_TEST_CAS_BINARY=/path/to/verified/cashu-address-server \
+  tools/protocol-harness/run.sh --attended-cas-smoke \
+  /path/to/pinned-goats /path/to/pinned-nutshell /path/to/postgres/bin
+```
+
+The smoke test exercises signed enrollment, the public profile, and two
+simulated payments through the binary. It verifies the web, claimant and
+inbox session counts with a one-connection ceiling per process.
+
 For upgrades compare the packaged migrations against the staging database's
 `_sqlx_migrations` history, then use the explicit migration unit. Record the
 resulting ordered history and checksums. Before staging an upgrade, identify
