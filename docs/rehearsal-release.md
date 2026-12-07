@@ -1,5 +1,8 @@
 # Rehearsal release notes and verification
 
+The bundle includes the browser dependencies' attribution and license notices
+under `web/vendor`. [Browser provenance](../web/vendor/ORIGINS.md)
+
 This pre-release packages the native executable, ordered migrations, systemd
 templates, scoped PostgreSQL roles, the ingress manifest renderer, and operator
 documentation. It includes the personal payment flow, recipient-locked proof
