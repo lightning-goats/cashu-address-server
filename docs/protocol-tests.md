@@ -57,7 +57,12 @@ failed attempts, the breaker refuses a fourth without contacting the mint.
 An exact signed zap retry still returns its stored invoice. The public
 payment page and signed inbox list still work, and there is no issuance
 before CAS observes settlement. Once the adapter responds again, the claimant
-reconciles all three invoices through its regular polling schedule. The
+reconciles all three invoices through its regular polling schedule. During
+the outage, one recipient signs a route replacement with a new spending key,
+transport key, and request ID. Both of their outstanding payments still
+arrive at their original transport and request ID. The replacement wallet
+cannot decrypt either delivery, and Nutshell rejects its spending key for
+both proof sets before the original key redeems them. The
 test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint

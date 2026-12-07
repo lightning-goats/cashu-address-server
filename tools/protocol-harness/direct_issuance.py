@@ -208,7 +208,7 @@ def recover_portable_file(root, proofs):
     return json.loads(base64.urlsafe_b64decode(restored.removeprefix("cashuA")))["token"][0]["proofs"]
 
 
-def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net, replayed=None):
+def redeem(mint, keyset, keys, proofs, recipient, wrong_recipients, net, replayed=None):
     def inputs(key, selected):
         return [
             {**item, "witness": json.dumps({
@@ -219,9 +219,10 @@ def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net, replayed
 
     amounts = [1 << bit for bit in range(net.bit_length()) if net & (1 << bit)]
     outputs, material = new_outputs(keyset, amounts)
-    request = {"inputs": inputs(wrong_recipient, proofs), "outputs": encode_outputs(outputs)}
-    expect(mint.post(REDEEM_PATH, json=request), 400)
-    assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
+    request = {"outputs": encode_outputs(outputs)}
+    for wrong_recipient in wrong_recipients:
+        expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(wrong_recipient, proofs)}), 400)
+        assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
     result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient, proofs)}))
     assert sum(item["amount"] for item in result["signatures"]) == net
     assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
@@ -274,7 +275,7 @@ def pay_direct(mint, reserve, keyset, keys, funds, support):
             PrivateKey.from_hex(dleq["e"]), PrivateKey.from_hex(dleq["s"]),
             PublicKey(bytes.fromhex(keys[str(item["amount"])])),
         )
-    redeem(mint, keyset, keys, received, recipient, PrivateKey(), 12)
+    redeem(mint, keyset, keys, received, recipient, [PrivateKey()], 12)
     assert reserve.receives == receives_before and reserve.pay_attempts == 0
 
 
@@ -307,7 +308,7 @@ def run(support):
                     hashes.add(payment_hash)
                     if index == 0:
                         proofs = recover_portable_file(root, proofs)
-                    wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, wrong, NET, replayed))
+                    wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, [wrong], NET, replayed))
                 assert len(hashes) == 3
                 assert reserve.pay_attempts == 0
                 pay_direct(mint, reserve, keyset, keys, wallet_funds[-1], support)

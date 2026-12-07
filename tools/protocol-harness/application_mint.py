@@ -312,12 +312,12 @@ def run(support, test_binary, pg_bin):
             assert request["kind"] == 9734 and tags["P"] == request["pubkey"]
             for payment in payments:
                 recipient = PrivateKey(bytes.fromhex(payment["recipient"]))
-                wrong = PrivateKey(bytes.fromhex(payment["wrong"]))
+                wrong = [PrivateKey(bytes.fromhex(key)) for key in payment["wrong"]]
                 proofs = payment["proofs"]
                 assert sum(proof["amount"] for proof in proofs) == FACE
                 redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, NET)
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
-    print("Native CAS delivered three 15-sat payments to two recipients; disposable Nutshell redeemed 14 sats per payment with the right keys only.")
+    print("Disposable Nutshell rejected the replacement wallet key for both outstanding payments and redeemed 14 sats per payment with the original keys.")
 
 
 if __name__ == "__main__":
