@@ -257,9 +257,13 @@ class Adapter(BaseHTTPRequestHandler):
         assert (server.root / "journal" / f"{operation}.json").is_file()
         if server.lost_journal_ack is not None and operation == server.lost_journal_ack[0]:
             assert (server.root / "journal-ack-restored").is_file()
-        if operation in server.quotes:
-            prior, quote = server.quotes[operation]
-            return (quote, 200) if prior == original else ({}, 409)
+        prior = server.quotes.get(operation)
+        if prior is not None:
+            if prior[0] != original:
+                return {}, 409
+            if operation != server.lost_mint_quote:
+                return prior[1], 200
+        receives_before = len(server.reserve.receives)
         quote = expect(server.mint.post(QUOTE_PATH, json={
             "request_id": operation, **{key: original[key] for key in ("amount_sat", "description_hash", "claim_pubkey")},
         }, headers={"Authorization": "Bearer " + PROJECT_TOKEN}))
@@ -270,7 +274,18 @@ class Adapter(BaseHTTPRequestHandler):
             "payment_hash": signed.payment_hash, "claim_pubkey": quote["pubkey"],
             "commitment": hashlib.sha256(b"cas-mint-quote-v1" + raw).hexdigest(),
         }
+        if prior is not None:
+            assert prior[1] == response, "mint returned a different quote after the lost reply"
+            assert len(server.reserve.receives) == receives_before
+            (server.root / "mint-quote-restored").touch()
+            return response, 200
         server.quotes[operation] = original, response
+        drop = server.root / "drop-mint-quote"
+        if drop.is_file() and original["description_hash"] == drop.read_text():
+            assert server.lost_mint_quote is None
+            server.lost_mint_quote = operation
+            (server.root / "mint-quote-reply-dropped").touch()
+            return None, None
         return response, 200
 
 
@@ -389,6 +404,7 @@ def run(support, test_binary, pg_bin):
             server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
             server.lost_issuance_reply = None
             server.lost_journal_ack = None
+            server.lost_mint_quote = None
             server.disconnected_requests = 0
             with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
                               base_url="http://journal", timeout=5) as journal, background(server):
