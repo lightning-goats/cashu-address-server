@@ -18,10 +18,17 @@ runtime=/run/cas-edge
 socket="$runtime/http.sock"
 
 for path in "$app" "$config" "$runtime"; do
-    [[ ! -e "$path" && ! -L "$path" ]]
+    if [[ -e "$path" || -L "$path" ]]; then
+        echo "Fixture path already exists: $path" >&2
+        exit 1
+    fi
 done
 for unit in cas-migrate.service cas-web.service cas.slice; do
-    [[ "$(systemctl show -p LoadState --value "$unit")" == not-found ]]
+    # systemd can synthesize an empty slice when queried by name.
+    if systemctl cat "$unit" >/dev/null 2>&1 || systemctl is-active --quiet "$unit"; then
+        echo "Fixture unit already exists: $unit" >&2
+        exit 1
+    fi
 done
 root=$(sudo -n mktemp -d /run/cas-systemd.XXXXXXXX)
 sudo -n chown "$(id -u):$(id -g)" "$root"
