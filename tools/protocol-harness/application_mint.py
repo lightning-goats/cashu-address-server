@@ -26,6 +26,25 @@ from mint_acceptance import Fixture, PROJECT_TOKEN, TEST_SIGNER, expect, start_m
 PROJECT = Path(__file__).resolve().parents[2]
 PRIVATE = "/private/cas/v1/"
 SHORT_EXPIRY_SECONDS = 10
+KEYSET_INACTIVE = 12002
+
+# Installed only into the copied mint launcher on the disposable Unix socket.
+KEYSET_CONTROL = """
+from cashu.core.base import Unit
+
+@app.post("/fixture/rotate-keyset")
+async def fixture_rotate_keyset():
+    keyset = await ledger.rotate_next_keyset(Unit.sat, input_fee_ppk=int(os.environ["MINT_INPUT_FEE_PPK"]))
+    return {"id": keyset.id}
+
+@app.post("/fixture/restore-keyset/{keyset_id}")
+async def fixture_restore_keyset(keyset_id: str):
+    for keyset in ledger.keysets.values():
+        if keyset.unit == Unit.sat:
+            keyset.active = keyset.id == keyset_id
+            await ledger.crud.update_keyset(keyset=keyset, db=ledger.db)
+    return {"id": keyset_id}
+"""
 
 
 def short_first_payment_invoice():
@@ -131,8 +150,8 @@ class Adapter(BaseHTTPRequestHandler):
                 "Authorization": server.journal_authorization, "Content-Type": "application/json",
             })
             return response.json(), response.status_code
-        if self.path in (PRIVATE + "keysets/active", PRIVATE + "keysets/" + server.keyset):
-            return {"id": server.keyset, "unit": "sat", "input_fee_ppk": FEE_PPK, "keys": server.keys}, 200
+        if self.path.startswith(PRIVATE + "keysets/"):
+            return self.keyset()
         if not self.path.startswith(PRIVATE + "quotes/"):
             return {}, 404
 
@@ -156,10 +175,41 @@ class Adapter(BaseHTTPRequestHandler):
         if self.command == "PUT" and action == "issuance":
             claim = json.loads(raw)
             assert claim["outputs"] == original["outputs"]
-            issued = expect(mint.post("/v1/mint/bolt11", json={**claim, "quote": quote["quote"]}))
+            response = mint.post("/v1/mint/bolt11", json={**claim, "quote": quote["quote"]})
+            if response.status_code == 400 and response.json().get("code") == KEYSET_INACTIVE:
+                assert (server.root / "rotate-keyset").is_file()
+                assert not (server.root / "restore-keyset").is_file()
+                (server.root / "inactive-keyset-rejected").touch()
+                return {}, 503
+            issued = expect(response)
             server.issued.append(operation)
             return {"outputs": claim["outputs"], "signatures": issued["signatures"]}, 200
         return {}, 404
+
+    def keyset(self):
+        server = self.server
+        mint = server.mint
+        rotate = server.root / "rotate-keyset"
+        rotated = server.root / "rotated-keyset"
+        restore = server.root / "restore-keyset"
+        restored = server.root / "restored-keyset"
+        if rotate.is_file() and not rotated.exists():
+            replacement = expect(mint.post("/fixture/rotate-keyset"))["id"]
+            assert replacement != server.keyset
+            rotated.write_text(replacement)
+        if restore.is_file() and not restored.exists():
+            assert rotated.is_file()
+            assert expect(mint.post(f"/fixture/restore-keyset/{server.keyset}"))["id"] == server.keyset
+            restored.touch()
+        path = self.path.removeprefix(PRIVATE + "keysets/")
+        if path == "active":
+            keyset = expect(mint.get("/v1/keys"))["keysets"][0]
+            expected = rotated.read_text() if rotated.is_file() and not restored.is_file() else server.keyset
+            assert keyset["id"] == expected
+        else:
+            assert path == server.keyset
+            keyset = expect(mint.get(f"/v1/keys/{path}"))["keysets"][0]
+        return {name: keyset[name] for name in ("id", "unit", "input_fee_ppk", "keys")}, 200
 
     def create_quote(self, operation, raw):
         server = self.server
@@ -263,6 +313,11 @@ def run(support, test_binary, pg_bin):
         original = source.read_text()
         assert original.count(old) == 1
         source.write_text(original.replace(old, new))
+    launcher = support / "lg_mint.py"
+    original = launcher.read_text()
+    entrypoint = 'if __name__ == "__main__":'
+    assert original.count(entrypoint) == 1
+    launcher.write_text(original.replace(entrypoint, KEYSET_CONTROL + "\n\n" + entrypoint))
     with TemporaryDirectory(prefix="cas-mint-") as raw, ExitStack() as stack:
         root = Path(raw)
         (root / "journal").mkdir(mode=0o700)
