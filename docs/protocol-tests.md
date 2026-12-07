@@ -142,6 +142,11 @@ the original Nutshell quote and settlement. The restored claimant recovers
 the original promises through NUT-09. The new private gift decrypts to
 the original proofs and the recreated zap receipt keeps its original
 event ID. The original and recovered publications use isolated test sinks.
+The receipt publishers connect as `cas_signer` in both databases using the
+deployment grants. The test checks that the role cannot read delivery
+observations. It still signs both original settled zaps, records relay
+acknowledgments, completes the jobs and reproduces the original receipt ID
+after restore.
 
 The fixture relay evicts an acknowledged event and the database fixture
 advances that payment's refresh schedule by eight days. The native delivery

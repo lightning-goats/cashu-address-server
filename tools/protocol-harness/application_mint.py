@@ -340,6 +340,9 @@ def disposable_postgres(root, binaries):
                     "-o", f"-c listen_addresses='' -c unix_socket_directories='{root}'"],
                    check=True, stdout=subprocess.DEVNULL)
     try:
+        subprocess.run([binaries / "psql", "-X", "-q", "-h", root, "-U", "fixture",
+                        "-d", "postgres", "-f", PROJECT / "deploy/native/create-db.sql"],
+                       check=True, stdout=subprocess.DEVNULL)
         yield f"postgresql://fixture@localhost/postgres?host={root}"
     finally:
         subprocess.run([pg_ctl, "-D", data, "-m", "immediate", "-w", "stop"],

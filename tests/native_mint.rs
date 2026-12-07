@@ -42,6 +42,42 @@ const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
 
+async fn receipt_signer_pool(admin: &PgPool) -> PgPool {
+    let options = admin.connect_options();
+    let psql = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap()).join("psql");
+    assert!(
+        Command::new(psql)
+            .arg("-h")
+            .arg(options.get_socket().expect("disposable PostgreSQL socket"))
+            .args([
+                "-X",
+                "-q",
+                "-U",
+                options.get_username(),
+                "-d",
+                options.get_database().unwrap(),
+                "-f",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/native/roles.sql"),
+            ])
+            .env("PGOPTIONS", "-c client_min_messages=warning")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let pool = PgPool::connect_with(options.as_ref().clone().username("cas_signer"))
+        .await
+        .unwrap();
+    let blocked = sqlx::query("SELECT operation FROM personal_delivery_observation LIMIT 1")
+        .fetch_optional(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        blocked.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
+    );
+    pool
+}
+
 async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
     let binaries = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap());
     let snapshot = root.join("before-payments.dump");
@@ -993,8 +1029,9 @@ async fn native_application_against_disposable_mint() {
         delivered.clone(),
     )
     .unwrap();
+    let signer_db = receipt_signer_pool(&pool).await;
     let signer = Publisher::new(
-        pool.clone(),
+        signer_db.clone(),
         "addresses.example.com".into(),
         receipt_key_material,
         receipt_signer.clone(),
@@ -1035,6 +1072,16 @@ async fn native_application_against_disposable_mint() {
         assert!(signer.run_one().await.unwrap());
     }
     assert!(!signer.run_one().await.unwrap());
+    let acknowledged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_publication_relay r
+         JOIN personal_payment_job j USING (operation, kind)
+         WHERE r.kind = 'zap_receipt' AND r.acknowledged_at IS NOT NULL AND j.finished_at IS NOT NULL",
+    )
+    .fetch_one(&signer_db)
+    .await
+    .unwrap();
+    assert_eq!(acknowledged, i64::try_from(zaps.len()).unwrap());
+    println!("The restricted receipt signer persisted and acknowledged both settled zap receipts.");
     let receipts = receipts.received.lock().unwrap().clone();
     assert_eq!(receipts.len(), zaps.len());
     assert!(receipts.iter().all(|receipt| {
@@ -1180,7 +1227,7 @@ async fn native_application_against_disposable_mint() {
     )
     .unwrap();
     let restored_receipts = Publisher::new(
-        restored_db.clone(),
+        receipt_signer_pool(&restored_db).await,
         "addresses.example.com".into(),
         PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
         receipt_signer.clone(),

@@ -1,9 +1,11 @@
 """Disposable HTTPS fixture verifying certificate and token roles."""
 import hmac
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import ssl
+import socket
 import sys
 
 root = Path(sys.argv[1])
@@ -19,6 +21,25 @@ class Server(BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
+        journal = root / "journal-socket"
+        if self.path == "/private/cas/v1/recovery/ready" and journal.is_file():
+            if not self.authorized("journal", "journal-token"):
+                self.send_error(403)
+                return
+            connection = HTTPConnection("journal", timeout=3)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+                stream.settimeout(3)
+                stream.connect(journal.read_text().strip())
+                connection.sock = stream
+                connection.request("GET", self.path, headers={
+                    "Authorization": self.headers["Authorization"],
+                })
+                with connection.getresponse() as response:
+                    if response.status == 200:
+                        self.send_json(json.load(response))
+                    else:
+                        self.send_error(response.status)
+            return
         if self.path == f"/private/cas/v1/quotes/{operation}/recovery":
             if not self.authorized("recovery", "recovery-token"):
                 self.send_error(403)
