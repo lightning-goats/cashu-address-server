@@ -1101,11 +1101,44 @@ async fn native_application_against_disposable_mint() {
     )
     .unwrap();
     for (zap, (invoice, _)) in zaps.iter().zip(&invoices[2..]) {
-        assert!(receipts.as_array().unwrap().iter().any(|receipt| {
-            let tags = receipt["tags"].as_array().unwrap();
-            tags.contains(&json!(["description", zap]))
-                && tags.contains(&json!(["bolt11", invoice]))
-        }));
+        let matching = receipts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|receipt| {
+                let tags = receipt["tags"].as_array().unwrap();
+                tags.contains(&json!(["description", zap]))
+                    && tags.contains(&json!(["bolt11", invoice]))
+            })
+            .expect("matching zap receipt");
+        if let Some(observer) = std::env::var_os("CAS_TEST_ZAP_OBSERVER") {
+            let mut child = Command::new(observer)
+                .arg("verify")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(
+                child.stdin.take().unwrap(),
+                &json!({
+                    "expected": {
+                        "recipient": payee, "signer": receipt_signer.public_key(),
+                        "amount_msat": ZAP_MSAT, "invoice": invoice, "request": zap
+                    },
+                    "receipt": matching
+                }),
+            )
+            .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "independent staging zap verification failed"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                json!({"zap_receipt":"verified","amount_msat":ZAP_MSAT,"preimage_verified":false})
+            );
+        }
     }
     let mut gifts = delivered.received.lock().unwrap().clone();
     let repeated: Vec<_> = gifts

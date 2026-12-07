@@ -21,6 +21,7 @@ jobs:
       - run: node tools/recovery/test.mjs
       - run: cargo test --locked --example staging_receipt
       - run: cargo test --locked --example staging_relay
+      - run: cargo test --locked --example staging_zap
       - run: python3 -m unittest discover -s tools/benchmark
       - run: tools/postgres/test.sh /usr/lib/postgresql/16/bin
       - name: Test journal sync failures
