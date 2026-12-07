@@ -26,6 +26,11 @@ macro_rules! asset {
 asset!(stylesheet, "../web/site.css", "text/css; charset=utf-8");
 asset!(script, "../web/site.js", "text/javascript; charset=utf-8");
 asset!(
+    recovery_file,
+    "../web/recovery-file.mjs",
+    "text/javascript; charset=utf-8"
+);
+asset!(
     encoder,
     "../web/vendor/qrcode.js",
     "text/javascript; charset=utf-8"
@@ -41,8 +46,10 @@ pub fn router() -> Router {
         .route("/cas", get(document))
         .route("/cas/setup", get(document))
         .route("/cas/inbox", get(document))
+        .route("/cas/recovery", get(document))
         .route("/cas/assets/site.css", get(stylesheet))
         .route("/cas/assets/site.js", get(script))
+        .route("/cas/assets/recovery.mjs", get(recovery_file))
         .route("/cas/assets/qrcode.js", get(encoder))
         .route("/cas/assets/jsQR.js", get(scanner))
 }

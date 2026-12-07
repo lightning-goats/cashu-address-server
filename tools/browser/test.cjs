@@ -149,13 +149,16 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
 
         const operation = "00000000-0000-4000-8000-000000000123";
+        const recoveryToken = "cashuA" + Buffer.from(JSON.stringify({token: [{mint: "https://mint.example.com", proofs: [
+            {id: "fixture", amount: 3, secret: "synthetic-recovery-proof", C: "synthetic-signature"},
+        ]}], unit: "sat"})).toString("base64url");
         const inboxFixture = origin + "/api/v1/inbox**";
         await page.route(inboxFixture, async (route) => {
             const req = route.request();
             const path = new URL(req.url()).pathname;
             if (path.endsWith("/challenge")) {
                 const {action} = req.postDataJSON();
-                const suffix = action === "list" ? "" : "/retarget";
+                const suffix = action === "list" ? "" : "/" + action;
                 await route.fulfill({json: {sign_url: origin + "/api/v1/inbox" + suffix + "?challenge=" + "C".repeat(43)}});
             } else if (path.endsWith("/retarget")) {
                 const signature = (name) => JSON.parse(Buffer.from(req.headers()[name].slice(6), "base64"));
@@ -168,6 +171,9 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 assert.notEqual(owner.pubkey, transport.pubkey);
                 assert.deepEqual(req.postDataJSON(), {operation, wallet_request: request});
                 await route.fulfill({json: {refresh_scheduled: true}});
+            } else if (path.endsWith("/export")) {
+                assert.deepEqual(req.postDataJSON(), {operation});
+                await route.fulfill({json: {token: recoveryToken, sats: 3}});
             } else {
                 await route.fulfill({json: {retarget_enabled: true, payments: [{operation, amount_msat: 3000,
                     created_unix: 1900000000, issued: true, proof_state: "unspent", relay_acknowledgments: 0}]}});
@@ -186,7 +192,48 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await signTransport.click();
         await page.getByRole("status").filter({hasText: "Delivery to the verified inbox is scheduled"}).waitFor();
         await page.evaluate(() => { window.nostr.signEvent = window.fixtureOriginalSigner; });
+        await page.getByRole("button", {name: "Export unspent ecash"}).click();
+        const downloadEvent = page.waitForEvent("download");
+        await page.getByRole("button", {name: "Download encrypted file"}).click();
+        const download = await downloadEvent;
+        assert.equal(download.suggestedFilename(), "cashu-recovery.casecash");
+        const encryptedFile = fs.readFileSync(await download.path());
+        assert.equal(encryptedFile.subarray(0, 8).toString(), "CASREC1\n");
+        assert.equal(encryptedFile.includes(recoveryToken), false);
+        const displayedCode = page.getByLabel("New recovery code");
+        const recoveryCode = await displayedCode.inputValue();
+        assert.match(recoveryCode, /^casrk1_[A-Za-z0-9_-]{43}$/);
+        await page.getByRole("button", {name: "Clear token"}).click();
+        assert.equal(await displayedCode.inputValue(), "");
         await page.unroute(inboxFixture);
+
+        await page.goto(origin + "/cas/recovery");
+        await page.getByRole("heading", {name: "Open a Cashu recovery file"}).waitFor();
+        const recoveryRequests = [];
+        const track = (req) => recoveryRequests.push(req.url());
+        page.on("request", track);
+        await context.setOffline(true);
+        try {
+            await page.getByLabel("Encrypted recovery file").setInputFiles({
+                name: "cashu-recovery.casecash", mimeType: "application/octet-stream", buffer: encryptedFile,
+            });
+            const code = page.getByLabel("Saved recovery code");
+            await code.fill("casrk1_" + randomBytes(32).toString("base64url"));
+            await page.getByRole("button", {name: "Open recovery file", exact: true}).click();
+            await page.getByRole("status").filter({hasText: "recovery code does not match"}).waitFor();
+            await code.fill(recoveryCode);
+            await page.getByRole("button", {name: "Open recovery file", exact: true}).click();
+            await page.getByRole("status").filter({hasText: "Recovery file opened"}).waitFor();
+            const restoredToken = page.getByLabel("Recovered Cashu token");
+            assert.equal(await restoredToken.inputValue(), recoveryToken);
+            assert.equal(await code.inputValue(), "");
+            await page.getByRole("button", {name: "Clear recovery details"}).click();
+            assert.equal(await restoredToken.inputValue(), "");
+            assert.deepEqual(recoveryRequests, []);
+        } finally {
+            page.off("request", track);
+            await context.setOffline(false);
+        }
 
         await page.goto(origin + "/cas/setup");
         await page.getByText("Nutzap receiving details", {exact: true}).click();
@@ -379,7 +426,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Revoke automation token"}).click();
         await page.getByRole("status").filter({hasText: "Automation token revoked"}).waitFor();
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed wallet setup, profile update export and nutzap disclosure. Synthetic responses covered profile lookup, Creator and Organization controls.");
+        console.log("Chromium verified signed wallet setup, profile update export and nutzap disclosure. Synthetic responses covered encrypted inbox export, offline recovery, profile lookup, Creator and Organization controls.");
     } finally {
         await browser.close();
     }

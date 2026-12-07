@@ -71,6 +71,8 @@ check '/.well-known/lnurlp/unknown-cas-name' cas
 check '/lnurlp/new-name/callback?amount=6000&nostr=%7b%22e%22%3a%22A%2Bb%2525%22%7d' cas
 check '/.well-known/nostr.json?name=fixture-identity' cas
 check '/@new-name' cas
+check '/cas/recovery' cas
+check '/cas/assets/recovery.mjs' cas
 [[ "$(curl --noproxy '*' -sSI -o /dev/null -w '%{http_code}' "$base/lnurlp/new-name/callback?amount=6000&nostr=sentinel")" == 405 ]]
 [[ "$(curl --noproxy '*' -fsS "$base/untouched")" == site ]]
 kill "$cas_pid"

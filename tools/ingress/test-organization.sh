@@ -93,6 +93,10 @@ for _ in {1..50}; do
 done
 "${request[@]}" -f "$origin$callback" |
     jq -e --arg domain "$domain" --arg callback "$callback" '.path == $callback and .host == $domain and .scheme == "https"' > /dev/null
+for path in /cas/recovery /cas/assets/recovery.mjs; do
+    "${request[@]}" -f "$origin$path" |
+        jq -e --arg path "$path" '.path == $path and .scheme == "https"' > /dev/null
+done
 [[ "$("${request[@]}" -I -o /dev/null -w '%{http_code}' "$origin$callback")" == 405 ]]
 [[ "$("${request[@]}" -H 'Host: alternate.example.test' -o /dev/null -w '%{http_code}' "$origin$callback")" == 421 ]]
 [[ "$("${request[@]}" -o /dev/null -w '%{http_code}' "$origin/api/v1/organization/begin")" == 404 ]]

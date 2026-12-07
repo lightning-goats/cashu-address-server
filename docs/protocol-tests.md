@@ -10,6 +10,7 @@
 | Delivery and redeem | Node v24.13.0 uses the pinned Goats NIP-17 wrapper and Nostr bundle locally. Only the intended transport key decrypts each gift. The wrong spending key fails. Each right key redeems 14 sats at a fixture fee of 100 sat per thousand inputs. The Rust NUT-07 lookup IDs return ordered unspent states before redemption and spent states after redemption. Trying to spend the same proofs with fresh outputs fails. The reserve fixture observes zero outgoing payment attempts. |
 | Direct same-mint Cashu | CAS adds its mint restriction to the Android builder artifact. Nutshell independently decodes the published request and checks the unchanged request ID, lock and Nostr transport. A sender spends 14 sats of existing proofs in a same-mint swap to make 13 sats of locked outputs. The recipient decrypts the local gift, verifies the DLEQ proofs and redeems 12 sats. A wrong key and a duplicate redemption fail. The reserve fixture observes zero additional invoice creations and outgoing payments during this step. |
 | Offline wallet and relay eviction | A valid wrap is created on a simulated clock eight days before the wallet returns. The wallet's seven-day filter excludes the aged event, then the relay fixture evicts it. The pinned Goats transport wraps the original locked proofs again. An identical retry shares the same event ID and a second fresh wrap has a distinct ID. Both fresh wraps decrypt to the same original proofs and request ID. The disposable mint accepts one 14-sat redemption from the 15-sat proof set and rejects redemption from the duplicate envelope. |
+| Portable encrypted backup | The Web Crypto module encrypts the first issued proof set as a Cashu token. The independent offline Node opener writes the identical token to a private file. Recovered proofs redeem 14 sats with the original key. The mint rejects the wrong key and a duplicate spend. Chromium opens a fixture file with networking disabled, and the recovery tests reject altered files and mismatched codes. |
 
 The mint and reserve use disposable credentials and directories. The LN backend
 simulates settlement. No relay is contacted and neither Android device behavior
@@ -38,6 +39,7 @@ on PATH to regenerate fixtures. Then run these commands from the CAS repository.
 tools/wallet-fixtures/generate.sh /path/to/wallet /path/to/nutshell
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
+node tools/recovery/test.mjs
 tools/postgres/test.sh /path/to/postgresql/bin
 tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
 ```
