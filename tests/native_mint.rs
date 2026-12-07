@@ -560,6 +560,27 @@ async fn native_application_against_disposable_mint() {
     .await
     .unwrap();
     assert_eq!(waiting, 1);
+    let digest = Sha256::digest(zaps[1].as_bytes());
+    fs::write(root.join("drop-mint-quote"), hex::encode(digest)).unwrap();
+    assert_eq!(
+        json_response(
+            replay_client
+                .get(&callback)
+                .query(&[("amount", "15000"), ("nostr", zaps[1].as_str())])
+        )
+        .await,
+        refused
+    );
+    assert!(root.join("mint-quote-reply-dropped").is_file());
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_payment WHERE description_hash = $1
+         AND journal_confirmed_at IS NOT NULL AND invoice IS NULL",
+    )
+    .bind(digest.as_slice())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 1);
     let (first_zap, replayed_zap, second_zap) = tokio::join!(
         payment_invoice(client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
         payment_invoice(replay_client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
@@ -567,6 +588,7 @@ async fn native_application_against_disposable_mint() {
     );
     assert_eq!(first_zap, replayed_zap);
     assert!(root.join("journal-ack-restored").is_file());
+    assert!(root.join("mint-quote-restored").is_file());
     invoices.extend([first_zap, second_zap]);
     let payment_count = invoices.len();
     let recorded: Vec<(i64, i64)> = sqlx::query_as(
@@ -1020,6 +1042,9 @@ async fn native_application_against_disposable_mint() {
     );
     println!(
         "The recovery journal persisted the original record before its acknowledgment was lost. An exact zap retry recovered that acknowledgment before requesting its first mint quote."
+    );
+    println!(
+        "After a second zap lost its mint quote reply, the pinned mint returned the identical BOLT11 on retry without another reserve receive."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();

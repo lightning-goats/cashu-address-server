@@ -46,6 +46,12 @@ reports temporary unavailability and leaves the operation without an
 invoice. Concurrent exact retries reuse the same journal operation, bytes
 and acknowledgment. The bridge requires the recovered acknowledgment before
 accepting the mint quote request.
+For the second zap, the bridge drops the reply after Nutshell has created
+the BOLT11 and recorded the original receive with the reserve. CAS retains
+the journal-confirmed operation without a locally recorded invoice. An
+exact zap retry goes back to the pinned mint endpoint using the same
+operation. The mint returns the identical BOLT11 and creates no additional
+reserve receive.
 The copied mint fixture recognizes the CAS quote prefix so Nutshell can verify
 the original CAS NUT-20 signature. The funding fixture supplies settlement.
 The bridge checks the submitted outputs against the frozen quote. It is only
