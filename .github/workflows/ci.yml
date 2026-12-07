@@ -47,6 +47,8 @@ jobs:
           fi
           tools/ingress/test.sh
           tools/ingress/test-organization.sh
+          cargo build --locked --example staging_relay
+          python3 tools/ingress/test-wallet-staging.py target/debug/examples/staging_relay
 
   native-mint:
     runs-on: ubuntu-24.04
