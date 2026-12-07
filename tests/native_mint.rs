@@ -20,7 +20,7 @@ use cashu_address_server::{
     proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
-    quote::QuoteService,
+    quote::{ProviderError, QuoteError, QuoteService},
     recovery::{self, RecoveryReceiver},
     relay::RelaySink,
     web,
@@ -750,24 +750,57 @@ async fn native_application_against_disposable_mint() {
     assert!(routes.claimant.mint_keyset_available().await);
     assert!(root.join("restored-keyset").is_file());
     fs::write(root.join("drop-issuance-reply"), "").unwrap();
-    assert!(routes.claimant.issue_one().await.is_err());
-    assert!(root.join("issuance-reply-dropped").is_file());
-    assert_eq!(pending_keysets().await, [(0, 0, 4)]);
     let mut issued = 0;
-    for _ in 0..15 {
-        if routes.claimant.issue_one().await.unwrap() {
-            issued += 1;
-            if issued == payment_count {
-                break;
-            }
-        } else {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+    for _ in 0..payment_count {
+        match routes.claimant.issue_one().await {
+            Ok(true) => issued += 1,
+            Err(QuoteError::Provider(ProviderError::Unavailable)) => break,
+            result => panic!("Unexpected issuance result before the dropped reply: {result:?}"),
         }
     }
+    assert!(root.join("issuance-reply-dropped").is_file());
+    assert_eq!(
+        pending_keysets().await,
+        [(0, 0, i64::try_from(payment_count - issued).unwrap())]
+    );
+    let mut partial_held = false;
+    for _ in 0..30 {
+        match routes.claimant.issue_one().await {
+            Ok(true) => {
+                issued += 1;
+                if issued == payment_count {
+                    break;
+                }
+            }
+            Ok(false) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Err(QuoteError::Provider(ProviderError::Malformed)) if !partial_held => {
+                let operation: uuid::Uuid = fs::read_to_string(root.join("partial-restore-sent"))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let held: bool = sqlx::query_scalar(
+                    "SELECT NOT EXISTS (SELECT 1 FROM personal_issuance WHERE operation = $1)
+                     AND NOT EXISTS (SELECT 1 FROM personal_payment_job
+                                     WHERE operation = $1 AND kind = 'private_delivery')",
+                )
+                .bind(operation)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(held);
+                partial_held = true;
+            }
+            Err(error) => panic!("Unexpected issuance retry error: {error:?}"),
+        }
+    }
+    assert!(partial_held);
     assert_eq!(issued, payment_count);
     assert!(!routes.claimant.issue_one().await.unwrap());
     assert!(pending_keysets().await.is_empty());
     assert!(root.join("lost-issuance-restored").is_file());
+    println!(
+        "The claimant rejected a partial NUT-09 response before saving proofs or queueing delivery, then accepted the complete original response."
+    );
     println!(
         "Nutshell accepted an issuance before the bridge dropped its reply. The claimant recovered the same promises through NUT-09 without a second issuance request."
     );
