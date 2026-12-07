@@ -157,6 +157,21 @@
           <ul id="creator-overlay-links" aria-label="Active OBS links"></ul>
         </div>
       </section>
+      <section id="creator-webhooks" hidden>
+        <h2>Settlement webhooks</h2>
+        <p>Send signed notifications for confirmed Lightning settlements on a campaign. Your destination must use HTTPS on a host configured for this deployment.</p>
+        <button id="load-webhooks" type="button">Sign to view deliveries</button>
+        <ul id="webhook-subscriptions" aria-label="Webhook delivery status"></ul>
+        <form id="webhook-form" hidden>
+          <label for="webhook-campaign">Campaign</label>
+          <select id="webhook-campaign"></select>
+          <label for="webhook-destination">HTTPS destination</label>
+          <input id="webhook-destination" type="url" maxlength="1024" autocomplete="off" required>
+          <label class="checkbox"><input id="webhook-amount" type="checkbox"> Include the amount received</label>
+          <p class="muted">Changing this subscription cancels queued deliveries under its previous settings.</p>
+          <button type="submit">Sign to save webhook</button>
+        </form>
+      </section>
     </section>
 
     <section id="overlay" class="stream-overlay" hidden>

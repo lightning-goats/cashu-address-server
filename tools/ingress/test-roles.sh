@@ -69,6 +69,43 @@ deny 'SET ROLE cas_web; SELECT summary FROM cas_operator_summary'
 deny 'SET ROLE cas_member; SELECT encrypted_request FROM wallet_route'
 deny 'SET ROLE cas_member; SELECT invoice FROM personal_payment'
 deny 'SET ROLE cas_member; SELECT encrypted_proofs FROM personal_issuance'
+deny 'SET ROLE cas_member; SELECT body FROM creator_webhook_delivery'
+deny 'SET ROLE cas_webhook; SELECT invoice FROM personal_payment'
+deny 'SET ROLE cas_webhook; UPDATE creator_webhook_delivery SET body = NULL'
+deny 'SET ROLE cas_claimant; SELECT destination FROM creator_webhook_worker_targets'
+[[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_webhook; SELECT count(*) FROM creator_webhook_worker_targets')" == 0 ]]
+psql "${psql_args[@]}" -c "
+    BEGIN;
+    INSERT INTO membership_alias (domain, name, owner, kind)
+    VALUES ('addresses.example.com','fixture-webhook',decode(repeat('11',32),'hex'),'alias');
+    INSERT INTO creator_campaign (domain,name,owner)
+    VALUES ('addresses.example.com','fixture-webhook',decode(repeat('11',32),'hex'));
+    INSERT INTO membership_term (owner,domain,plan,active_until,grace_until,alias_limit)
+    VALUES (decode(repeat('11',32),'hex'),'addresses.example.com','creator',
+        now()+interval '1 day',now()+interval '2 days',1);
+    SET LOCAL ROLE cas_member;
+    INSERT INTO creator_webhook_subscription (id,domain,campaign,owner,destination,share_amount)
+    VALUES ('00000000-0000-4000-8000-000000000010','addresses.example.com','fixture-webhook',
+        decode(repeat('11',32),'hex'),'https://events.example.com/v1',false);
+    RESET ROLE;
+    INSERT INTO personal_payment (operation,domain,name,owner,route_version,mint,amount_msat,keyset_id,redemption_fee,
+        description_hash,journal_key_id,journal_nonce,encrypted_capsule,journal_digest,
+        journal_confirmed_at,quote_id,invoice,payment_hash,invoice_expires_at)
+    SELECT '00000000-0000-4000-8000-000000000011',domain,'fixture-webhook',owner,route_version,mint,amount_msat,
+        keyset_id,redemption_fee,description_hash,journal_key_id,journal_nonce,encrypted_capsule,journal_digest,
+        now(),'fixture-webhook-quote','fixture-webhook-invoice',sha256(convert_to('fixture-webhook','UTF8')),9999999999
+    FROM personal_payment WHERE operation='00000000-0000-4000-8000-000000000002';
+    SET LOCAL ROLE cas_claimant;
+    UPDATE personal_payment SET paid_at = clock_timestamp()
+    WHERE operation='00000000-0000-4000-8000-000000000011';
+    RESET ROLE;
+    SET LOCAL ROLE cas_member;
+    UPDATE creator_webhook_subscription SET revoked_at = clock_timestamp();
+    RESET ROLE;
+    SET LOCAL ROLE cas_webhook;
+    SELECT event_id FROM creator_webhook_delivery WHERE outcome = 'revoked';
+    ROLLBACK;
+" > /dev/null
 deny 'SET ROLE cas_web; SELECT token_digest FROM creator_overlay'
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_member; SELECT count(*) FROM creator_daily_totals')" == 0 ]]
 deny 'SET ROLE cas_member; UPDATE address SET owner = NULL'

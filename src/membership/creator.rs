@@ -129,10 +129,11 @@ impl<M: Merchant> MemberService<M> {
         Ok(serde_json::json!({
             "preferences": preferences, "notices": notices, "campaigns": campaigns,
             "creator_alias_limit": limit, "term": term, "overlays": overlays,
+            "webhooks_enabled": self.webhook_policy.is_some(),
         }))
     }
 
-    async fn creator_limit(
+    pub(super) async fn creator_limit(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: &[u8; 32],

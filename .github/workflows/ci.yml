@@ -20,6 +20,7 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: tools/postgres/test.sh /usr/lib/postgresql/16/bin
       - run: tools/private-tls/test.sh
+      - run: tools/webhook-tls/test.sh
       - name: Test staged Nginx routing
         run: |
           if ! command -v nginx >/dev/null; then

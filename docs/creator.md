@@ -45,6 +45,6 @@ the provider contract in membership.md. For the Creator SKU the checkout
 request adds plan set to creator. Its BOLT11 description hash commits to
 “Cashu Address Creator {operation}”. Member keeps its previous wire format.
 
-Keep Creator admission disabled for public rollout until authenticated webhook
-delivery, operational privacy review, and the real merchant integration are
-verified. This preview does not enable Organization or physical automation.
+Stage [authenticated settlement webhooks](webhooks.md) with the separate sender
+role. Keep public Creator admission disabled until native webhook egress,
+operational privacy review and the real merchant integration are verified.

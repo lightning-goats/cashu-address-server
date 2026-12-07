@@ -33,7 +33,8 @@
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
 - [x] Opt-in signed renewal notices and the Creator preview cover separate prepaid terms, campaign aliases, scoped aggregates and CSV, and revocable OBS goal links. [Creator preview](creator.md)
-- [ ] Verify the provisioned merchant. Complete authenticated Creator webhooks and Organization.
+- [x] Scoped signed settlement webhooks with durable retries, key rotation and revocation are available in the disabled-by-default Creator configuration. [Webhook contract](webhooks.md)
+- [ ] Verify the provisioned merchant and webhook host egress. Complete Organization.
 
 ## Reuse decisions
 

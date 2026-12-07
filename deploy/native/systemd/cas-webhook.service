@@ -1,0 +1,42 @@
+# Optional lg1 service. Scope egress and verify its rules before activation.
+[Unit]
+Description=Cashu Address Server Creator webhook delivery
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=cas_webhook
+EnvironmentFile=/etc/cashu-address/webhook.env
+ExecStart=/opt/cashu-address/current/cashu-address-server webhook
+LoadCredential=webhook-signing-key:/etc/cashu-address/credentials/webhook/webhook-signing-key.der
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+Slice=cas.slice
+
+[Install]
+WantedBy=multi-user.target

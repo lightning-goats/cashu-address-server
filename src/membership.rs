@@ -18,6 +18,7 @@ use crate::{
 
 pub mod creator;
 pub mod http;
+pub mod webhooks;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -224,6 +225,7 @@ pub struct MemberService<M> {
     merchant: M,
     catalog: Catalog,
     creator: Option<Catalog>,
+    webhook_policy: Option<crate::webhook::DestinationPolicy>,
     checkout_origin: Url,
     invoice_key: PublicKey,
     currency: Currency,
@@ -250,6 +252,7 @@ impl<M: Merchant> MemberService<M> {
             merchant,
             catalog,
             creator: None,
+            webhook_policy: None,
             checkout_origin,
             invoice_key,
             currency,
@@ -262,6 +265,11 @@ impl<M: Merchant> MemberService<M> {
         }
         self.creator = Some(catalog);
         Ok(self)
+    }
+
+    pub fn with_webhooks(mut self, policy: crate::webhook::DestinationPolicy) -> Self {
+        self.webhook_policy = Some(policy);
+        self
     }
 
     fn catalog_for(&self, plan: Plan) -> Option<&Catalog> {

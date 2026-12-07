@@ -292,7 +292,7 @@ paths:
               type: object
               required: [action]
               properties:
-                action: {type: string, enum: [open, status, entitlement, alias, preferences, campaign, report, report_csv, overlay_create, overlay_revoke]}
+                action: {type: string, enum: [open, status, entitlement, alias, preferences, campaign, report, report_csv, overlay_create, overlay_revoke, webhooks, webhook, webhook_revoke]}
       responses:
         "200":
           description: Canonical URL to sign
@@ -508,6 +508,64 @@ paths:
           description: Only goal_sats and received_sats
         "404":
           description: Overlay unavailable, expired, disabled or revoked
+  /api/v1/membership/webhooks:
+    post:
+      summary: Read owned subscriptions and bounded delivery counts
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, maxProperties: 0}
+      responses:
+        "200":
+          description: Owned destinations, privacy preferences and queue counters
+  /api/v1/membership/webhook:
+    post:
+      summary: Subscribe an allowed destination to authenticated campaign settlements
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [campaign, destination]
+              properties:
+                campaign: {type: string, maxLength: 63}
+                destination: {type: string, format: uri, maxLength: 1024}
+                share_amount: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Stable subscription ID for identical settings
+        "400":
+          description: Destination or campaign invalid
+        "404":
+          description: Campaign or capability unavailable
+  /api/v1/membership/webhook-revoke:
+    post:
+      summary: Revoke an owned webhook and cancel currently queued deliveries
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Subscription revoked
+        "404":
+          description: Subscription unavailable to the signer
 components:
   schemas:
     MembershipOrder:
