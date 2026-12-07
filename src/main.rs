@@ -3,8 +3,15 @@
 use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCode, sync::Arc};
 
 use cashu_address_server::{
-    enrollment::Enrollment, lnurl, payment::PaymentStore, provider::PrivateHttp,
-    quote::QuoteService, recovery, web,
+    enrollment::Enrollment,
+    lnurl,
+    payment::PaymentStore,
+    provider::PrivateHttp,
+    publication::{PublicationKey, PublicationKind, Publisher},
+    quote::QuoteService,
+    recovery,
+    relay::DirectRelay,
+    web,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::UnixListener;
@@ -32,7 +39,9 @@ async fn run() -> Result<(), &'static str> {
         Some("serve") => serve().await,
         Some("claimant") => claimant().await,
         Some("journal") => journal().await,
-        _ => Err("use the serve, claimant, journal or migrate command"),
+        Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
+        Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
+        _ => Err("use the serve, claimant, journal, deliver, sign-receipts or migrate command"),
     }
 }
 
@@ -81,8 +90,16 @@ async fn claimant() -> Result<(), &'static str> {
         .try_into()
         .map_err(|_| "payment-key must contain 32 bytes")?;
     let key_id = env::var("CAS_PAYMENT_KEY_ID").map_err(|_| "CAS_PAYMENT_KEY_ID is required")?;
+    let (receipt, zap_policy) = receipt_configuration()?;
     let store = PaymentStore::new(database, enrollment, key_id, &key)
-        .map_err(|_| "invalid payment store configuration")?;
+        .and_then(|store| {
+            store.with_publication(
+                publication_key(PublicationKind::Delivery, "delivery-handoff-key")
+                    .map_err(|_| cashu_address_server::payment::PaymentError::Terms)?,
+                receipt,
+            )
+        })
+        .map_err(|_| "invalid payment store or handoff key configuration")?;
     let mint = private_client(
         "CAS_MINT_PRIVATE_ORIGIN",
         "mint-ca",
@@ -112,7 +129,7 @@ async fn claimant() -> Result<(), &'static str> {
         url("CAS_ORIGIN")?,
         integer("CAS_MIN_MSAT")?,
         integer("CAS_MAX_MSAT")?,
-        None,
+        zap_policy,
     )
     .map_err(|_| "invalid LNURL policy")?;
     let routes = Arc::new(lnurl::PayRoutes::new(
@@ -141,6 +158,95 @@ async fn claimant() -> Result<(), &'static str> {
     polling.abort();
     issuing.abort();
     result
+}
+
+type ReceiptConfiguration = (
+    Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
+    Option<lnurl::ZapPolicy>,
+);
+
+fn receipt_configuration() -> Result<ReceiptConfiguration, &'static str> {
+    let raw = match env::var("CAS_RECEIPT_PUBLIC_KEY") {
+        Ok(raw) => raw,
+        Err(env::VarError::NotPresent) => return Ok((None, None)),
+        Err(_) => return Err("invalid CAS_RECEIPT_PUBLIC_KEY"),
+    };
+    let key = raw
+        .parse::<secp256k1::XOnlyPublicKey>()
+        .map_err(|_| "invalid CAS_RECEIPT_PUBLIC_KEY")?;
+    let relays = relay_policy("CAS_RECEIPT_RELAYS")?;
+    let handoff = publication_key(PublicationKind::Receipt, "receipt-handoff-key")?;
+    Ok((
+        Some((handoff, key)),
+        Some(lnurl::ZapPolicy {
+            receipt_key: key,
+            receipt_relays: relays,
+        }),
+    ))
+}
+
+fn publication_key(
+    kind: PublicationKind,
+    name: &'static str,
+) -> Result<PublicationKey, &'static str> {
+    let key: [u8; 32] = credential(name)?
+        .try_into()
+        .map_err(|_| "invalid publication handoff key length")?;
+    PublicationKey::new(kind, &key).map_err(|_| "invalid publication handoff key")
+}
+
+fn relay_policy(name: &'static str) -> Result<Vec<Url>, &'static str> {
+    let configured = env::var(name).map_err(|_| name)?;
+    let relays = configured
+        .split_whitespace()
+        .map(Url::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid relay policy")?;
+    if relays.is_empty()
+        || relays
+            .iter()
+            .any(|url| !cashu_address_server::relay::valid_relay(url))
+    {
+        return Err("invalid secure relay policy");
+    }
+    Ok(relays)
+}
+
+async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> {
+    let origin = url("CAS_ORIGIN")?;
+    let domain = origin.domain().ok_or("CAS_ORIGIN must have a domain")?;
+    let (signing_name, handoff_name, relay_name) = match role {
+        PublicationKind::Delivery => (
+            "delivery-signing-key",
+            "delivery-handoff-key",
+            "CAS_APPROVED_RELAYS",
+        ),
+        PublicationKind::Receipt => (
+            "receipt-signing-key",
+            "receipt-handoff-key",
+            "CAS_RECEIPT_RELAYS",
+        ),
+    };
+    let raw =
+        String::from_utf8(credential(signing_name)?).map_err(|_| "invalid signing credential")?;
+    let signing = nostr::Keys::parse(raw.trim()).map_err(|_| "invalid signing credential")?;
+    let publisher = Publisher::new(
+        database().await?,
+        domain.into(),
+        publication_key(role, handoff_name)?,
+        signing,
+        relay_policy(relay_name)?,
+        DirectRelay,
+    )
+    .map_err(|_| "invalid publisher configuration")?;
+    loop {
+        match publisher.run_one().await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => eprintln!("Cashu Address Server: {name} publication delayed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 async fn journal() -> Result<(), &'static str> {

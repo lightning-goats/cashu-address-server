@@ -15,6 +15,7 @@ use crate::{
     enrollment::{Enrollment, EnrollmentError},
     invoice::{InvoiceTerms, VerifiedInvoice, verify_invoice},
     issuance::{BlindSignature, ClaimPlan, Keyset},
+    publication::{PublicationInput, PublicationKey, PublicationKind},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub struct PaymentStore {
     enrollment: Arc<Enrollment>,
     key_id: String,
     key: LessSafeKey,
+    delivery: Option<PublicationKey>,
+    receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
 }
 
 pub struct PaymentIntent<'a> {
@@ -140,7 +143,26 @@ impl PaymentStore {
             enrollment,
             key_id,
             key: LessSafeKey::new(key),
+            delivery: None,
+            receipt: None,
         })
+    }
+
+    pub fn with_publication(
+        mut self,
+        delivery: PublicationKey,
+        receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
+    ) -> Result<Self, PaymentError> {
+        if delivery.kind() != PublicationKind::Delivery
+            || receipt
+                .as_ref()
+                .is_some_and(|(key, _)| key.kind() != PublicationKind::Receipt)
+        {
+            return Err(PaymentError::Terms);
+        }
+        self.delivery = Some(delivery);
+        self.receipt = receipt;
+        Ok(self)
     }
 
     pub async fn recipient(&self, name: &str) -> Result<secp256k1::XOnlyPublicKey, PaymentError> {
@@ -434,6 +456,32 @@ impl PaymentStore {
              SELECT $1, kind FROM (VALUES ('issue', true), ('zap_receipt', $2)) AS jobs(kind, enabled)
              WHERE enabled ON CONFLICT DO NOTHING",
         ).bind(operation).bind(zap).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        if zap && let Some((key, expected_signer)) = &self.receipt {
+            let row = sqlx::query_as::<_, PaymentRow>(
+                "SELECT operation, name, amount_msat, description_hash, zap_event, journal_key_id,
+                 journal_nonce, encrypted_capsule, journal_digest, journal_confirmed_at IS NOT NULL AS journaled
+                 FROM personal_payment WHERE operation = $1",
+            ).bind(operation).fetch_one(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+            let (invoice, time): (String, i64) = sqlx::query_as(
+                "SELECT invoice, floor(extract(epoch FROM paid_at))::bigint FROM personal_payment WHERE operation = $1",
+            ).bind(operation).fetch_one(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+            let prepared = self.open(row)?;
+            let zap_id = prepared.capsule.zap_event.ok_or(PaymentError::Durability)?;
+            let time = u64::try_from(time).map_err(|_| PaymentError::Storage)?;
+            key.enqueue(
+                &mut tx,
+                operation,
+                &PublicationInput::Receipt {
+                    raw: prepared.capsule.exact_description,
+                    invoice,
+                    ts: time,
+                    zap_id,
+                    receipt_key: expected_signer.to_string(),
+                },
+            )
+            .await
+            .map_err(|_| PaymentError::Storage)?;
+        }
         tx.commit().await.map_err(|_| PaymentError::Storage)
     }
 }
@@ -607,6 +655,19 @@ impl PaymentStore {
         .execute(&mut *tx)
         .await
         .map_err(|_| PaymentError::Storage)?;
+        if let Some(key) = &self.delivery {
+            key.enqueue(
+                &mut tx,
+                lease.operation,
+                &PublicationInput::Delivery {
+                    request: payment.capsule.request,
+                    mint: payment.capsule.mint,
+                    proofs,
+                },
+            )
+            .await
+            .map_err(|_| PaymentError::Storage)?;
+        }
         tx.commit().await.map_err(|_| PaymentError::Storage)
     }
 }

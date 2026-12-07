@@ -64,7 +64,7 @@ pub struct BlindDleq {
     pub s: String,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Proof {
     pub amount: u64,
     pub id: String,
@@ -74,7 +74,7 @@ pub struct Proof {
     pub dleq: ProofDleq,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct ProofDleq {
     pub e: String,
     pub s: String,
