@@ -6,6 +6,42 @@ encrypted journal. A database backup must include account, address, wallet route
 payment, publication and deduplication records. The independent journal covers
 original financial inputs that may be newer than the recovered database.
 
+## PostgreSQL base backups and WAL
+
+`tools/postgres/pitr.py` provides native PostgreSQL base backups, WAL archiving, and a read-only point-in-time recovery setup. Use the same PostgreSQL major version as the source and a Python 3.11 release with `tarfile` extraction filters. The dedicated CAS cluster must use its default tablespaces. Keep the base and WAL together by cluster identity. Enroll the backup connection with its own replication identity and credential. The tool uses libpq's ordinary private credential lookup and does not take passwords on the command line.
+
+The lg1 owner should select an encrypted backup destination on existing protected storage with a failure domain separate from lg1. Verify the mount and the identity of its destination before enabling archiving. Use separate private directories for WAL and base backups, with mode `0700`. The archive filesystem needs working hard links and directory fsync. An old mountpoint left writable underneath a missing backup mount can look like successful local archiving. Use the host's mount admission and monitor archival failures and WAL disk growth before enabling any pilot payments. Keep all WAL reachable from retained base backups and keep custody of the journal and historical keys separately.
+
+Have the database owner configure `wal_level=replica`, `archive_mode=on`, and an `archive_command` following this template. Use the operator's approved PostgreSQL startup procedure for the required changes.
+
+```conf
+archive_command = '/opt/cashu-address/current/tools/postgres/pitr.py archive /protected/cas/wal "%p" "%f"'
+```
+
+The command accepts an identical retry and refuses to overwrite a conflicting WAL file. Base backups are verified with `pg_verifybackup` before publication into their final directory. A retained checkpoint marker gives an exact replay target. Create one only when needed for a staged drill or an approved recovery boundary, and record the database, timeline, UTC time, and restore-point name in protected operational evidence.
+
+```sh
+/opt/cashu-address/current/tools/postgres/pitr.py base \
+  /usr/lib/postgresql/16/bin /protected/cas/bases cas-20261206 \
+  --host /run/postgresql --user cas_backup
+
+psql -d cashu_address -c "SELECT pg_create_restore_point('cas-reviewed-checkpoint');"
+```
+
+On the isolated recovery host, create private, owner-only directories for socket and recovery scratch. Run the following as the PostgreSQL recovery owner. The example assumes that identity is mapped to a PostgreSQL superuser by local peer authentication. Adjust the local mapping under the isolated host's policy if needed.
+
+```sh
+/opt/cashu-address/current/tools/postgres/pitr.py prepare \
+  /usr/lib/postgresql/16/bin /protected/cas/bases/cas-20261206 \
+  /protected/cas/wal /private/restore/db /private/restore/socket cas-reviewed-checkpoint
+
+/usr/lib/postgresql/16/bin/pg_ctl -D /private/restore/db -l /private/restore/postgres.log -w start
+psql -h /private/restore/socket -p 55432 -d cashu_address \
+  -c 'SELECT pg_is_in_recovery(), pg_get_wal_replay_pause_state();'
+```
+
+Require `pg_is_in_recovery()` true and replay state `paused` before comparing the restored records. Their combination establishes that the configured recovery arrived at its target and remains read-only. The isolated configuration listens only on the provided Unix socket, uses the backup timeline, and disables archiving. If the requested target lies on a later timeline, identify the correct lineage and prepare a separately reviewed recovery. Do not connect live writers to this instance. Continue with the journal and mint checks below before any promotion or restart of production writers.
+
 ## Prepare the isolated database
 
 1. Use the signed application revision appropriate for the recovered schema.
@@ -78,3 +114,7 @@ original state and matching credentials. Enrollment and publication continuity
 also depends on the database recovery point. Measure elapsed recovery and
 backup lag against the approved production storage on lg1 and HOME before
 setting production recovery objectives.
+
+For the pilot, use provisional drill targets of a verified off-host database recovery point within five minutes and an isolated restore through reconciliation within 60 minutes. Paid issuance requires complete recoverability through the independent journal and original mint state. A gap in either source holds that payment for reconciliation. Measure lag from the newest verified archived WAL and test the full restore with protected storage before accepting these targets as production objectives. Size backup scratch for the base tar, extracted base, WAL retention, and a separate recovery copy.
+
+The independent physical replay drill in `tools/postgres/pitr-test.sh` sets up disposable PostgreSQL 16 clusters without TCP listeners, uses the CAS migrations, shuts down and moves the original cluster, and recovers through a copied base backup and archived WAL to a named target before issuance. Check the exact restored quote and queue totals, then verify a write is refused. The initial disposable run restored one synthetic paid 9-sat quote and its pending issuance job in about one second from local scratch. Storage encryption, offsite mount isolation, retention and live restore objectives remain host acceptance evidence.
