@@ -2,7 +2,7 @@ use std::{
     fs,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{
@@ -353,6 +353,13 @@ async fn native_application_against_disposable_mint() {
     );
     let disconnect = root.join("mint-disconnected");
     fs::write(&disconnect, "").unwrap();
+    let first_invoice: Bolt11Invoice = invoices[0].0.parse().unwrap();
+    assert_eq!(first_invoice.expiry_time(), Duration::from_secs(10));
+    let first_expiry = first_invoice.expires_at().unwrap().as_secs();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let wait = Duration::from_secs(first_expiry + 1).saturating_sub(now);
+    assert!(wait <= Duration::from_secs(11));
+    tokio::time::sleep(wait).await;
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
 
     let outage_client = fixture_client("127.0.0.2");
@@ -420,6 +427,18 @@ async fn native_application_against_disposable_mint() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     assert_eq!(settled, 3);
+    let (expiry, settlement): (i64, i64) = sqlx::query_as(
+        "SELECT invoice_expires_at, floor(extract(epoch FROM paid_at))::bigint
+         FROM personal_payment WHERE payment_hash = $1",
+    )
+    .bind(hex::decode(&invoices[0].1).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expiry, i64::try_from(first_expiry).unwrap());
+    let reserve_settlement = fs::read_to_string(root.join("settlement-recorded")).unwrap();
+    assert_eq!(settlement, reserve_settlement.parse::<i64>().unwrap());
+    assert!(settlement > expiry);
     for _ in 0..3 {
         assert!(routes.claimant.issue_one().await.unwrap());
     }
@@ -499,7 +518,7 @@ async fn native_application_against_disposable_mint() {
         .unwrap();
     assert_eq!(down.status(), reqwest::StatusCode::BAD_GATEWAY);
     println!(
-        "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled three settlements."
+        "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled three settlements, including one after its signed BOLT11 expiry."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();
