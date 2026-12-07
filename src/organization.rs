@@ -9,6 +9,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use url::Url;
 use uuid::Uuid;
 
+pub mod automation;
 pub mod dns;
 pub mod http;
 
@@ -20,6 +21,7 @@ pub enum OrganizationError {
     Missing,
     Conflict,
     Unverified,
+    Entitlement,
     Resolver,
     Storage,
 }
@@ -119,22 +121,26 @@ impl<D: DomainDns> Organization<D> {
         self.domain_allowed(domain)?;
         let mut tx = self.db.begin().await?;
         self.lock_actor(&mut tx, actor).await?;
+        self.active_domain_limit(&mut tx, actor).await?;
         let pending: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM organization_domain_claim
-             WHERE owner=$1 AND domain <> $2 AND expires_at > statement_timestamp()",
+             WHERE owner=$1 AND domain <> $2 AND billing_domain=$3 AND expires_at > statement_timestamp()",
         )
         .bind(actor.as_slice())
         .bind(domain)
+        .bind(&self.control_domain)
         .fetch_one(&mut *tx)
         .await?;
         if pending >= 5 {
             return Err(OrganizationError::Conflict);
         }
         let owned_elsewhere: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM organization_domain WHERE domain=$1 AND owner <> $2)",
+            "SELECT EXISTS (SELECT 1 FROM organization_domain WHERE domain=$1
+               AND (owner <> $2 OR (billing_domain IS NOT NULL AND billing_domain <> $3)))",
         )
         .bind(domain)
         .bind(actor.as_slice())
+        .bind(&self.control_domain)
         .fetch_one(&mut *tx)
         .await?;
         if owned_elsewhere {
@@ -145,13 +151,14 @@ impl<D: DomainDns> Organization<D> {
             URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
         );
         sqlx::query(
-            "INSERT INTO organization_domain_claim (domain,owner,digest,expires_at)
-             VALUES ($1,$2,$3,statement_timestamp() + interval '24 hours') ON CONFLICT(domain,owner)
-             DO UPDATE SET digest=EXCLUDED.digest, expires_at=EXCLUDED.expires_at",
+            "INSERT INTO organization_domain_claim (domain,owner,digest,expires_at,billing_domain)
+             VALUES ($1,$2,$3,statement_timestamp() + interval '24 hours',$4) ON CONFLICT(domain,owner)
+             DO UPDATE SET digest=EXCLUDED.digest, expires_at=EXCLUDED.expires_at,billing_domain=EXCLUDED.billing_domain",
         )
         .bind(domain)
         .bind(actor.as_slice())
         .bind(Sha256::digest(value.as_bytes()).as_slice())
+        .bind(&self.control_domain)
         .execute(&mut *tx)
         .await?;
         self.audit(&mut tx, domain, actor, "proof_created", None, None)
@@ -172,10 +179,11 @@ impl<D: DomainDns> Organization<D> {
         self.domain_allowed(domain)?;
         let digest: Vec<u8> = sqlx::query_scalar(
             "SELECT digest FROM organization_domain_claim
-             WHERE domain=$1 AND owner=$2 AND expires_at > statement_timestamp()",
+             WHERE domain=$1 AND owner=$2 AND billing_domain=$3 AND expires_at > statement_timestamp()",
         )
         .bind(domain)
         .bind(actor.as_slice())
+        .bind(&self.control_domain)
         .fetch_optional(&self.db)
         .await?
         .ok_or(OrganizationError::Missing)?;
@@ -184,35 +192,39 @@ impl<D: DomainDns> Organization<D> {
         }
         let mut tx = self.db.begin().await?;
         self.lock_actor(&mut tx, actor).await?;
+        let limit = self.active_domain_limit(&mut tx, actor).await?;
         let authorized = sqlx::query(
             "DELETE FROM organization_domain_claim WHERE domain=$1 AND owner=$2 AND digest=$3
-             AND expires_at > statement_timestamp()",
+             AND billing_domain=$4 AND expires_at > statement_timestamp()",
         )
         .bind(domain)
         .bind(actor.as_slice())
         .bind(&digest)
+        .bind(&self.control_domain)
         .execute(&mut *tx)
         .await?;
         if authorized.rows_affected() != 1 {
             return Err(OrganizationError::Unverified);
         }
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM organization_domain WHERE owner=$1 AND domain <> $2",
+            "SELECT count(*) FROM organization_domain WHERE owner=$1 AND domain <> $2 AND billing_domain=$3",
         )
         .bind(actor.as_slice())
         .bind(domain)
+        .bind(&self.control_domain)
         .fetch_one(&mut *tx)
         .await?;
-        if count >= 8 {
+        if count >= i64::from(limit) {
             return Err(OrganizationError::Conflict);
         }
         let written = sqlx::query(
-            "INSERT INTO organization_domain (domain,owner,digest,verified_until,next_check_at)
-             VALUES ($1,$2,$3,statement_timestamp()+interval '6 minutes',statement_timestamp()+interval '1 minute')
+            "INSERT INTO organization_domain (domain,owner,digest,verified_until,next_check_at,billing_domain)
+             VALUES ($1,$2,$3,statement_timestamp()+interval '6 minutes',statement_timestamp()+interval '1 minute',$4)
              ON CONFLICT (domain) DO UPDATE SET digest=EXCLUDED.digest, verified_until=EXCLUDED.verified_until,
-                next_check_at=EXCLUDED.next_check_at, check_token=NULL
-             WHERE organization_domain.owner = EXCLUDED.owner",
-        ).bind(domain).bind(actor.as_slice()).bind(digest).execute(&mut *tx).await?;
+                next_check_at=EXCLUDED.next_check_at, check_token=NULL,billing_domain=EXCLUDED.billing_domain
+             WHERE organization_domain.owner = EXCLUDED.owner
+               AND (organization_domain.billing_domain IS NULL OR organization_domain.billing_domain=EXCLUDED.billing_domain)",
+        ).bind(domain).bind(actor.as_slice()).bind(digest).bind(&self.control_domain).execute(&mut *tx).await?;
         if written.rows_affected() != 1 {
             return Err(OrganizationError::Conflict);
         }
@@ -237,11 +249,11 @@ impl<D: DomainDns> Organization<D> {
         let token = Uuid::new_v4();
         let due: Option<(String, Vec<u8>)> = sqlx::query_as(
             "WITH due AS (
-                SELECT domain FROM organization_domain WHERE next_check_at <= statement_timestamp()
+                SELECT domain FROM organization_domain WHERE next_check_at <= statement_timestamp() AND billing_domain=$2
                 ORDER BY next_check_at, domain LIMIT 1 FOR UPDATE SKIP LOCKED
              ) UPDATE organization_domain d SET check_token=$1, next_check_at=statement_timestamp()+interval '2 minutes'
              FROM due WHERE d.domain=due.domain RETURNING d.domain, d.digest",
-        ).bind(token).fetch_optional(&self.db).await?;
+        ).bind(token).bind(&self.control_domain).fetch_optional(&self.db).await?;
         let Some((domain, expected)) = due else {
             return Ok(false);
         };
@@ -273,21 +285,22 @@ impl<D: DomainDns> Organization<D> {
 
     pub async fn domains(&self, actor: &[u8; 32]) -> Result<Vec<DomainView>, OrganizationError> {
         Ok(sqlx::query_as::<_, DomainView>(
-            "SELECT d.domain, floor(extract(epoch FROM d.verified_until))::bigint AS verified_until_unix,
-               d.verified_until > statement_timestamp() AS routable, true AS can_administer,
+            "SELECT d.domain, floor(extract(epoch FROM r.verified_until))::bigint AS verified_until_unix,
+               r.verified_until > statement_timestamp() AS routable, true AS can_administer,
                d.owner=$1 AS can_delegate
-             FROM organization_domain d LEFT JOIN organization_admin a ON a.domain=d.domain
+             FROM organization_domain d JOIN organization_routing_domain r USING (domain)
+             LEFT JOIN organization_admin a ON a.domain=d.domain
                 AND a.identity=$1 AND a.revoked_at IS NULL
-             WHERE d.owner=$1 OR a.identity IS NOT NULL ORDER BY d.domain LIMIT 32",
-        ).bind(actor.as_slice()).fetch_all(&self.db).await?)
+             WHERE d.billing_domain=$2 AND (d.owner=$1 OR a.identity IS NOT NULL) ORDER BY d.domain LIMIT 32",
+        ).bind(actor.as_slice()).bind(&self.control_domain).fetch_all(&self.db).await?)
     }
 
     pub async fn manifest(&self) -> Result<Vec<OriginManifest>, OrganizationError> {
         Ok(sqlx::query_as::<_, OriginManifest>(
             "SELECT domain, floor(extract(epoch FROM verified_until))::bigint AS verified_until_unix
-             FROM organization_routing_domain WHERE verified_until > statement_timestamp()
+             FROM organization_routing_domain WHERE verified_until > statement_timestamp() AND billing_domain=$1
              ORDER BY domain",
-        ).fetch_all(&self.db).await?)
+        ).bind(&self.control_domain).fetch_all(&self.db).await?)
     }
 
     pub async fn set_admin(
@@ -301,10 +314,11 @@ impl<D: DomainDns> Organization<D> {
         let mut tx = self.db.begin().await?;
         self.lock_actor(&mut tx, actor).await?;
         let target = self.lock_domain(&mut tx, domain).await?;
-        if target != actor || actor == identity {
+        if &target != actor || actor == identity {
             return Err(OrganizationError::Missing);
         }
         if enabled {
+            self.active_domain_limit(&mut tx, &target).await?;
             self.require_account(&mut tx, identity).await?;
             let existing: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM organization_admin WHERE domain=$1 AND revoked_at IS NULL AND identity <> $2",
@@ -352,8 +366,9 @@ impl<D: DomainDns> Organization<D> {
         }
         let mut tx = self.db.begin().await?;
         self.lock_actor(&mut tx, actor).await?;
-        self.lock_domain(&mut tx, domain).await?;
+        let owner = self.lock_domain(&mut tx, domain).await?;
         self.require_admin(&mut tx, actor, domain).await?;
+        self.active_domain_limit(&mut tx, &owner).await?;
         self.require_verified(&mut tx, domain).await?;
         self.require_account(&mut tx, recipient).await?;
         let used: i64 = sqlx::query_scalar(
@@ -406,7 +421,8 @@ impl<D: DomainDns> Organization<D> {
         }
         let mut tx = self.db.begin().await?;
         self.lock_actor(&mut tx, actor).await?;
-        self.lock_domain(&mut tx, domain).await?;
+        let owner = self.lock_domain(&mut tx, domain).await?;
+        self.active_domain_limit(&mut tx, &owner).await?;
         self.require_verified(&mut tx, domain).await?;
         let previous: Option<bool> = sqlx::query_scalar(
             "SELECT accepted_at IS NOT NULL FROM organization_recipient
@@ -502,12 +518,14 @@ impl<D: DomainDns> Organization<D> {
         actor: &[u8; 32],
     ) -> Result<serde_json::Value, OrganizationError> {
         let entries: Vec<(String, String, bool)> = sqlx::query_as(
-            "SELECT domain,name,accepted_at IS NOT NULL AS accepted FROM organization_recipient
-             WHERE recipient=$1 AND revoked_at IS NULL
+            "SELECT r.domain,name,accepted_at IS NOT NULL AS accepted
+             FROM organization_recipient r JOIN organization_domain d USING (domain)
+             WHERE recipient=$1 AND d.billing_domain=$2 AND revoked_at IS NULL
               AND (accepted_at IS NOT NULL OR expires_at > statement_timestamp())
              ORDER BY expires_at DESC LIMIT 64",
         )
         .bind(actor.as_slice())
+        .bind(&self.control_domain)
         .fetch_all(&self.db)
         .await?;
         Ok(serde_json::json!(
@@ -572,12 +590,16 @@ impl<D: DomainDns> Organization<D> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         domain: &str,
-    ) -> Result<Vec<u8>, OrganizationError> {
-        sqlx::query_scalar("SELECT owner FROM organization_domain WHERE domain=$1 FOR UPDATE")
+    ) -> Result<[u8; 32], OrganizationError> {
+        let owner: Vec<u8> = sqlx::query_scalar(
+            "SELECT owner FROM organization_domain WHERE domain=$1 AND billing_domain=$2 FOR UPDATE",
+        )
             .bind(domain)
+            .bind(&self.control_domain)
             .fetch_optional(&mut **tx)
             .await?
-            .ok_or(OrganizationError::Missing)
+            .ok_or(OrganizationError::Missing)?;
+        owner.try_into().map_err(|_| OrganizationError::Storage)
     }
 
     async fn require_admin(
@@ -589,10 +611,11 @@ impl<D: DomainDns> Organization<D> {
         let permitted: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM organization_domain d LEFT JOIN organization_admin a
                 ON d.domain=a.domain AND a.identity=$2 AND a.revoked_at IS NULL
-             WHERE d.domain=$1 AND (d.owner=$2 OR a.identity IS NOT NULL))",
+             WHERE d.domain=$1 AND d.billing_domain=$3 AND (d.owner=$2 OR a.identity IS NOT NULL))",
         )
         .bind(domain)
         .bind(actor.as_slice())
+        .bind(&self.control_domain)
         .fetch_one(&mut **tx)
         .await?;
         if !permitted {
@@ -617,6 +640,22 @@ impl<D: DomainDns> Organization<D> {
             return Err(OrganizationError::Unverified);
         }
         Ok(())
+    }
+
+    async fn active_domain_limit(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: &[u8; 32],
+    ) -> Result<i32, OrganizationError> {
+        sqlx::query_scalar(
+            "SELECT domain_limit FROM organization_subscription
+             WHERE owner=$1 AND billing_domain=$2 AND active_until > statement_timestamp()",
+        )
+        .bind(owner.as_slice())
+        .bind(&self.control_domain)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(OrganizationError::Entitlement)
     }
 }
 

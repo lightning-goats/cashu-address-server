@@ -22,7 +22,7 @@ use crate::membership::http::{forward, private, unix_client};
 
 const AVAILABLE: &str = "/api/v1/organization/available";
 const CHALLENGE: &str = "/api/v1/organization/challenge";
-const ACTIONS: [Action; 9] = [
+const ACTIONS: [Action; 12] = [
     Action::Begin,
     Action::Verify,
     Action::Domains,
@@ -32,6 +32,9 @@ const ACTIONS: [Action; 9] = [
     Action::Revoke,
     Action::Recipients,
     Action::Invitations,
+    Action::TokenCreate,
+    Action::Tokens,
+    Action::TokenRevoke,
 ];
 
 #[derive(Clone, Copy, Deserialize)]
@@ -46,6 +49,9 @@ enum Action {
     Revoke,
     Recipients,
     Invitations,
+    TokenCreate,
+    Tokens,
+    TokenRevoke,
 }
 
 impl Action {
@@ -60,6 +66,9 @@ impl Action {
             Self::Revoke => "/api/v1/organization/revoke",
             Self::Recipients => "/api/v1/organization/recipients",
             Self::Invitations => "/api/v1/organization/invitations",
+            Self::TokenCreate => "/api/v1/organization/token-create",
+            Self::Tokens => "/api/v1/organization/tokens",
+            Self::TokenRevoke => "/api/v1/organization/token-revoke",
         }
     }
 }
@@ -97,6 +106,12 @@ struct Invite {
 struct Binding {
     domain: String,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenId {
+    id: uuid::Uuid,
 }
 
 pub fn router<D: DomainDns + 'static>(service: Arc<Organization<D>>) -> Router {
@@ -234,7 +249,12 @@ async fn signed<D: DomainDns>(
             Action::Invitations if body == b"{}"[..] => {
                 Ok(json!({"invitations":service.invitations(&actor).await?}))
             }
-            Action::Domains | Action::Invitations => Err(OrganizationError::Request),
+            Action::Tokens if body == b"{}"[..] => {
+                Ok(json!({"tokens":service.tokens(&actor).await?}))
+            }
+            Action::Domains | Action::Invitations | Action::Tokens => {
+                Err(OrganizationError::Request)
+            }
             Action::Admin => {
                 let form: Admin = parse(&body)?;
                 service
@@ -262,6 +282,12 @@ async fn signed<D: DomainDns>(
             Action::Recipients => {
                 let form: Domain = parse(&body)?;
                 Ok(json!({"recipients":service.recipients(&actor, &form.domain).await?}))
+            }
+            Action::TokenCreate => Ok(json!(service.create_token(&actor, parse(&body)?).await?)),
+            Action::TokenRevoke => {
+                let form: TokenId = parse(&body)?;
+                service.revoke_token(&actor, form.id).await?;
+                Ok(json!({"revoked":true}))
             }
         }
     }
@@ -303,6 +329,10 @@ fn respond(result: Result<Value, OrganizationError>) -> Response {
                 OrganizationError::Unverified => {
                     (StatusCode::CONFLICT, "The domain proof needs verification.")
                 }
+                OrganizationError::Entitlement => (
+                    StatusCode::FORBIDDEN,
+                    "An active Organization term is required.",
+                ),
                 _ => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Organization service unavailable.",

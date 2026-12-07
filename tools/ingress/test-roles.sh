@@ -76,17 +76,30 @@ deny 'SET ROLE cas_claimant; SELECT destination FROM creator_webhook_worker_targ
 deny 'SET ROLE cas_organization; SELECT encrypted_request FROM wallet_route'
 deny 'SET ROLE cas_organization; SELECT invoice FROM personal_payment'
 deny 'SET ROLE cas_organization; UPDATE organization_domain SET owner = NULL'
+deny 'SET ROLE cas_organization; SELECT token_digest FROM organization_automation_token'
+deny 'SET ROLE cas_organization_automation; SELECT encrypted_request FROM wallet_route'
+deny 'SET ROLE cas_organization_automation; SELECT invoice FROM personal_payment'
+deny 'SET ROLE cas_organization_automation; UPDATE organization_settlement_event SET amount_sat = 0'
+[[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_organization_automation; SELECT count(*) FROM organization_automation_authorization')" == 0 ]]
 deny "SET ROLE cas_organization; INSERT INTO address (domain,name,kind) VALUES ('customer.example.test','wrong','reserved')"
 psql "${psql_args[@]}" -c "
     BEGIN;
+    INSERT INTO membership_term (owner,domain,plan,active_until,grace_until,alias_limit)
+    VALUES (decode(repeat('11',32),'hex'),'addresses.example.com','organization',
+        now()+interval '1 day',now()+interval '2 days',2);
     SET LOCAL ROLE cas_organization;
-    INSERT INTO organization_domain (domain, owner, digest, verified_until)
-    VALUES ('customer.example.test',decode(repeat('11',32),'hex'),decode(repeat('22',32),'hex'),now()+interval '5 minutes');
+    INSERT INTO organization_domain (domain, owner, digest, verified_until, billing_domain)
+    VALUES ('customer.example.test',decode(repeat('11',32),'hex'),decode(repeat('22',32),'hex'),now()+interval '5 minutes','addresses.example.com');
     INSERT INTO organization_recipient (domain, name, recipient, invited_by, expires_at, accepted_at)
     VALUES ('customer.example.test','receiver',decode(repeat('11',32),'hex'),
         decode(repeat('11',32),'hex'),now()+interval '1 day',now());
     INSERT INTO organization_address_write (domain,name,owner,kind)
     VALUES ('customer.example.test','receiver',decode(repeat('11',32),'hex'),'alias');
+    INSERT INTO organization_automation_token (id,token_digest,issuer,domain,scope,share_amount,expires_at)
+    VALUES ('00000000-0000-4000-8000-000000000016',decode(repeat('33',32),'hex'),
+        decode(repeat('11',32),'hex'),'customer.example.test','domain_status',false,now()+interval '1 day');
+    SET LOCAL ROLE cas_organization_automation;
+    SELECT scope FROM organization_automation_authorization;
     ROLLBACK;
 " >/dev/null
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_webhook; SELECT count(*) FROM creator_webhook_worker_targets')" == 0 ]]

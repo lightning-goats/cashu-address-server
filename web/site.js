@@ -350,7 +350,7 @@ function showCreator(data) {
     byId("creator-reports-option").hidden = !active && !preferences.creator_reports;
     byId("member-notices").replaceChildren(...(data.notices || []).map((notice) => {
         const item = document.createElement("li");
-        item.textContent = (notice.plan === "creator" ? "Creator" : "Member")
+        item.textContent = (notice.plan === "organization" ? "Organization" : notice.plan === "creator" ? "Creator" : "Member")
             + (notice.state === "grace" ? " grace ends " : " term ends ") + memberDate(notice.expires_unix) + ".";
         return item;
     }));
@@ -486,11 +486,13 @@ byId("creator-overlay-form").onsubmit = (event) => {
 };
 
 function showOrderCatalog() {
-    const creator = byId("member-plan").value === "creator";
-    const offer = creator ? memberCatalog.creator_offer : memberCatalog.accepting_orders ? memberCatalog : null;
+    const plan = byId("member-plan").value;
+    const offer = plan === "member"
+        ? (memberCatalog.accepting_orders ? memberCatalog : null)
+        : memberCatalog[plan + "_offer"];
     byId("member-order-form").hidden = !offer;
-    byId("member-order-alias-label").hidden = creator;
-    byId("member-order-alias").hidden = creator;
+    byId("member-order-alias-label").hidden = plan !== "member";
+    byId("member-order-alias").hidden = plan !== "member";
     if (!offer) return;
     const duration = offer.term_seconds % 86400 === 0
         ? (offer.term_seconds / 86400).toLocaleString() + " days" : offer.term_seconds.toLocaleString() + " seconds";
@@ -570,11 +572,15 @@ async function loadMemberCatalog(path) {
     byId("member-nav").hidden = false;
     if (path === "/cas/member") {
         const picker = byId("member-plan");
-        picker.hidden = !memberCatalog.creator_offer;
+        picker.hidden = !memberCatalog.creator_offer && !memberCatalog.organization_offer;
         byId("member-plan-label").hidden = picker.hidden;
         picker.options[0].disabled = !memberCatalog.accepting_orders;
         picker.options[1].disabled = !memberCatalog.creator_offer;
-        if (!memberCatalog.accepting_orders && memberCatalog.creator_offer) picker.value = "creator";
+        picker.options[2].disabled = !memberCatalog.organization_offer;
+        if (!memberCatalog.accepting_orders) {
+            if (memberCatalog.creator_offer) picker.value = "creator";
+            else if (memberCatalog.organization_offer) picker.value = "organization";
+        }
         showOrderCatalog();
     }
 }
@@ -583,7 +589,7 @@ const organizationApi = "/api/v1/organization";
 let managedDomains = [];
 
 function organizationRequest(action, payload) {
-    return sign(organizationApi + "/" + action, organizationApi + "/challenge", {action}, payload);
+    return sign(organizationApi + "/" + action.replaceAll("_", "-"), organizationApi + "/challenge", {action}, payload);
 }
 
 function listLine(text) {
@@ -603,7 +609,7 @@ byId("organization-load").onclick = () => run(async () => {
     const {domains} = await organizationRequest("domains", {});
     managedDomains = domains;
     byId("organization-domains").replaceChildren(...domains.map((entry) =>
-        listLine(entry.domain + (entry.routable ? " · verified until " + memberDate(entry.verified_until_unix) : " · DNS verification required"))
+        listLine(entry.domain + (entry.routable ? " · verified until " + memberDate(entry.verified_until_unix) : " · DNS proof or paid term needs attention"))
     ));
     byId("organization-managed-domain").replaceChildren(...domains.map((entry) => new Option(entry.domain, entry.domain)));
     byId("organization-recipients").hidden = domains.length === 0;
@@ -686,6 +692,58 @@ byId("organization-load-invites").onclick = () => run(async () => {
             });
             item.append(accept);
         }
+        return item;
+    }));
+});
+
+byId("organization-token-scope").onchange = () => {
+    const settlements = byId("organization-token-scope").value === "settlements";
+    byId("organization-token-recipient").hidden = !settlements;
+    byId("organization-token-alias").required = settlements;
+};
+
+function hideOrganizationToken() {
+    byId("organization-token-value").value = "";
+    byId("organization-token-result").hidden = true;
+}
+byId("organization-hide-token").onclick = hideOrganizationToken;
+
+byId("organization-token-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        hideOrganizationToken();
+        const scope = byId("organization-token-scope").value;
+        const settlements = scope === "settlements";
+        const request = {
+            domain: byId("organization-token-domain").value.trim().toLowerCase(),
+            scope, hours: 24,
+            alias: settlements ? byId("organization-token-alias").value.trim() : null,
+            share_amount: settlements && byId("organization-token-share").checked,
+        };
+        const {token} = await organizationRequest("token_create", request);
+        byId("organization-token-value").value = token;
+        byId("organization-token-result").hidden = false;
+        byId("organization-token-value").select();
+        notice("Copy the bearer token now. Future lists show its scope and expiration.");
+    });
+};
+
+byId("organization-load-tokens").onclick = () => run(async () => {
+    const {tokens} = await organizationRequest("tokens", {});
+    byId("organization-token-list").replaceChildren(...tokens.map((entry) => {
+        const subject = entry.alias ? entry.alias + "@" + entry.domain : entry.domain;
+        const scope = entry.scope === "settlements" ? "settlements" : "status";
+        const item = listLine(subject + " · " + scope + " until " + memberDate(entry.expires_unix) + " ");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Revoke automation token";
+        button.onclick = () => run(async () => {
+            await organizationRequest("token_revoke", {id: entry.id});
+            item.remove();
+            hideOrganizationToken();
+            notice("Automation token revoked.");
+        });
+        item.append(button);
         return item;
     }));
 });
