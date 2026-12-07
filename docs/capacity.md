@@ -30,7 +30,39 @@ steal, independent relay latency, long-term DB bloat and scenario-specific
 backup retention. A logical restore of the fixture is different from the
 independent journal replay drill.
 
-## HOME measurement on 2026-12-07 UTC
+## HOME measurement at 05:11 UTC on 2026-12-07
+
+The clean signed revision `1b673ac4d15e9c6c313358c2b901fdf39f74e03b` ran
+for 5.20 seconds on Linux x86-64 with disposable PostgreSQL 16 and temporary
+storage. It exercised the 136-payment workload, including settlement, proof
+issuance, relay refusal and queue drain. The public report omits the kernel
+release. [Machine-readable evidence](evidence/capacity-1b673ac.json)
+
+| Workload | Concurrency | Completed / attempted | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Steady invoices | 2 | 32 / 32 | 15.82 ms | 20.27 ms |
+| Invoice burst | 8 | 96 / 96 | 14.07 ms | 20.70 ms |
+| Invoice overload | 24 | 8 / 128 | 12.69 ms | 12.83 ms |
+| Settlement batches | 1 | 17 / 17 | 51.76 ms | 51.76 ms |
+| Proof issuance | 1 | 136 / 136 | 7.43 ms | 9.14 ms |
+| Relay refusal processing | 1 | 136 / 136 | 3.60 ms | 4.78 ms |
+| Delivery catch-up | 1 | 136 / 136 | 1.77 ms | 2.67 ms |
+
+Steady and burst throughput reached 220 and 843 fixture invoices per second.
+The 24-client phase refused 120 callbacks under the configured admission
+limit. That phase finished between resource samples, so its resource peak
+is unknown. The fixture drained all 136 queued deliveries in 128 ms after
+the simulated relay resumed. Sampled peak PSS was 7.19 MiB for the
+application process tree and 67.76 MiB for PostgreSQL.
+
+The allocation estimates were 7.50 KiB per enrollment and 24.82 KiB of
+database space plus 10.86 KiB of encrypted journal storage per payment.
+The run generated 3.47 MiB of WAL. Its 2.45 MiB logical backup restored
+with matching issuance counts. Merging the report with no host-side
+measurements returned **UNKNOWN** for current pilot fit and future mint
+colocation. These results apply to the short disposable workload on HOME.
+
+## HOME measurement at 04:31 UTC on 2026-12-07
 
 The clean `da59d9b19212b7b399f8abc2a88c89aa2d4db1e6` checkout ran with
 PostgreSQL 16, Linux x86-64, and temporary storage. The 4.60-second
