@@ -24,12 +24,16 @@ def adb(*args):
                           stderr=subprocess.PIPE, timeout=30).stdout
 
 
+def wallet_nodes():
+    adb("shell", "uiautomator", "dump", VIEW_PATH)
+    return list(ET.fromstring(adb("exec-out", "cat", VIEW_PATH)).iter("node"))
+
+
 def tap(*labels, scroll=False):
     for attempt in range(10):
-        adb("shell", "uiautomator", "dump", VIEW_PATH)
-        view = ET.fromstring(adb("exec-out", "cat", VIEW_PATH))
+        nodes = wallet_nodes()
         for label in labels:
-            for node in view.iter("node"):
+            for node in nodes:
                 if label not in (node.get("text"), node.get("content-desc")):
                     continue
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
@@ -97,6 +101,7 @@ def verify_mint_tls():
         tls.load_cert_chain(leaf, key)
         rejected = Event()
         accepted = Event()
+        alerts = []
 
         class MintProbe(socketserver.BaseRequestHandler):
             def handle(self):
@@ -104,7 +109,12 @@ def verify_mint_tls():
                 try:
                     stream = tls.wrap_socket(self.request, server_side=True)
                 except ssl.SSLError as error:
-                    if error.reason in {"TLSV1_ALERT_UNKNOWN_CA", "SSLV3_ALERT_CERTIFICATE_UNKNOWN"}:
+                    alerts.append(error.reason)
+                    if error.reason in {
+                        "TLSV1_ALERT_UNKNOWN_CA",
+                        "SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+                        "SSLV3_ALERT_BAD_CERTIFICATE",
+                    }:
                         rejected.set()
                     return
                 with stream:
@@ -131,11 +141,18 @@ def verify_mint_tls():
                 tap("Mints")
                 tap("Add mint")
                 tap("Mint URL", "https://…")
-                adb("shell", "input", "text", f"https://127.0.0.1:{port}")
+                url = f"https://127.0.0.1:{port}"
+                adb("shell", "input", "text", url)
+                if not any(node.get("text") == url for node in wallet_nodes()):
+                    raise RuntimeError("The disposable mint URL was not entered into the wallet field")
                 adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                if not any(node.get("text") == url for node in wallet_nodes()):
+                    raise RuntimeError("The mint form closed before the wallet submitted the URL")
                 tap("Add mint")
                 if not rejected.wait(15) or accepted.is_set():
-                    raise RuntimeError("Stock wallet did not reject the disposable mint's private CA")
+                    raise RuntimeError(
+                        f"Stock wallet TLS alerts were {alerts}. HTTP reached: {accepted.is_set()}"
+                    )
             finally:
                 adb("reverse", "--remove", remote)
                 server.shutdown()
