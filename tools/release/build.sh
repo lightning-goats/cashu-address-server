@@ -39,6 +39,8 @@ export RUSTFLAGS="--remap-path-prefix=$source=/cas-source --remap-path-prefix=${
     rustc --version --verbose > "$bundle/rust-toolchain.txt"
     "$CAS_MUSL_CC" --version > "$bundle/c-compiler.txt"
     cp -r -- Cargo.lock LICENSE README.md migrations deploy docs "$bundle/"
+    mkdir -p "$bundle/web/vendor"
+    cp -- web/vendor/{ORIGINS.md,jsQR.LICENSE,qrcode.LICENSE} "$bundle/web/vendor/"
     install -Dm0755 "$source/tools/postgres/pitr.py" "$bundle/tools/postgres/pitr.py"
     install -Dm0755 "$source/tools/recovery/open-export.mjs" "$bundle/tools/recovery/open-export.mjs"
 )
