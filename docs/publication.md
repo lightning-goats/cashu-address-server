@@ -36,8 +36,12 @@ Use independent scoped PostgreSQL users and service units.
 
 The disposable end-to-end fixture exercises same-envelope relay retries,
 wallet recipient decryption, rejection by an unrelated wallet, and verified
-receipt tags after settlement. It uses a relay fixture rather than public relay
-delivery. Stock-device delivery and the off-host restore drill remain acceptance gates.
+receipt tags after settlement. Its relay refuses the first attempt, accepts the
+same signed event on retry, and then evicts the acknowledged gift. The inbox
+stays empty during a failed proof observation. After a fresh partial-spend
+observation, the CAS delivery worker stores and delivers a fresh wrap containing
+only the original unspent proofs. Stock-device delivery, public relay behavior,
+and the off-host restore drill remain acceptance gates.
 Owners can use the [private inbox API](inbox.md) for status and recovery.
 
 The delivery process checks the original proof set at the configured public
@@ -54,3 +58,11 @@ the older encrypted event and relay history before scheduling the new event.
 A disposable scenario advances the deadline past the wallet's lookback,
 simulates an outage, then observes a partial spend with a pending proof and
 confirms only the remaining unspent proofs are sent.
+
+The separate disposable mint test exercises the pinned Goats NIP-17 transport
+with valid signed wraps and the Android listener's seven-day subscription rule.
+After eight simulated offline days, the aged gift falls outside the window even
+before the fixture relay evicts it. The recovering wallet sees a fresh gift and
+a separately signed duplicate with the same proof set. Nutshell accepts a single
+14-sat redemption and rejects the duplicate. This test models relay retention and
+the wallet's subscription locally. [Protocol test evidence](protocol-tests.md)

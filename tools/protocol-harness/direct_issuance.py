@@ -28,13 +28,25 @@ REDEEM_PATH = "/v1/swap"
 FACE = 15
 FEE_PPK = 100
 NET = 14
+DAY = 24 * 60 * 60
 
 
-def unpack(support, payload, transport, wrong_transport):
-    envelope = subprocess.run(
-        ["node", "operator_wrap.cjs"], cwd=support, capture_output=True, text=True, check=True,
+def wrap(support, payload, transport, timestamp=None):
+    command = ["node"]
+    environment = os.environ.copy()
+    if timestamp is not None:
+        command += ["--require", str(Path(__file__).resolve().with_name("virtual-clock.cjs"))]
+        environment["CAS_FIXTURE_EPOCH_SECONDS"] = str(timestamp)
+    return json.loads(subprocess.run(
+        [*command, "operator_wrap.cjs"], cwd=support, env=environment, capture_output=True, text=True, check=True,
         input=json.dumps({"recipient": transport.public_key_xonly.format().hex(), "payload": payload}),
-    ).stdout
+    ).stdout)
+
+
+def unpack(support, payload, transport, wrong_transport, envelope=None):
+    if envelope is None:
+        envelope = wrap(support, payload, transport)
+    serialized = json.dumps(envelope)
     program = """
 const fs = require('node:fs');
 const sdk = require('./operator_wrap.cjs').sdk();
@@ -49,15 +61,39 @@ try {
     def decrypt(key):
         return subprocess.run(
             ["node", "-e", program], cwd=support, capture_output=True, text=True,
-            input=json.dumps({"key": key.secret.hex(), "event": json.loads(envelope)}),
+            input=json.dumps({"key": key.secret.hex(), "event": envelope}),
         )
     assert decrypt(wrong_transport).returncode == 3
     result = decrypt(transport)
     result.check_returncode()
     decoded = json.loads(result.stdout)
     assert decoded == payload
-    assert all(item["secret"] not in envelope for item in decoded["proofs"])
+    assert all(item["secret"] not in serialized for item in decoded["proofs"])
     return decoded["proofs"]
+
+
+def recover_after_eviction(support, payload, transport, wrong_transport):
+    returning = int(time.time())
+    first = wrap(support, payload, transport, returning - 8 * DAY)
+    receiver = transport.public_key_xonly.format().hex()
+    retained = {first["id"]: first}
+
+    def visible(since):
+        return [event for event in retained.values()
+                if event["kind"] == 1059 and ["p", receiver] in event["tags"] and event["created_at"] >= since]
+
+    assert visible(returning - 11 * DAY) == [first]  # Accepted while the recipient was away.
+    assert visible(returning - 7 * DAY) == []  # Even retained history is now outside the wallet window.
+    del retained[first["id"]]
+    assert visible(returning - 11 * DAY) == []
+    fresh = wrap(support, payload, transport, returning)
+    duplicate = wrap(support, payload, transport, returning)
+    assert len({first["id"], fresh["id"], duplicate["id"]}) == 3
+    for event in (fresh, fresh, duplicate):  # Same-event retry and independent fresh wrap.
+        retained[event["id"]] = event
+    found = visible(returning - 7 * DAY)
+    assert found == [fresh, duplicate]
+    return tuple(unpack(support, payload, transport, wrong_transport, event) for event in found)
 
 
 def rust(command, *, succeeds=True, **fields):
@@ -72,7 +108,7 @@ def rust(command, *, succeeds=True, **fields):
     return json.loads(result.stdout)
 
 
-def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport, keyset, keys, support):
+def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport, keyset, keys, support, *, offline):
     recipient_key = recipient.public_key.format().hex()
     fixture_keys = {"id": keyset, "denominations": keys, "input_fee_ppk": FEE_PPK}
     frozen = rust("prepare", amount=FACE, recipient=recipient_key, keys=fixture_keys)
@@ -136,24 +172,29 @@ def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport,
     assert all(item["state"] == "UNSPENT" for item in observed)
     assert sum(item["amount"] for item in locked) == FACE
     payload = {"id": REQUEST_ID, "mint": FIXTURE_MINT, "unit": "sat", "proofs": locked}
-    return invoice["payment_hash"], unpack(support, payload, transport, wrong_transport)
+    if offline:
+        proofs, replayed = recover_after_eviction(support, payload, transport, wrong_transport)
+    else:
+        proofs = unpack(support, payload, transport, wrong_transport)
+        replayed = proofs
+    return invoice["payment_hash"], proofs, replayed
 
 
-def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net):
-    def inputs(key):
+def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net, replayed=None):
+    def inputs(key, selected):
         return [
             {**item, "witness": json.dumps({
                 "signatures": [key.sign_schnorr(hashlib.sha256(item["secret"].encode()).digest()).hex()],
             })}
-            for item in proofs
+            for item in selected
         ]
 
     amounts = [1 << bit for bit in range(net.bit_length()) if net & (1 << bit)]
     outputs, material = new_outputs(keyset, amounts)
-    request = {"inputs": inputs(wrong_recipient), "outputs": encode_outputs(outputs)}
+    request = {"inputs": inputs(wrong_recipient, proofs), "outputs": encode_outputs(outputs)}
     expect(mint.post(REDEEM_PATH, json=request), 400)
     assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
-    result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient)}))
+    result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient, proofs)}))
     assert sum(item["amount"] for item in result["signatures"]) == net
     assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
     ids = rust("proof_state_ids", proofs=proofs)
@@ -161,7 +202,8 @@ def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net):
     assert [item["Y"] for item in observed] == ids
     assert all(item["state"] == "SPENT" for item in observed)
     fresh, _ = new_outputs(keyset, amounts)
-    expect(mint.post(REDEEM_PATH, json={"inputs": inputs(recipient), "outputs": encode_outputs(fresh)}), 400)
+    previously_delivered = proofs if replayed is None else replayed
+    expect(mint.post(REDEEM_PATH, json={"inputs": inputs(recipient, previously_delivered), "outputs": encode_outputs(fresh)}), 400)
     return [proof(signature, secret, keys)
             for signature, secret in zip(result["signatures"], material, strict=True)]
 
@@ -226,16 +268,16 @@ def run(support):
                 alice_transport, bob_transport = PrivateKey(), PrivateKey()
                 hashes = set()
                 wallet_funds = []
-                for recipient, wrong, transport, other_transport in [
+                for index, (recipient, wrong, transport, other_transport) in enumerate([
                     (alice, bob, alice_transport, bob_transport),
                     (bob, alice, bob_transport, alice_transport),
                     (alice, bob, alice_transport, bob_transport),
-                ]:
-                    payment_hash, proofs = confirmed_proofs(
-                        mint, reserve, root, recipient, transport, other_transport, keyset, keys, support,
+                ]):
+                    payment_hash, proofs, replayed = confirmed_proofs(
+                        mint, reserve, root, recipient, transport, other_transport, keyset, keys, support, offline=index == 0,
                     )
                     hashes.add(payment_hash)
-                    wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, wrong, NET))
+                    wallet_funds.append(redeem(mint, keyset, keys, proofs, recipient, wrong, NET, replayed))
                 assert len(hashes) == 3
                 assert reserve.pay_attempts == 0
                 pay_direct(mint, reserve, keyset, keys, wallet_funds[-1], support)
@@ -255,6 +297,7 @@ def run(support):
                 reserve.shutdown()
                 worker.join(timeout=10)
     print("3 distinct 15-sat quotes; original proofs restored; 3 gifts decrypted by their recipients; 14 sat redeemed per quote.")
+    print("After eight simulated offline days and relay eviction, fresh wraps redeemed the original payment once; the mint rejected the duplicate.")
     print("Nutshell decoded the published Android request; direct payment locked 13 sats and redeemed 12 sats without a Lightning call.")
 
 
