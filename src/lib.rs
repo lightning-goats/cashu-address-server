@@ -15,3 +15,5 @@ pub mod provider;
 pub mod quote;
 
 pub mod lnurl;
+
+pub mod recovery;

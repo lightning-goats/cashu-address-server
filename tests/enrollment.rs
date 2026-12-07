@@ -576,6 +576,7 @@ fn fixture_sign_blinds<'a>(
 async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     use std::{
         collections::BTreeMap,
+        os::unix::fs::DirBuilderExt,
         sync::{
             Arc, Mutex,
             atomic::{AtomicBool, Ordering},
@@ -597,6 +598,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         payment::{JournalRecord, PaymentStore},
         provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
         quote::{Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment},
+        recovery::{self, RecoveryReceiver},
     };
     use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
     use tower::ServiceExt;
@@ -604,6 +606,8 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
 
     struct Journal {
         permit: Arc<AtomicBool>,
+        endpoint: axum::Router,
+        token: String,
     }
 
     impl RecoveryJournal for Journal {
@@ -611,7 +615,25 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             if !self.permit.load(Ordering::SeqCst) {
                 return Err(ProviderError::Unavailable);
             }
-            Ok(record.digest())
+            let response = self
+                .endpoint
+                .clone()
+                .oneshot(
+                    Request::put(format!("/private/cas/v1/recovery/{}", record.operation))
+                        .header("authorization", format!("Bearer {}", self.token))
+                        .header("content-type", "application/json")
+                        .body(Body::from(serde_json::to_vec(record).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let ack: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap())
+                    .unwrap();
+            let mut digest = [0; 32];
+            hex::decode_to_slice(ack["digest"].as_str().unwrap(), &mut digest).unwrap();
+            Ok(digest)
         }
     }
 
@@ -743,12 +765,28 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             .serialize(),
     )
     .unwrap();
+    struct RemoveDirectory(std::path::PathBuf);
+    impl Drop for RemoveDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory =
+        RemoveDirectory(std::env::temp_dir().join(format!("cas-journal-{}", Uuid::new_v4())));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory.0)
+        .unwrap();
+    let token = hex::encode(rand::random::<[u8; 32]>());
+    let receiver = Arc::new(RecoveryReceiver::new(directory.0.clone(), &token).unwrap());
     let permit = Arc::new(AtomicBool::new(false));
     let claimant = QuoteService::new(
         store,
         mint,
         Journal {
             permit: permit.clone(),
+            token,
+            endpoint: recovery::router(receiver),
         },
         Currency::Bitcoin,
         invoice_key,
@@ -829,6 +867,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     assert_eq!(registered["allowsNostr"], true);
     assert_eq!(request(endpoint.clone()).await["status"], "ERROR");
     assert_eq!(seen.lock().unwrap().quote_attempts, 0);
+    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 0);
     permit.store(true, Ordering::SeqCst);
     assert_eq!(request(endpoint.clone()).await["status"], "ERROR");
     let paid = request(endpoint).await;
@@ -838,6 +877,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         hex::encode(Sha256::digest(exact.as_bytes()))
     );
     assert_eq!(seen.lock().unwrap().quote_attempts, 2);
+    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
     assert_eq!(routes.claimant.poll(4).await.unwrap(), (1, 0));
     assert_eq!(routes.claimant.poll(4).await.unwrap(), (0, 0));
     let operation: Uuid =
