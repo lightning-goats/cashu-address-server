@@ -59,7 +59,9 @@ still require the measured lg1 baseline and benchmark.
    `/etc/cashu-address/migrate.env` in place, run `cas-migrate.service`
    explicitly, then apply `deploy/native/roles.sql` as `cas_migrate` to the
    CAS database. Record the applied versions and checksums before starting
-   any application unit.
+   any application unit. The operator can redirect the reviewed SQL into
+   `psql -f -` so the database role needs no read access to the operator's
+   staging directory.
 6. Start the selected application units explicitly. Use an owned parent
    directory with traversal for the intended proxy group and no group writes.
    The process binds a mode 0660 Unix socket. systemd cleans the runtime

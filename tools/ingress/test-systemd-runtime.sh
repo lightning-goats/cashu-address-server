@@ -43,7 +43,7 @@ cleanup() {
     sudo -n systemctl daemon-reload || true
     "$pg/pg_ctl" -D "$root/db" -m immediate -w stop >/dev/null 2>&1 || true
     sudo -n rm -rf -- "$app" "$config"
-    rm -rf -- "$root"
+    sudo -n rm -rf -- "$root"
 }
 trap cleanup EXIT
 
@@ -61,7 +61,8 @@ sudo -n dd if=/dev/urandom of="$config/credentials/web/route-key" bs=32 count=1 
 sudo -n install -m 0644 "$native/systemd/"{cas-migrate.service,cas-web.service,cas.slice} "$units/"
 sudo -n systemctl daemon-reload
 
-"$pg/initdb" -D "$root/db" -U "$(id -un)" --no-locale --encoding=UTF8 --auth-local=peer >/dev/null
+"$pg/initdb" -D "$root/db" -U "$(id -un)" --no-locale --encoding=UTF8 \
+    --auth-local=peer --auth-host=scram-sha-256 >/dev/null
 cat "$native/pg_hba.conf.example" "$root/db/pg_hba.conf" > "$root/pg_hba.conf"
 mv "$root/pg_hba.conf" "$root/db/pg_hba.conf"
 "$pg/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
@@ -69,7 +70,7 @@ mv "$root/pg_hba.conf" "$root/db/pg_hba.conf"
 psql=("$pg/psql" -X -q -v ON_ERROR_STOP=1 -h "$root")
 "${psql[@]}" -d postgres -f "$native/create-db.sql" >/dev/null
 sudo -n systemctl start cas-migrate.service
-sudo -n -u cas_migrate "${psql[@]}" -d cashu_address -f "$native/roles.sql"
+sudo -n -u cas_migrate "${psql[@]}" -d cashu_address -f - < "$native/roles.sql"
 applied=$(sudo -n -u cas_migrate "${psql[@]}" -At -d cashu_address \
     -c 'SELECT count(*) FROM _sqlx_migrations WHERE success')
 expected=$(find "$here/../../migrations" -maxdepth 1 -type f -name '*.sql' | wc -l)
