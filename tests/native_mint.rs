@@ -613,11 +613,21 @@ async fn native_application_against_disposable_mint() {
 
     let first_invoice: Bolt11Invoice = invoices[0].0.parse().unwrap();
     assert_eq!(first_invoice.expiry_time(), Duration::from_secs(10));
+    let pending_keysets = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT quotes_without_invoice, unpaid_invoices, paid_unissued
+              FROM cas_keyset_issuance_backlog",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
     let first_expiry = first_invoice.expires_at().unwrap().as_secs();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let wait = Duration::from_secs(first_expiry + 1).saturating_sub(now);
     assert!(wait <= Duration::from_secs(11));
     tokio::time::sleep(wait).await;
+    assert_eq!(pending_keysets().await, [(0, 4, 0)]);
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
 
     let outage_client = fixture_client("127.0.0.2");
@@ -708,10 +718,12 @@ async fn native_application_against_disposable_mint() {
     let reserve_settlement = fs::read_to_string(root.join("settlement-recorded")).unwrap();
     assert_eq!(settlement, reserve_settlement.parse::<i64>().unwrap());
     assert!(settlement > expiry);
+    assert_eq!(pending_keysets().await, [(0, 0, 4)]);
     for _ in &invoices {
         assert!(routes.claimant.issue_one().await.unwrap());
     }
     assert!(!routes.claimant.issue_one().await.unwrap());
+    assert!(pending_keysets().await.is_empty());
 
     let suspended_inbox = list_payments(&client, &edge, &owners[1]).await;
     let suspended_payments = suspended_inbox["payments"].as_array().unwrap();

@@ -127,11 +127,18 @@ async fn operator_report() -> Result<(), &'static str> {
         .execute(&mut *transaction)
         .await
         .map_err(|_| "report unavailable")?;
-    let report: String =
-        sqlx::query_scalar("SELECT summary::text FROM public.cas_operator_summary")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|_| "report unavailable")?;
+    let report: String = sqlx::query_scalar(
+        "SELECT (summary || jsonb_build_object(
+            'schema_version', 3,
+            'pending_issuance_by_keyset', (
+                SELECT coalesce(jsonb_object_agg(k.keyset_id, to_jsonb(k) - 'keyset_id'), '{}'::jsonb)
+                FROM public.cas_keyset_issuance_backlog k
+            )
+         ))::text FROM public.cas_operator_summary",
+    )
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| "report unavailable")?;
     transaction
         .commit()
         .await
