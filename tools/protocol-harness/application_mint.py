@@ -149,10 +149,7 @@ class Adapter(BaseHTTPRequestHandler):
         server = self.server
         mint = server.mint
         if self.path.startswith(PRIVATE + "recovery/") and self.command == "PUT":
-            response = server.journal.put(self.path, content=raw, headers={
-                "Authorization": server.journal_authorization, "Content-Type": "application/json",
-            })
-            return response.json(), response.status_code
+            return self.append_journal(raw)
         if self.path.startswith(PRIVATE + "keysets/"):
             return self.keyset()
         if not self.path.startswith(PRIVATE + "quotes/"):
@@ -202,6 +199,26 @@ class Adapter(BaseHTTPRequestHandler):
             return {"outputs": claim["outputs"], "signatures": issued["signatures"]}, 200
         return {}, 404
 
+    def append_journal(self, raw):
+        server = self.server
+        response = server.journal.put(self.path, content=raw, headers={
+            "Authorization": server.journal_authorization, "Content-Type": "application/json",
+        })
+        ack = response.json()
+        if (server.root / "drop-journal-ack").is_file() and server.lost_journal_ack is None:
+            assert response.status_code == 200
+            operation = ack["operation"]
+            assert operation not in server.quotes
+            assert (server.root / "journal" / f"{operation}.json").is_file()
+            server.lost_journal_ack = operation, raw, ack
+            (server.root / "journal-ack-dropped").touch()
+            return None, None
+        if server.lost_journal_ack is not None and self.path.endswith("/" + server.lost_journal_ack[0]):
+            assert response.status_code == 200
+            assert (raw, ack) == server.lost_journal_ack[1:], "journal retry changed the record or acknowledgment"
+            (server.root / "journal-ack-restored").touch()
+        return ack, response.status_code
+
     def keyset(self):
         server = self.server
         mint = server.mint
@@ -232,6 +249,8 @@ class Adapter(BaseHTTPRequestHandler):
         original = json.loads(raw)
         assert original["operation"] == operation and original["keyset_id"] == server.keyset
         assert (server.root / "journal" / f"{operation}.json").is_file()
+        if server.lost_journal_ack is not None and operation == server.lost_journal_ack[0]:
+            assert (server.root / "journal-ack-restored").is_file()
         if operation in server.quotes:
             prior, quote = server.quotes[operation]
             return (quote, 200) if prior == original else ({}, 409)
@@ -363,6 +382,7 @@ def run(support, test_binary, pg_bin):
             server.keyset, server.keys = current["id"], current["keys"]
             server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
             server.lost_issuance_reply = None
+            server.lost_journal_ack = None
             server.disconnected_requests = 0
             with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
                               base_url="http://journal", timeout=5) as journal, background(server):
