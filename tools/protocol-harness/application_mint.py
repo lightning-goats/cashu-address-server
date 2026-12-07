@@ -129,17 +129,18 @@ class Adapter(BaseHTTPRequestHandler):
         try:
             lookup = (self.command == "GET" and self.path.startswith(PRIVATE + "quotes/")
                       and self.path.endswith("/recovery"))
-            role = "recovery" if lookup else "claimant"
+            journal = self.path.startswith(PRIVATE + "recovery/")
+            role = "recovery" if lookup else "journal" if journal else "claimant"
             if self.connection.getpeercert()["subject"] != ((("commonName", f"cas-fixture-{role}"),),):
                 return self.reply({}, 403)
             expected = self.server.authorization
             if lookup:
                 expected = self.server.lookup_authorization
-            elif self.path.startswith(PRIVATE + "recovery/"):
+            elif journal:
                 expected = self.server.journal_authorization
             if self.headers.get("Authorization") != expected:
                 return self.reply({}, 401)
-            if not self.path.startswith(PRIVATE + "recovery/"):
+            if not journal:
                 self.record_fixture_settlement()
                 # The reserve can settle while the claimant receives no mint
                 # response. Leave the journal route available during this test.
@@ -177,6 +178,11 @@ class Adapter(BaseHTTPRequestHandler):
     def handle_request(self, raw):
         server = self.server
         mint = server.mint
+        if self.path == PRIVATE + "recovery/ready" and self.command == "GET":
+            response = server.journal.get(self.path, headers={
+                "Authorization": server.journal_authorization,
+            })
+            return response.json() if response.status_code == 200 else {}, response.status_code
         if self.path.startswith(PRIVATE + "recovery/") and self.command == "PUT":
             return self.append_journal(raw)
         if self.path.startswith(PRIVATE + "keysets/"):
@@ -395,7 +401,7 @@ http {{
         process.wait(timeout=10)
 
 
-def run(support, test_binary, pg_bin):
+def prepare_mint_support(support, *, keyset_controls=False):
     # Preserve upstream semantics. Match the CAS quote namespace only in the copied fixture.
     for path, old, new in (
         ("lg_mint.py", 'f"goats-{payload.request_id}"', 'f"cas-{payload.request_id}"'),
@@ -405,18 +411,52 @@ def run(support, test_binary, pg_bin):
         original = source.read_text()
         assert original.count(old) == 1
         source.write_text(original.replace(old, new))
-    launcher = support / "lg_mint.py"
-    original = launcher.read_text()
-    entrypoint = 'if __name__ == "__main__":'
-    assert original.count(entrypoint) == 1
-    launcher.write_text(original.replace(entrypoint, KEYSET_CONTROL + "\n\n" + entrypoint))
+    if keyset_controls:
+        launcher = support / "lg_mint.py"
+        original = launcher.read_text()
+        entrypoint = 'if __name__ == "__main__":'
+        assert original.count(entrypoint) == 1
+        launcher.write_text(original.replace(entrypoint, KEYSET_CONTROL + "\n\n" + entrypoint))
+
+
+def fixture_credentials(root):
+    (root / "journal").mkdir(mode=0o700)
+    (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
+    (root / "project-quote-token").write_text(PROJECT_TOKEN)
+    (root / "mint-lookup-token").write_text(secrets.token_hex(24))
+    subprocess.run([PROJECT / "tools/private-tls/credentials.sh", root], check=True)
+
+
+@contextmanager
+def private_adapter(root, mint, reserve, handler=Adapter):
+    current = expect(mint.get("/v1/keys"))["keysets"][0]
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(root / "server.crt", root / "server.key")
+        context.load_verify_locations(root / "ca.crt")
+        context.verify_mode = ssl.CERT_REQUIRED
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.root, server.mint, server.reserve = root, mint, reserve
+        server.authorization = "Bearer " + (root / "token").read_text().strip()
+        server.journal_authorization = "Bearer " + (root / "journal-token").read_text().strip()
+        server.lookup_authorization = "Bearer " + (root / "mint-lookup-token").read_text().strip()
+        server.keyset, server.keys = current["id"], current["keys"]
+        server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
+        server.lost_issuance_reply = None
+        server.lost_journal_ack = None
+        server.lost_mint_quote = None
+        server.disconnected_requests = 0
+        with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
+                          base_url="http://journal", timeout=5) as journal, background(server):
+            server.journal = journal
+            yield server
+
+
+def run(support, test_binary, pg_bin):
+    prepare_mint_support(support, keyset_controls=True)
     with TemporaryDirectory(prefix="cas-mint-") as raw, ExitStack() as stack:
         root = Path(raw)
-        (root / "journal").mkdir(mode=0o700)
-        (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
-        (root / "project-quote-token").write_text(PROJECT_TOKEN)
-        (root / "mint-lookup-token").write_text(secrets.token_hex(24))
-        subprocess.run([PROJECT / "tools/private-tls/credentials.sh", root], check=True)
+        fixture_credentials(root)
         stack.enter_context(short_first_payment_invoice())
         reserve = stack.enter_context(Fixture(root / "reserve.sock"))
         stack.enter_context(background(reserve))
@@ -427,28 +467,8 @@ def run(support, test_binary, pg_bin):
         stack.callback(process.wait, timeout=10)
         stack.callback(process.terminate)
         stack.callback(mint.close)
-        current = expect(mint.get("/v1/keys"))["keysets"][0]
-        with HTTPServer(("127.0.0.1", 0), Adapter) as server:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(root / "server.crt", root / "server.key")
-            context.load_verify_locations(root / "ca.crt")
-            context.verify_mode = ssl.CERT_REQUIRED
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-            server.root, server.mint, server.reserve = root, mint, reserve
-            server.authorization = "Bearer " + (root / "token").read_text().strip()
-            server.journal_authorization = "Bearer " + (root / "recovery-token").read_text().strip()
-            server.lookup_authorization = "Bearer " + (root / "mint-lookup-token").read_text().strip()
-            server.keyset, server.keys = current["id"], current["keys"]
-            server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
-            server.lost_issuance_reply = None
-            server.lost_journal_ack = None
-            server.lost_mint_quote = None
-            server.disconnected_requests = 0
-            with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
-                              base_url="http://journal", timeout=5) as journal, background(server):
-                server.journal = journal
-                database = stack.enter_context(disposable_postgres(root, pg_bin))
-                edge = stack.enter_context(ingress(root))
+        with private_adapter(root, mint, reserve) as server:
+            with disposable_postgres(root, pg_bin) as database, ingress(root) as edge:
                 result = subprocess.run([test_binary, "--ignored", "--nocapture"], timeout=90, env={
                     **os.environ, "CAS_TEST_MINT_ROOT": str(root), "CAS_TEST_NATIVE_DATABASE": database,
                     "CAS_TEST_NATIVE_EDGE": edge, "CAS_TEST_MINT_ORIGIN": f"https://127.0.0.1:{server.server_port}/",

@@ -44,6 +44,38 @@ The hosted `stock-locked-qr` workflow verifies the released APK, creates an offl
 4. From a compatible sender wallet pay A's public direct request with funds already at the mint. Record the sender's input and fee and A's actual receipt. Check that CAS creates no invoice or inbox entry for it.
 5. For recovery, leave a separate payment's receiving wallet offline. Export from its CAS inbox, restore the corresponding key into a clean wallet and redeem the export. Reopen the original wallet and verify the same payment adds no value a second time. Record relay eviction and an aged fresh wrap as a separate run when the staging relay can reproduce them.
 
+### Keep a disposable mint running for the attended test
+
+Use the [pinned protocol harness](protocol-tests.md) and its prepared Nutshell
+virtual environment. Start the mint fixture with an optional loopback port
+for the wallet-facing routes. Leave this terminal open during the test.
+
+```sh
+tools/protocol-harness/run.sh --attended /path/to/pinned-goats /path/to/pinned-nutshell 9490
+```
+
+The startup record gives a loopback wallet upstream, the two private CAS
+origins, the fixture invoice-signing public key, and the directory containing
+the separate mint and journal client credentials. Copy those named provider
+credentials through the existing private provisioning channel for the
+disposable claimant. Use the approved HTTPS staging mint hostname for
+`CAS_MINT_URL` and in the stock wallet. Configure its existing staging TLS
+ingress to proxy to the reported wallet upstream. The disposable CA
+authenticates the local private interfaces. The stock app connects to the
+staging hostname under its trusted public certificate chain. Limit that
+staging ingress to the approved CAS and device test sources.
+
+The wallet upstream supports key discovery, proof-state lookup, restore and
+swap. Keep the private quotation and recovery interfaces on the fixture
+host. Once the payer has requested the two separate fixture invoices and the
+receiver is offline, enter `settle 2` in the terminal. The fixture simulates
+reserve settlement for exactly two pending invoices. Wait for a
+`settled_fixture_invoices` count of two and confirmed issuance in CAS before
+reconnecting the receiver. The fixture does not use a Lightning funding
+source. Keep its synthetic invoices in the test environment. Enter `quit`
+after collecting the evidence to close the listeners and discard the
+disposable mint and recovery data.
+
 ### Record stock Android balance and receipt evidence
 
 Use the pinned APK, an empty disposable wallet, the staging mint, and the

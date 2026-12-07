@@ -124,3 +124,5 @@ jobs:
       - name: Run the native payment and redemption fixture
         run: |
           tools/protocol-harness/run.sh fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin
+      - name: Rehearse the attended disposable mint
+        run: tools/protocol-harness/run.sh --attended-smoke fixture/lightning-goats fixture/nutshell

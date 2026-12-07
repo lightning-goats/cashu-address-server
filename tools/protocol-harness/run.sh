@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+mode=
+if [[ "${1:-}" == --attended || "${1:-}" == --attended-smoke ]]; then
+    mode=$1
+    shift
+fi
+
 goats=${1:?Pass the pinned Lightning Goats reference checkout}
 nutshell=${2:?Pass the patched, disposable Nutshell reference checkout}
-pg_bin=${3:-}
+fixture_arg=${3:-}
 goats=$(realpath -- "$goats")
 nutshell=$(realpath -- "$nutshell")
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 reserve="$goats/deploy/breez-reserve"
 project=$(realpath -- "$here/../..")
-cargo build --manifest-path "$project/Cargo.toml" --locked --example issuance_fixture
 target=$(cargo metadata --manifest-path "$project/Cargo.toml" --locked --no-deps --format-version=1 |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 fixture="$target/debug/examples/issuance_fixture"
@@ -26,6 +31,24 @@ install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$suppo
 install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.py" \
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
 
+if [[ -n "$mode" ]]; then
+    wallet_port=${fixture_arg:-0}
+    if [[ ! "$wallet_port" =~ ^[0-9]{1,5}$ ]] || (( 10#$wallet_port > 65535 )); then
+        echo 'Expected a loopback port from 0 to 65535.' >&2
+        exit 2
+    fi
+    cargo build --manifest-path "$project/Cargo.toml" --locked --bin cashu-address-server
+    if [[ "$mode" == --attended-smoke ]]; then
+        cargo build --manifest-path "$project/Cargo.toml" --locked --example issuance_fixture
+    fi
+    env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
+        CAS_TEST_ISSUANCE_FIXTURE="$fixture" \
+        "$nutshell/.venv/bin/python" -B "$here/attended_mint.py" "$support" "$target/debug/cashu-address-server" "$wallet_port" "$mode"
+    exit
+fi
+
+cargo build --manifest-path "$project/Cargo.toml" --locked --example issuance_fixture
+pg_bin=$fixture_arg
 if [[ -n "$pg_bin" ]]; then
     test_binary=$(cargo test --manifest-path "$project/Cargo.toml" --locked --test native_mint \
         --no-run --message-format=json | python3 -c '
