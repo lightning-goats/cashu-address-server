@@ -106,13 +106,14 @@ async fn signed_post(
     .await
 }
 
-async fn enroll(
+async fn set_wallet_route(
     client: &reqwest::Client,
     edge: &str,
     owner: &Keys,
     transport: &Keys,
     spending: &SecretKey,
     request_id: &str,
+    expected_version: i64,
 ) -> String {
     let mut profile = vec![0, 32];
     profile.extend(hex::decode(transport.public_key().to_hex()).unwrap());
@@ -133,7 +134,7 @@ async fn enroll(
     .unwrap();
     let body = json!({
         "wallet_request":format!("creqA{}", URL_SAFE_NO_PAD.encode(request)),
-        "expected_version":0, "disclose_direct_request":false,
+        "expected_version":expected_version, "disclose_direct_request":false,
         "profile":{"visible":true,"publish_nip05":false,"display_name":"Fixture recipient","about":"","website":""},
     })
     .to_string();
@@ -145,7 +146,7 @@ async fn enroll(
         body,
     )
     .await;
-    assert_eq!(response["route_version"], 1);
+    assert_eq!(response["route_version"], expected_version + 1);
     response["address"]
         .as_str()
         .and_then(|value| value.strip_suffix("@addresses.example.com"))
@@ -289,13 +290,14 @@ async fn native_application_against_disposable_mint() {
     let mut names = Vec::new();
     for i in 0..2 {
         names.push(
-            enroll(
+            set_wallet_route(
                 &client,
                 &edge,
                 &owners[i],
                 &transports[i],
                 &spending[i],
                 ids[i],
+                0,
             )
             .await,
         );
@@ -353,6 +355,20 @@ async fn native_application_against_disposable_mint() {
     );
     let disconnect = root.join("mint-disconnected");
     fs::write(&disconnect, "").unwrap();
+    let replacement_transport = Keys::generate();
+    let replacement_spending = SecretKey::from_byte_array([33; 32]).unwrap();
+    let rotated_name = set_wallet_route(
+        &client,
+        &edge,
+        &owners[0],
+        &replacement_transport,
+        &replacement_spending,
+        "rotated-wallet",
+        1,
+    )
+    .await;
+    assert_eq!(rotated_name, names[0]);
+
     let first_invoice: Bolt11Invoice = invoices[0].0.parse().unwrap();
     assert_eq!(first_invoice.expiry_time(), Duration::from_secs(10));
     let first_expiry = first_invoice.expires_at().unwrap().as_secs();
@@ -487,6 +503,11 @@ async fn native_application_against_disposable_mint() {
     let mut counts = [0, 0];
     let mut proofs_for_redemption = Vec::new();
     for gift in gifts {
+        assert!(
+            nip59::extract_rumor(&replacement_transport, &gift)
+                .await
+                .is_err()
+        );
         let a = nip59::extract_rumor(&transports[0], &gift).await;
         let b = nip59::extract_rumor(&transports[1], &gift).await;
         let (recipient, opened) = match (a, b) {
@@ -499,9 +520,13 @@ async fn native_application_against_disposable_mint() {
         assert_eq!(payload["id"], ids[recipient]);
         assert_eq!(payload["mint"], MINT);
         counts[recipient] += 1;
+        let mut wrong = vec![hex::encode(spending[1 - recipient].secret_bytes())];
+        if recipient == 0 {
+            wrong.push(hex::encode(replacement_spending.secret_bytes()));
+        }
         proofs_for_redemption.push(json!({"proofs":payload["proofs"],
             "recipient":hex::encode(spending[recipient].secret_bytes()),
-            "wrong":hex::encode(spending[1-recipient].secret_bytes())}));
+            "wrong":wrong}));
     }
     assert_eq!(counts, [2, 1]);
     fs::write(
@@ -519,6 +544,9 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(down.status(), reqwest::StatusCode::BAD_GATEWAY);
     println!(
         "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled three settlements, including one after its signed BOLT11 expiry."
+    );
+    println!(
+        "CAS delivered both outstanding payments to the original route after the recipient replaced their wallet."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();
