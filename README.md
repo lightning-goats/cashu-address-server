@@ -10,5 +10,7 @@ and [deployment coordination](docs/deployment-coordination.md). The [protocol te
 
 The [wallet guide](docs/wallet.md) covers enrollment, payment options and recovery. It includes the stock Android and Primal acceptance checklist.
 
+The [privacy and retention policy](docs/privacy-retention.md) describes data handling, mint trust, and operator review before public enrollment.
+
 Run the integration suite with `tools/postgres/test.sh /path/to/postgresql/bin`.
 For the request parser alone, run `cargo test --locked --test locked_request`.

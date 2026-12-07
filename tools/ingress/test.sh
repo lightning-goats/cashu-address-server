@@ -32,7 +32,7 @@ error_log $root/nginx.log notice;
 pid $root/nginx.pid;
 events { worker_connections 64; }
 http {
-    access_log off;
+    access_log $root/access.log;
     client_body_temp_path $root/body;
     proxy_temp_path $root/proxy;
     fastcgi_temp_path $root/fastcgi;
@@ -81,5 +81,9 @@ cas_pid=
 check '/.well-known/nostr.json?name=fixture-identity' legacy
 check '/lnurlp/fixture-herd/callback?amount=9000' legacy
 [[ "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$base/lnurlp/unknown-name/callback?amount=1000&nostr=sentinel")" == 502 ]]
-! grep -Fq 'sentinel' "$root/nginx.log"
-echo 'Ingress fixture preserved legacy paths and raw queries, declined HEAD issuance, and ran legacy routes during CAS outage.'
+if grep -Fq 'sentinel' "$root/nginx.log" "$root/access.log"; then
+    echo 'An invoice query marker reached the Nginx logs' >&2
+    exit 1
+fi
+grep -q 'GET /untouched HTTP/' "$root/access.log"
+echo 'Ingress fixture preserved legacy paths and raw queries, omitted invoice query secrets from logs, and ran legacy routes during CAS outage.'

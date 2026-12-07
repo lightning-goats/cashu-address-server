@@ -90,6 +90,34 @@ SQL
 deny 'SET ROLE cas_metrics; SELECT operation FROM personal_payment'
 deny 'SET ROLE cas_metrics; SELECT ciphertext FROM personal_publication_input'
 deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'
+deny 'SET ROLE cas_web; SELECT * FROM public.cas_prune_expired_challenges()'
+deny 'SET ROLE cas_cleanup; SELECT digest FROM enrollment_challenge'
+deny 'SET ROLE cas_cleanup; DELETE FROM enrollment_challenge'
+deny 'SET ROLE cas_cleanup; SELECT digest FROM organization_domain_claim'
+deny 'SET ROLE cas_cleanup; DELETE FROM personal_payment'
+psql "${psql_args[@]}" <<'SQL' >/dev/null
+INSERT INTO enrollment_challenge (digest, domain, expires_at, consumed_at)
+    SELECT decode(lpad(to_hex(id), 64, '0'), 'hex'), 'cleanup.example.test',
+        now() - interval '26 hours', CASE WHEN id = 1 THEN now() - interval '27 hours' END
+    FROM generate_series(1, 1001) AS id;
+INSERT INTO enrollment_challenge (digest, domain, expires_at, consumed_at) VALUES
+    (decode(repeat('cc',32),'hex'),'cleanup.example.test',now() + interval '2 minutes',NULL),
+    (decode(repeat('dd',32),'hex'),'cleanup.example.test',now() - interval '2 minutes',now() - interval '3 minutes');
+INSERT INTO organization_domain_claim (domain, owner, digest, expires_at, billing_domain) VALUES
+    ('old.cleanup.example.test',decode(repeat('11',32),'hex'),decode(repeat('aa',32),'hex'),
+        now() - interval '25 hours','addresses.example.com'),
+    ('fresh.cleanup.example.test',decode(repeat('11',32),'hex'),decode(repeat('bb',32),'hex'),
+        now() + interval '23 hours','addresses.example.com');
+SQL
+[[ "$(CAS_DB_USER=cas_cleanup "$binary" prune-expired-challenges)" == \
+    'Removed 1000 expired signing challenges and 1 expired domain claims.' ]]
+[[ "$(CAS_DB_USER=cas_cleanup "$binary" prune-expired-challenges)" == \
+    'Removed 1 expired signing challenges and 0 expired domain claims.' ]]
+[[ "$(CAS_DB_USER=cas_cleanup "$binary" prune-expired-challenges)" == \
+    'Removed 0 expired signing challenges and 0 expired domain claims.' ]]
+[[ "$(psql "${psql_args[@]}" -qAtc "SELECT count(*) FROM enrollment_challenge WHERE domain = 'cleanup.example.test'")" == 2 ]]
+[[ "$(psql "${psql_args[@]}" -qAtc 'SELECT domain FROM organization_domain_claim')" == fresh.cleanup.example.test ]]
+[[ "$(psql "${psql_args[@]}" -qAtc 'SELECT count(*) FROM personal_payment')" == 3 ]]
 deny 'SET ROLE cas_web; SELECT summary FROM cas_operator_summary'
 deny 'SET ROLE cas_member; SELECT encrypted_request FROM wallet_route'
 deny 'SET ROLE cas_member; SELECT invoice FROM personal_payment'
