@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use url::{Host, Url};
 
-use crate::{nostr::Event, request::LockedRequest};
+use crate::{nostr::Event, profile::Preferences, request::LockedRequest};
 
 const ROUTE_PATH: &str = "/api/v1/account/route";
+pub(crate) const SETTINGS_PATH: &str = "/api/v1/account/settings";
 const MAX_BODY: usize = 10_240;
 const MAX_EVENT_AGE_SECONDS: u64 = 120;
 const CLOCK_SKEW_SECONDS: u64 = 15;
@@ -36,6 +37,7 @@ struct RouteForm {
     wallet_request: String,
     expected_version: i64,
     disclose_direct_request: bool,
+    profile: Option<Preferences>,
 }
 
 pub struct Enrollment {
@@ -52,6 +54,14 @@ pub struct RegisteredAddress {
     pub domain: String,
     pub name: String,
     pub route_version: i64,
+}
+
+#[derive(serde::Serialize)]
+pub struct CurrentSettings {
+    pub address: Option<String>,
+    pub route_version: i64,
+    pub profile: Preferences,
+    pub disclose_direct_request: bool,
 }
 
 impl Enrollment {
@@ -87,10 +97,18 @@ impl Enrollment {
     /// Issue a URL to sign as the NIP-98 `u` tag. The caller must apply HTTP
     /// admission limits before minting challenges.
     pub async fn start_challenge(&self) -> Result<Url, EnrollmentError> {
+        self.challenge_at(ROUTE_PATH).await
+    }
+
+    pub async fn settings_challenge(&self) -> Result<Url, EnrollmentError> {
+        self.challenge_at(SETTINGS_PATH).await
+    }
+
+    async fn challenge_at(&self, path: &str) -> Result<Url, EnrollmentError> {
         let raw: [u8; 32] = rand::random();
         let mut url = self
             .origin
-            .join(ROUTE_PATH)
+            .join(path)
             .map_err(|_| EnrollmentError::Configuration)?;
         url.query_pairs_mut()
             .append_pair("challenge", &URL_SAFE_NO_PAD.encode(raw));
@@ -104,6 +122,62 @@ impl Enrollment {
         .await
         .map_err(|_| EnrollmentError::Storage)?;
         Ok(url)
+    }
+
+    pub fn preview_wallet(&self, encoded: &str) -> Result<String, EnrollmentError> {
+        let route = LockedRequest::parse(encoded, &self.mint, &self.relays)
+            .map_err(|_| EnrollmentError::Request)?;
+        let digest = Sha256::digest(route.spending_key().serialize());
+        Ok(hex::encode(&digest[..8]))
+    }
+
+    pub async fn current_settings(
+        &self,
+        challenge: &str,
+        header: &str,
+        body: &[u8],
+        now: u64,
+    ) -> Result<CurrentSettings, EnrollmentError> {
+        if body != b"{}" || challenge.len() != 43 {
+            return Err(EnrollmentError::Authorization);
+        }
+        let nonce: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(challenge)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .filter(|bytes| URL_SAFE_NO_PAD.encode(bytes) == challenge)
+            .ok_or(EnrollmentError::Authorization)?;
+        let mut url = self
+            .origin
+            .join(SETTINGS_PATH)
+            .map_err(|_| EnrollmentError::Configuration)?;
+        url.query_pairs_mut().append_pair("challenge", challenge);
+        let owner =
+            authorize(header, url.as_str(), body, now).ok_or(EnrollmentError::Authorization)?;
+        let name = generated_name(owner)?;
+        let owner = owner.serialize();
+        let updated = sqlx::query(
+            "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
+             WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
+        ).bind(Sha256::digest(nonce).as_slice()).bind(self.domain())
+          .execute(&self.db).await.map_err(|_| EnrollmentError::Storage)?;
+        if updated.rows_affected() != 1 {
+            return Err(EnrollmentError::Authorization);
+        }
+        let route: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT version, public_request IS NOT NULL FROM wallet_route WHERE owner = $1 AND domain = $2
+             ORDER BY version DESC LIMIT 1",
+        ).bind(owner.as_slice()).bind(self.domain()).fetch_optional(&self.db).await.map_err(|_| EnrollmentError::Storage)?;
+        let profile = Preferences::load(&self.db, self.domain(), &owner)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+        let (version, disclose) = route.unwrap_or((0, false));
+        Ok(CurrentSettings {
+            address: (version > 0).then(|| format!("{name}@{}", self.domain())),
+            route_version: version,
+            disclose_direct_request: disclose,
+            profile,
+        })
     }
 
     /// Bind the operation to the configured canonical origin, HTTP method and
@@ -134,7 +208,11 @@ impl Enrollment {
         url.query_pairs_mut().append_pair("challenge", challenge);
         let owner = authorize(authorization, url.as_str(), body, current_unix_seconds)
             .ok_or(EnrollmentError::Authorization)?;
-        let form: RouteForm = serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        let mut form: RouteForm =
+            serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        if let Some(profile) = &mut form.profile {
+            profile.validate().map_err(|_| EnrollmentError::Request)?;
+        }
         let version = form
             .expected_version
             .checked_add(1)
@@ -225,6 +303,12 @@ impl Enrollment {
             .bind(nonce.as_slice()).bind(&encrypted)
             .bind(form.disclose_direct_request.then_some(request.direct_request()))
             .execute(&mut *tx).await.map_err(|_| EnrollmentError::Storage)?;
+        if let Some(profile) = &form.profile {
+            profile
+                .save(&mut tx, domain, &owner)
+                .await
+                .map_err(|_| EnrollmentError::Storage)?;
+        }
         tx.commit().await.map_err(|_| EnrollmentError::Storage)?;
         Ok(RegisteredAddress {
             domain: domain.to_owned(),

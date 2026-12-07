@@ -6,6 +6,7 @@ use cashu_address_server::{
     enrollment::Enrollment,
     inbox, lnurl,
     payment::PaymentStore,
+    profile::{self, LegacyDirectory},
     proof_state::PublicMintStatus,
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
@@ -83,6 +84,28 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
         router = router.merge(inbox::edge_router(std::path::Path::new(&path))?);
+    }
+    if matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes")) {
+        let registry = match env::var_os("CAS_LEGACY_NIP05_FILE") {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if fs::metadata(&path)
+                    .map_err(|_| "legacy NIP-05 registry unavailable")?
+                    .len()
+                    > 65_536
+                {
+                    return Err("legacy NIP-05 registry too large");
+                }
+                let bytes = fs::read(path).map_err(|_| "legacy NIP-05 registry unavailable")?;
+                serde_json::from_slice::<LegacyDirectory>(&bytes)
+                    .map_err(|_| "invalid legacy NIP-05 registry")?
+            }
+            None => LegacyDirectory::default(),
+        };
+        router = router.merge(
+            profile::router(database().await?, url("CAS_ORIGIN")?, registry)
+                .map_err(|_| "invalid public profile configuration")?,
+        );
     }
     axum::serve(bind("CAS_EDGE_ENDPOINT")?, router)
         .await

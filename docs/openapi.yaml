@@ -46,6 +46,67 @@ paths:
           description: Verified invoice with pr and routes, or an LNURL error
         "404":
           description: Payment routes disabled
+  /.well-known/nostr.json:
+    get:
+      summary: Resolve an opt-in Nostr identity and preserve the legacy registry
+      parameters:
+        - in: query
+          name: name
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Names and optional legacy relay hints
+  /api/v1/address/{name}:
+    get:
+      summary: Read the opted-in payment page data
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+      responses:
+        "200":
+          description: Public profile, Lightning address, LNURL and separately opted-in direct request
+        "404":
+          description: Unknown or private payment page
+  /api/v1/account/preview:
+    post:
+      summary: Preview the spending-key fingerprint of a locked wallet request
+      responses:
+        "200":
+          description: Hex-encoded fingerprint
+        "422":
+          description: Invalid wallet request
+  /api/v1/account/profile-suggestion:
+    post:
+      summary: Validate and preview metadata from a signed kind 0 event
+      responses:
+        "200":
+          description: Sanitized, uncommitted metadata
+        "422":
+          description: Invalid or unsigned event
+  /api/v1/account/settings/challenge:
+    post:
+      summary: Allocate a challenge for signed owner settings
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+  /api/v1/account/settings:
+    post:
+      summary: Read the current wallet version and preferences
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: The current owner settings
+        "401":
+          description: Invalid or consumed authorization
   /api/v1/account/challenge:
     post:
       summary: Allocate a short-lived enrollment challenge
@@ -94,6 +155,21 @@ paths:
                   minimum: 0
                 disclose_direct_request:
                   type: boolean
+                profile:
+                  type: object
+                  required: [visible, publish_nip05, display_name, about, website]
+                  additionalProperties: false
+                  properties:
+                    visible:
+                      type: boolean
+                    publish_nip05:
+                      type: boolean
+                    display_name:
+                      type: string
+                    about:
+                      type: string
+                    website:
+                      type: string
       responses:
         "200":
           description: Address and newly committed wallet route version

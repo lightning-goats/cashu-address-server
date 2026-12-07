@@ -1,0 +1,111 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const {randomBytes} = require("node:crypto");
+const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
+const origin = process.env.CAS_ORIGIN;
+const request = fs.readFileSync(process.argv[2], "utf8").trim();
+
+(async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+        const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 390, height: 844}});
+        const privateKey = randomBytes(32).toString("hex");
+        const bundle = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
+        await context.addInitScript({
+            content: bundle + `
+                const fixtureKey = Uint8Array.from(${JSON.stringify([...Buffer.from(privateKey, "hex")])});
+                window.nostr = {
+                    signEvent: async (event) => NostrTools.finalizeEvent(event, fixtureKey),
+                };`,
+        });
+        const page = await context.newPage();
+        const pageErrors = [];
+        page.on("pageerror", (error) => pageErrors.push(error.message));
+
+        const initial = await page.goto(origin + "/cas/setup");
+        assert.ok(initial.headers()["content-security-policy"].includes("form-action 'none'"));
+        await page.getByRole("button", {name: "Load existing settings"}).click();
+        await page.getByRole("status").filter({hasText: "No address yet"}).waitFor();
+
+        const png = await page.evaluate((value) => {
+            const qr = window.qrcode(0, "M");
+            qr.addData(value);
+            qr.make();
+            const size = qr.getModuleCount();
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = (size + 8) * 5;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#fff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "#000";
+            for (let row = 0; row < size; row++) {
+                for (let column = 0; column < size; column++) {
+                    if (qr.isDark(row, column)) ctx.fillRect((column + 4) * 5, (row + 4) * 5, 5, 5);
+                }
+            }
+            return canvas.toDataURL().split(",", 2)[1];
+        }, request);
+        await page.locator("#qr-file").setInputFiles({
+            name: "wallet.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+        });
+        await page.getByRole("status").filter({hasText: "Wallet request scanned"}).waitFor();
+        assert.equal(await page.locator("#wallet-request").inputValue(), request);
+        await page.getByRole("button", {name: "Preview wallet", exact: true}).click();
+        await page.locator("#fingerprint").waitFor();
+        assert.match(await page.locator("#fingerprint-value").textContent(), /^[a-f0-9]{16}$/);
+        await page.locator("#show-page").check();
+        await page.locator("#direct-request").check();
+        await page.locator("#publish-nip05").check();
+        await page.getByText("Profile details", {exact: true}).click();
+        const name = "Fixture <img src=x onerror=alert(1)>";
+        await page.locator("#display-name").fill(name);
+        await page.getByRole("button", {name: "Confirm and sign"}).click();
+        await page.getByRole("status").filter({hasText: "Address saved."}).waitFor();
+        const address = await page.locator("#saved-address").textContent();
+        const handle = address.split("@")[0];
+
+        const nip05 = await context.request.get(origin + "/.well-known/nostr.json?name=" + handle);
+        assert.equal(nip05.headers()["access-control-allow-origin"], "*");
+        const directory = await nip05.json();
+        assert.match(directory.names[handle], /^[a-f0-9]{64}$/);
+        assert.equal(directory.names["synthetic-legacy"].slice(0, 8), "79be667e");
+        assert.equal((await context.request.get(origin + "/@unknown")).status(), 404);
+
+        await page.getByRole("link", {name: "Open payment page"}).click();
+        await page.getByRole("heading", {name, exact: true}).waitFor();
+        assert.equal(await page.locator("img").count(), 0);
+        assert.equal(await page.locator("#payment-address").textContent(), address);
+        assert.ok(await page.locator("#lightning-qr").evaluate((node) => node.width > 150));
+        assert.ok(await page.locator("#cashu-qr").evaluate((node) => node.width > 150));
+        if (process.env.CAS_BROWSER_SCREENSHOT) {
+            await page.screenshot({path: process.env.CAS_BROWSER_SCREENSHOT, fullPage: true});
+        }
+
+        await page.goto(origin + "/cas/inbox");
+        await page.getByRole("button", {name: "Sign to view payments"}).click();
+        await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
+
+        await page.goto(origin + "/cas/setup");
+        await page.getByRole("button", {name: "Load existing settings"}).click();
+        await page.getByRole("status").filter({hasText: "Settings loaded."}).waitFor();
+        await page.locator("#wallet-request").fill(request);
+        await page.getByRole("button", {name: "Preview wallet", exact: true}).click();
+        await page.locator("#fingerprint").waitFor();
+        await page.locator("#show-page").uncheck();
+        await page.locator("#publish-nip05").uncheck();
+        await page.getByRole("button", {name: "Confirm and sign"}).click();
+        await page.getByRole("status").filter({hasText: "Address saved."}).waitFor();
+        assert.equal((await context.request.get(origin + "/@" + handle)).status(), 404);
+        const after = await (await context.request.get(origin + "/.well-known/nostr.json?name=" + handle)).json();
+        assert.deepEqual(after.names, {"synthetic-legacy": directory.names["synthetic-legacy"]});
+        assert.deepEqual(pageErrors, []);
+        console.log("Chromium verified signed setup, camera-file QR scan, payment QR rendering, opt-out, legacy NIP-05 and private inbox.");
+    } finally {
+        await browser.close();
+    }
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

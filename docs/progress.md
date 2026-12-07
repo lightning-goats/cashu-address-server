@@ -24,7 +24,8 @@
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.
 - [x] Payment journal, route freezing, late settlement, issuance leases and encrypted proof outbox verified against disposable PostgreSQL. [Payment state](payment-state.md)
 - [x] Owner inbox API with fresh one-use signatures, partial export and throttled retry. [Inbox contract](inbox.md)
-- [ ] Enrollment and recovery UI, stock device interoperability, load, backup and restore.
+- [x] Signed browser setup, QR scan and render, opt-in pages, legacy NIP-05 preservation and inbox verified with disposable Nginx/Chromium. [Browser evidence](browser.md)
+- [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [ ] Free and Member, then Creator and Organization.
 
