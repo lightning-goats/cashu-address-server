@@ -37,5 +37,20 @@ Use independent scoped PostgreSQL users and service units.
 The disposable end-to-end fixture exercises same-envelope relay retries,
 wallet recipient decryption, rejection by an unrelated wallet, and verified
 receipt tags after settlement. It uses a relay fixture rather than public relay
-delivery. Stock-device delivery, aged-envelope refresh, NUT-07 state checks,
-private inbox and restore drill are separate acceptance gates.
+delivery. Stock-device delivery, private inbox and the off-host restore drill
+are separate acceptance gates.
+
+The delivery process checks the original proof set at the configured public
+mint's NUT-07 endpoint on a bounded schedule. It records the last observation
+and counts of unspent, pending and spent proofs. A failure records an unknown
+state. A complete spent result stops new delivery attempts.
+
+The refresh window is four days from creation. This leaves room for the
+encrypted envelope's randomized timestamp within the pinned Android listener's
+seven-day lookback. An aged envelope is held while proof status is unavailable.
+After a fresh mint observation the worker encrypts only the original unspent
+proofs to the original wallet transport, preserving the request ID. It archives
+the older encrypted event and relay history before scheduling the new event.
+A disposable scenario advances the deadline past the wallet's lookback,
+simulates an outage, then observes a partial spend with a pending proof and
+confirms only the remaining unspent proofs are sent.

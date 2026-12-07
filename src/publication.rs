@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     issuance::Proof,
+    proof_state::{ProofStatus, SpendState},
     relay::{RelaySink, valid_relay},
     request::LockedRequest,
 };
@@ -318,6 +319,8 @@ impl<R: RelaySink> Publisher<R> {
                 JOIN personal_payment p ON p.operation = j.operation AND p.domain = $2
                 WHERE j.kind = $1 AND p.paid_at IS NOT NULL AND j.finished_at IS NULL
                   AND j.next_attempt_at <= clock_timestamp() AND (j.lease_until IS NULL OR j.lease_until <= clock_timestamp())
+                  AND NOT EXISTS (SELECT 1 FROM personal_delivery_observation s WHERE s.operation = j.operation
+                    AND j.kind = 'private_delivery' AND (s.refresh_after <= clock_timestamp() OR s.state = 'spent'))
                   AND EXISTS (SELECT 1 FROM personal_publication_input i
                               WHERE i.operation = j.operation AND i.kind = j.kind)
                 ORDER BY j.next_attempt_at, j.operation LIMIT 1 FOR UPDATE OF j SKIP LOCKED
@@ -426,6 +429,13 @@ impl<R: RelaySink> Publisher<R> {
             .await
             .map_err(|_| PublicationError::Storage)?;
         }
+        if self.key.kind == PublicationKind::Delivery {
+            sqlx::query("INSERT INTO personal_delivery_observation (operation) VALUES ($1)")
+                .bind(lease.operation)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| PublicationError::Storage)?;
+        }
         tx.commit().await.map_err(|_| PublicationError::Storage)?;
         Ok(event)
     }
@@ -452,4 +462,245 @@ impl<R: RelaySink> Publisher<R> {
 
 fn retry_delay(attempts: i64) -> i32 {
     2_i32.pow(attempts.clamp(1, 10) as u32) + (rand::random::<u8>() % 8) as i32
+}
+
+struct ObservationLease {
+    operation: Uuid,
+    token: Uuid,
+    refresh: bool,
+}
+
+struct ProofSnapshot {
+    unspent: i32,
+    pending: i32,
+    spent: i32,
+}
+
+impl ProofSnapshot {
+    fn state(&self) -> &'static str {
+        if self.spent > 0 && self.unspent == 0 && self.pending == 0 {
+            "spent"
+        } else if self.spent > 0 {
+            "partially_spent"
+        } else if self.pending > 0 {
+            "pending"
+        } else {
+            "unspent"
+        }
+    }
+}
+
+impl<R: RelaySink> Publisher<R> {
+    /// Observe one set of original proofs and refresh a delivery that is
+    /// nearing the supported wallet's lookback boundary.
+    pub async fn observe_one(
+        &self,
+        mint_status: &impl ProofStatus,
+    ) -> Result<bool, PublicationError> {
+        if self.key.kind != PublicationKind::Delivery {
+            return Err(PublicationError::Configuration);
+        }
+        let token = Uuid::new_v4();
+        let job: Option<(Uuid, bool)> = sqlx::query_as(
+            "WITH due AS (
+                SELECT s.operation FROM personal_delivery_observation s
+                JOIN personal_payment p ON p.operation = s.operation AND p.domain = $2
+                WHERE s.next_observation_at <= clock_timestamp() AND s.state <> 'spent'
+                    AND (s.check_until IS NULL OR s.check_until <= clock_timestamp())
+                ORDER BY s.next_observation_at, s.operation LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+             )
+             UPDATE personal_delivery_observation s SET check_token = $1,
+                 check_until = clock_timestamp() + interval '60 seconds'
+             FROM due WHERE s.operation = due.operation
+             RETURNING s.operation, s.refresh_after <= clock_timestamp()",
+        )
+        .bind(token)
+        .bind(&self.domain)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| PublicationError::Storage)?;
+        let Some((operation, refresh)) = job else {
+            return Ok(false);
+        };
+        let lease = ObservationLease {
+            operation,
+            token,
+            refresh,
+        };
+        match self.observe(&lease, mint_status).await {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.finish_observation(&lease, None, None).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn observe(
+        &self,
+        lease: &ObservationLease,
+        mint_status: &impl ProofStatus,
+    ) -> Result<(), PublicationError> {
+        let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+            "SELECT nonce, ciphertext FROM personal_publication_input WHERE operation = $1 AND kind = 'private_delivery'",
+        ).bind(lease.operation).fetch_one(&self.db).await.map_err(|_| PublicationError::Storage)?;
+        let input: PublicationInput = self.key.open(
+            b"cas-publication-input-v1",
+            lease.operation,
+            ciphertext,
+            nonce,
+        )?;
+        let PublicationInput::Delivery {
+            request,
+            mint,
+            proofs,
+        } = input
+        else {
+            return Err(PublicationError::Invalid);
+        };
+        let origin = Url::parse(&mint).map_err(|_| PublicationError::Invalid)?;
+        let ids: Vec<_> = proofs
+            .iter()
+            .map(|proof| proof.state_id().map_err(|_| PublicationError::Invalid))
+            .collect::<Result<_, _>>()?;
+        if ids.is_empty()
+            || ids.len() > 64
+            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+        {
+            return Err(PublicationError::Invalid);
+        }
+        let states = mint_status
+            .states(&origin, &ids)
+            .await
+            .map_err(|_| PublicationError::Invalid)?;
+        if states.len() != ids.len() {
+            return Err(PublicationError::Invalid);
+        }
+        let mut snapshot = ProofSnapshot {
+            unspent: 0,
+            pending: 0,
+            spent: 0,
+        };
+        let mut unspent = Vec::new();
+        for (id, proof) in ids.into_iter().zip(proofs) {
+            match states.get(&id).ok_or(PublicationError::Invalid)? {
+                SpendState::Unspent => {
+                    snapshot.unspent += 1;
+                    unspent.push(proof);
+                }
+                SpendState::Pending => snapshot.pending += 1,
+                SpendState::Spent => snapshot.spent += 1,
+            }
+        }
+        let fresh = if lease.refresh && !unspent.is_empty() {
+            Some(
+                PublicationInput::Delivery {
+                    request,
+                    mint,
+                    proofs: unspent,
+                }
+                .event(&self.signing, &self.relays)
+                .await?,
+            )
+        } else {
+            None
+        };
+        self.finish_observation(lease, Some(snapshot), fresh).await
+    }
+
+    async fn finish_observation(
+        &self,
+        lease: &ObservationLease,
+        snapshot: Option<ProofSnapshot>,
+        fresh: Option<(Event, Vec<Url>)>,
+    ) -> Result<(), PublicationError> {
+        let state = snapshot.as_ref().map_or("unknown", ProofSnapshot::state);
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| PublicationError::Storage)?;
+        let held = sqlx::query(
+            "UPDATE personal_delivery_observation SET state = $3, observed_at = clock_timestamp(),
+               check_token = NULL, check_until = NULL, next_observation_at =
+               clock_timestamp() + CASE WHEN $3 IN ('unknown', 'pending', 'partially_spent')
+                                THEN interval '1 minute' ELSE interval '5 minutes' END,
+               unspent_count = $4, pending_count = $5, spent_count = $6
+             WHERE operation = $1 AND check_token = $2 AND check_until > clock_timestamp()",
+        )
+        .bind(lease.operation)
+        .bind(lease.token)
+        .bind(state)
+        .bind(snapshot.as_ref().map(|s| s.unspent))
+        .bind(snapshot.as_ref().map(|s| s.pending))
+        .bind(snapshot.as_ref().map(|s| s.spent))
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| PublicationError::Storage)?;
+        if held.rows_affected() != 1 {
+            return Err(PublicationError::Stale);
+        }
+        if state == "spent" || fresh.is_some() {
+            let idle: bool = sqlx::query_scalar(
+                "SELECT lease_until IS NULL OR lease_until <= clock_timestamp() FROM personal_payment_job
+                 WHERE operation = $1 AND kind = 'private_delivery' FOR UPDATE",
+            ).bind(lease.operation).fetch_one(&mut *tx).await.map_err(|_| PublicationError::Storage)?;
+            if idle {
+                if let Some((event, relays)) = fresh {
+                    self.rotate(&mut tx, lease.operation, event, relays).await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE personal_payment_job SET lease_token = NULL, lease_until = NULL,
+                           finished_at = COALESCE(finished_at, clock_timestamp())
+                         WHERE operation = $1 AND kind = 'private_delivery'",
+                    )
+                    .bind(lease.operation)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| PublicationError::Storage)?;
+                }
+            }
+        }
+        tx.commit().await.map_err(|_| PublicationError::Storage)
+    }
+
+    async fn rotate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        operation: Uuid,
+        event: Event,
+        relays: Vec<Url>,
+    ) -> Result<(), PublicationError> {
+        let (nonce, ciphertext) =
+            self.key
+                .seal(b"cas-publication-envelope-v1", operation, &event)?;
+        sqlx::query(
+            "INSERT INTO personal_delivery_history
+               (operation, generation, event_id, nonce, ciphertext, created_at, relay_attempts)
+             SELECT p.operation, p.generation, p.event_id, p.nonce, p.ciphertext, p.created_at,
+               COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.relay) FROM personal_publication_relay r
+                         WHERE r.operation = p.operation AND r.kind = p.kind), '[]'::jsonb)
+             FROM personal_publication p WHERE p.operation = $1 AND p.kind = 'private_delivery'",
+        ).bind(operation).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        sqlx::query("DELETE FROM personal_publication_relay WHERE operation = $1 AND kind = 'private_delivery'")
+            .bind(operation).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        sqlx::query(
+            "UPDATE personal_publication SET generation = generation + 1, event_id = $2, nonce = $3,
+                ciphertext = $4, created_at = clock_timestamp() WHERE operation = $1 AND kind = 'private_delivery'",
+        ).bind(operation).bind(event.id.as_bytes().as_slice()).bind(nonce.as_slice()).bind(ciphertext)
+          .execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        for relay in relays {
+            sqlx::query(
+                "INSERT INTO personal_publication_relay (operation, kind, relay) VALUES ($1, 'private_delivery', $2)",
+            ).bind(operation).bind(relay.as_str()).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        }
+        sqlx::query(
+            "UPDATE personal_payment_job SET lease_token = NULL, lease_until = NULL, finished_at = NULL,
+              next_attempt_at = clock_timestamp() WHERE operation = $1 AND kind = 'private_delivery'",
+        ).bind(operation).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        sqlx::query(
+            "UPDATE personal_delivery_observation SET refresh_after = clock_timestamp() + interval '4 days' WHERE operation = $1",
+        ).bind(operation).execute(&mut **tx).await.map_err(|_| PublicationError::Storage)?;
+        Ok(())
+    }
 }

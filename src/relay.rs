@@ -102,7 +102,7 @@ fn ack(frame: &str, event: &str) -> Option<bool> {
     }
 }
 
-fn public_ip(ip: IpAddr) -> bool {
+pub(crate) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => public_ipv4(ip),
         IpAddr::V6(ip) => public_ipv6(ip),

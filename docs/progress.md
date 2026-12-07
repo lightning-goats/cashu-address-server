@@ -18,6 +18,7 @@
 - [x] LNURL socket routing, authenticated claimant client and lost-response recovery verified with disposable adapters. [Private interface](private-api.md)
 - [x] Recovery receiver verified for duplicate appends, conflicts, restart, and durable acknowledgment ordering on disposable storage.
 - [x] Encrypted wallet publication and settled-zap receipt workers with durable same-event retries verified in the disposable payment fixture. [Publication](publication.md)
+- [x] NUT-07 observation and aged gift refresh verified with partial, pending, spent and outage fixtures.
 - [ ] CAS-specific HOME adapter agreement, independent recovery storage restore drill, and staging. [Proposed contract](mint-interface.md)
 - [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.

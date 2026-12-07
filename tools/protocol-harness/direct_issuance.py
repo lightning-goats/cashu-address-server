@@ -125,6 +125,10 @@ def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport,
         kind, fields = json.loads(proof["secret"])
         assert kind == "P2PK" and set(fields) == {"nonce", "data"} and fields["data"] == recipient_key
         assert wallet_state(mint, proof) == "UNSPENT"
+    ids = rust("proof_state_ids", proofs=locked)
+    observed = expect(mint.post("/v1/checkstate", json={"Ys": ids}))["states"]
+    assert [item["Y"] for item in observed] == ids
+    assert all(item["state"] == "UNSPENT" for item in observed)
     assert sum(item["amount"] for item in locked) == FACE
     payload = {"id": REQUEST_ID, "mint": FIXTURE_MINT, "unit": "sat", "proofs": locked}
     return invoice["payment_hash"], unpack(support, payload, transport, wrong_transport)
@@ -147,6 +151,10 @@ def redeem(mint, keyset, proofs, recipient, wrong_recipient):
     result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient)}))
     assert sum(item["amount"] for item in result["signatures"]) == NET
     assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
+    ids = rust("proof_state_ids", proofs=proofs)
+    observed = expect(mint.post("/v1/checkstate", json={"Ys": ids}))["states"]
+    assert [item["Y"] for item in observed] == ids
+    assert all(item["state"] == "SPENT" for item in observed)
     fresh, _ = new_outputs(keyset, amounts)
     expect(mint.post(REDEEM_PATH, json={"inputs": inputs(recipient), "outputs": encode_outputs(fresh)}), 400)
 

@@ -20,3 +20,5 @@ pub mod recovery;
 
 pub mod publication;
 pub mod relay;
+
+pub mod proof_state;

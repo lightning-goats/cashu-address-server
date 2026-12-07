@@ -596,6 +596,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         issuance::{BlindSignature, BlindedOutput, Keyset},
         lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
         payment::{JournalRecord, PaymentStore},
+        proof_state::{ObservingError, ProofStatus, SpendState},
         provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
         publication::{PublicationKey, PublicationKind, Publisher},
         quote::{Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment},
@@ -647,6 +648,23 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             let mut seen = self.0.lock().unwrap();
             seen.push(event.clone());
             seen.len() >= 2
+        }
+    }
+
+    struct StatusFixture {
+        result: Option<Vec<SpendState>>,
+    }
+
+    impl ProofStatus for StatusFixture {
+        async fn states(
+            &self,
+            mint: &Url,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, SpendState>, ObservingError> {
+            assert_eq!(mint.as_str(), "https://mint.example.com/");
+            let result = self.result.as_ref().ok_or(ObservingError)?;
+            assert_eq!(ids.len(), result.len());
+            Ok(ids.iter().cloned().zip(result.iter().copied()).collect())
         }
     }
 
@@ -1037,5 +1055,63 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         "SELECT count(*) FROM personal_publication_relay WHERE operation = $1 AND attempts = 2 AND acknowledged_at IS NOT NULL"
     ).bind(operation).fetch_one(&pool).await.unwrap();
     assert_eq!(total, 2);
+    sqlx::query(
+        "UPDATE personal_delivery_observation SET refresh_after = clock_timestamp() - interval '8 days',
+           next_observation_at = clock_timestamp() WHERE operation = $1",
+    ).bind(operation).execute(&pool).await.unwrap();
+    assert!(
+        delivery
+            .observe_one(&StatusFixture { result: None })
+            .await
+            .is_err()
+    );
+    assert!(!delivery.run_one().await.unwrap());
+
+    let snapshot = StatusFixture {
+        result: Some(vec![
+            SpendState::Spent,
+            SpendState::Pending,
+            SpendState::Unspent,
+            SpendState::Unspent,
+        ]),
+    };
+    sqlx::query(
+        "UPDATE personal_delivery_observation SET next_observation_at = clock_timestamp() WHERE operation = $1",
+    ).bind(operation).execute(&pool).await.unwrap();
+    assert!(delivery.observe_one(&snapshot).await.unwrap());
+    assert!(delivery.run_one().await.unwrap());
+    let refreshed = delivered.0.lock().unwrap().last().unwrap().clone();
+    assert_ne!(refreshed.id, wrap.id);
+    let rumor = nostr::nips::nip59::extract_rumor(&wallet_transport, &refreshed)
+        .await
+        .unwrap()
+        .rumor;
+    let refreshed: serde_json::Value = serde_json::from_str(&rumor.content).unwrap();
+    assert_eq!(refreshed["id"], decoded["id"]);
+    assert_eq!(
+        refreshed["proofs"].as_array().unwrap(),
+        &decoded["proofs"].as_array().unwrap()[2..]
+    );
+    let observed: (String, i32, i32, i32) = sqlx::query_as(
+        "SELECT state, spent_count, pending_count, unspent_count FROM personal_delivery_observation WHERE operation = $1",
+    ).bind(operation).fetch_one(&pool).await.unwrap();
+    assert_eq!(observed, ("partially_spent".into(), 1, 1, 2));
+    let archived: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM personal_delivery_history WHERE operation = $1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(archived, 1);
+
+    sqlx::query(
+        "UPDATE personal_delivery_observation SET next_observation_at = clock_timestamp() WHERE operation = $1",
+    ).bind(operation).execute(&pool).await.unwrap();
+    let spent = StatusFixture {
+        result: Some(vec![SpendState::Spent; 4]),
+    };
+    assert!(delivery.observe_one(&spent).await.unwrap());
+    assert!(!delivery.observe_one(&spent).await.unwrap());
+    assert!(!delivery.run_one().await.unwrap());
     server.abort();
 }
