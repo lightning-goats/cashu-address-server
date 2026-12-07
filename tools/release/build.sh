@@ -39,6 +39,7 @@ export RUSTFLAGS="--remap-path-prefix=$source=/cas-source --remap-path-prefix=${
     rustc --version --verbose > "$bundle/rust-toolchain.txt"
     "$CAS_MUSL_CC" --version > "$bundle/c-compiler.txt"
     cp -r -- Cargo.lock LICENSE README.md migrations deploy docs "$bundle/"
+    install -Dm0755 "$source/tools/postgres/pitr.py" "$bundle/tools/postgres/pitr.py"
 )
 file "$bundle/cashu-address-server" | sed 's@^[^:]*:@cashu-address-server:@' > "$bundle/elf.txt"
 readelf -lW "$bundle/cashu-address-server" >> "$bundle/elf.txt"

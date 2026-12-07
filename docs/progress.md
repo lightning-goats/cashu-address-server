@@ -35,6 +35,7 @@
 - [x] Read-only operator CLI reports aggregate queues, pending sats, proof observations, relay outcomes and database size through a dedicated database role. [Staging runbook](native-staging.md)
 - [x] Private claimant liveness and sampled dependency readiness, plus expanded operator report and initial pilot thresholds. [Pilot monitoring](native-staging.md#private-pilot-monitoring)
 - [x] Lost-host replay reproduced the original unspent proofs and zap receipt ID against a disposable PostgreSQL restore and simulated providers. [Disaster recovery runbook](disaster-recovery.md)
+- [x] Disposable PostgreSQL 16 point-in-time recovery from a verified base backup and WAL to a paused, read-only target before issuance. [Disaster recovery runbook](disaster-recovery.md#postgresql-base-backups-and-wal)
 - [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
 - [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
