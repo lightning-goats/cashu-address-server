@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/stock-android.yml
       - tools/wallet-fixtures/stock-android.py
+      - tools/wallet-fixtures/stock_ui.py
+      - tools/wallet-fixtures/test_stock_ui.py
       - examples/issuance_fixture.rs
       - tests/enrollment.rs
       - tests/native_mint.rs
@@ -43,6 +45,7 @@ jobs:
           python-version: '3.11.14'
       - name: Prepare request check and APK
         run: |
+          python3 -m unittest discover -s tools/wallet-fixtures -p test_stock_ui.py
           cargo build --locked --example issuance_fixture
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zbar-tools nginx postgresql-16

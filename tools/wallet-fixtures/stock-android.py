@@ -7,23 +7,16 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-import xml.etree.ElementTree as ET
+
+from stock_ui import PACKAGE, adb, dump_view, observe
 
 
-PACKAGE = "com.cashu.me"
-VIEW_PATH = "/data/local/tmp/cas-wallet-view.xml"
 PINNED_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"]
-
-
-def adb(*args):
-    return subprocess.run(["adb", *args], check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, timeout=30).stdout
 
 
 def tap(*labels, scroll=False):
     for attempt in range(10):
-        adb("shell", "uiautomator", "dump", VIEW_PATH)
-        view = ET.fromstring(adb("exec-out", "cat", VIEW_PATH))
+        view = dump_view()
         for label in labels:
             for node in view.iter("node"):
                 if label not in (node.get("text"), node.get("content-desc")):
@@ -77,6 +70,8 @@ def main():
     tap("Not acknowledged", "I've written down my seed phrase and stored it safely.")
     tap("I've Saved My Seed Phrase")
     tap("Skip for now")
+    observe("baseline", [], 30, 0, dump_view)
+    print("The stock wallet home screen displayed zero sats and no completed ecash credits.")
     tap("Settings")
     tap("Locked Ecash", scroll=True)
     tap("Show QR")

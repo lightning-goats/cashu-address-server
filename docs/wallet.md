@@ -44,6 +44,31 @@ The hosted `stock-locked-qr` workflow verifies the released APK, creates an offl
 4. From a compatible sender wallet pay A's public direct request with funds already at the mint. Record the sender's input and fee and A's actual receipt. Check that CAS creates no invoice or inbox entry for it.
 5. For recovery, leave a separate payment's receiving wallet offline. Export from its CAS inbox, restore the corresponding key into a clean wallet and redeem the export. Reopen the original wallet and verify the same payment adds no value a second time. Record relay eviction and an aged fresh wrap as a separate run when the staging relay can reproduce them.
 
+### Record stock Android balance and receipt evidence
+
+Use the pinned APK, an empty disposable wallet, the staging mint, and the
+staging relay. Select an English home screen with the sat balance and completed
+ecash rows visible. Use one to three payments so all their rows fit on Home.
+The observer reads Android accessibility output on the device selected by its
+ADB serial. It prints timestamps and amounts without retaining the screen
+contents, wallet keys, tokens, or relay identifiers.
+
+```sh
+python3 tools/wallet-fixtures/stock_ui.py baseline --serial "$ADB_SERIAL"
+# Reconnect the wallet after settlement and issuance, leave Home visible,
+# and pass each payment's expected net after the verified mint fees.
+python3 tools/wallet-fixtures/stock_ui.py receipt --serial "$ADB_SERIAL" --net 14 14
+# After the staging relay accepts the repeated delivery, watch Home for 30 seconds.
+python3 tools/wallet-fixtures/stock_ui.py replay --serial "$ADB_SERIAL" --net 14 14
+```
+
+The net amounts above are examples for two 15-sat payments with a 1-sat
+redemption fee each. Use the amounts from the actual fixture. Save the observer
+outputs with the independent relay acknowledgment and mint proof-state
+results. The observer verifies the displayed balance and completed ecash rows.
+The relay and mint evidence establish which deliveries it observed. Use a
+fresh disposable wallet for each run and keep unrelated payments off it.
+
 ## Primal and Nostr Wallet Connect
 
 On Android open **Settings → Nostr → Wallet Connect** in Cashu Wallet, enable it and set a payment limit. Transfer the private connection QR or code directly to Primal's external wallet setup. In Primal Web this is under **Settings → Connected Wallets**. Keep the connection credentials in the wallet and client, and clear the clipboard after pairing. Use **Reset connection** in Cashu Wallet to replace the code and revoke the old pairing. [Primal external wallet instructions](https://nostr.com/nprofile1qqs9xtvrphl7p8qnua0gk9zusft33lqjkqqr7cwkr6g8wusu0lle8jcpr4mhxue69uhkummnw3ezucnfw33k76twv4ezuum0vd5kzmp0v9s4jy)
