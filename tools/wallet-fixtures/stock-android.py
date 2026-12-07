@@ -136,8 +136,8 @@ def verify_mint_tls():
                 assert accepted.is_set()
                 accepted.clear()
                 adb("reverse", remote, remote)
-                for _ in range(3):
-                    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                adb("shell", "am", "force-stop", PACKAGE)
+                adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.App.MainActivity")
                 tap("Mints")
                 tap("Add mint")
                 tap("Mint URL", "https://…")
@@ -145,7 +145,8 @@ def verify_mint_tls():
                 adb("shell", "input", "text", url)
                 if not any(node.get("text") == url for node in wallet_nodes()):
                     raise RuntimeError("The disposable mint URL was not entered into the wallet field")
-                adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                if b"mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+                    adb("shell", "input", "keyevent", "KEYCODE_BACK")
                 if not any(node.get("text") == url for node in wallet_nodes()):
                     raise RuntimeError("The mint form closed before the wallet submitted the URL")
                 tap("Add mint")
