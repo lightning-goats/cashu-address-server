@@ -111,7 +111,7 @@
       <form id="member-order-form" hidden>
         <h2>Prepay for a plan</h2>
         <label id="member-plan-label" for="member-plan" hidden>Plan</label>
-        <select id="member-plan" hidden><option value="member">Member</option><option value="creator">Creator</option></select>
+        <select id="member-plan" hidden><option value="member">Member</option><option value="creator">Creator</option><option value="organization">Organization</option></select>
         <p id="member-price"></p>
         <label for="member-rail">Payment method</label>
         <select id="member-rail"><option value="lightning">Lightning</option><option value="cashu">Cashu</option></select>
@@ -177,6 +177,7 @@
 
     <section id="organization" hidden>
       <h1>Organization domains</h1>
+      <p><a href="/cas/member">View prepaid plans</a></p>
       <button id="organization-load" type="button">Sign to view domains</button>
       <ul id="organization-domains" aria-label="Organization domains"></ul>
       <form id="organization-proof">
@@ -218,6 +219,32 @@
         <h2>Recipient invitations</h2>
         <button id="organization-load-invites" type="button">Sign to view invitations</button>
         <ul id="organization-invite-list" aria-label="Recipient invitations"></ul>
+      </section>
+      <section>
+        <h2>Read-only automation</h2>
+        <p>Domain owners can share routing status. Recipients can share settlements for their own accepted alias.</p>
+        <button id="organization-load-tokens" type="button">Sign to view tokens</button>
+        <ul id="organization-token-list" aria-label="Active automation tokens"></ul>
+        <form id="organization-token-form">
+          <label for="organization-token-domain">Domain for this token</label>
+          <input id="organization-token-domain" required maxlength="248" spellcheck="false">
+          <label for="organization-token-scope">Access</label>
+          <select id="organization-token-scope">
+            <option value="domain_status">Domain status only</option>
+            <option value="settlements">Settlements for one recipient alias</option>
+          </select>
+          <div id="organization-token-recipient" hidden>
+            <label for="organization-token-alias">Your accepted alias</label>
+            <input id="organization-token-alias" maxlength="63" spellcheck="false">
+            <label class="checkbox"><input type="checkbox" id="organization-token-share"> Include the amount received</label>
+          </div>
+          <button type="submit">Sign to create a token for up to 24 hours</button>
+        </form>
+        <div id="organization-token-result" class="callout" hidden>
+          <label for="organization-token-value">New bearer token</label>
+          <input id="organization-token-value" readonly>
+          <button id="organization-hide-token" type="button">Clear token</button>
+        </div>
       </section>
     </section>
 

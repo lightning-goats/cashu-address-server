@@ -1573,6 +1573,15 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
                 alias_limit: 1,
                 checkout_seconds: 900,
             })
+            .unwrap()
+            .with_organization(Catalog {
+                admission_enabled,
+                amount_sat: 15_000,
+                term_seconds: 86_400,
+                grace_seconds: 3_600,
+                alias_limit: 3,
+                checkout_seconds: 900,
+            })
             .unwrap(),
         )
     };
@@ -2059,6 +2068,42 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
     .unwrap();
     assert!(!payable("creator-drive").await);
     assert!(payable("member-name").await);
+
+    let enterprise = Uuid::new_v4();
+    let (code, order) = signed_call(
+        account,
+        "open",
+        json!({
+            "operation": enterprise, "plan": "organization", "rail": "cashu"
+        }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{order}");
+    assert_eq!(order["plan"], "organization");
+    assert_eq!(order["amount_sat"], 15_000);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM organization_subscription")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    set_payment(
+        enterprise,
+        FinalPayment::CashuRedeemed {
+            redemption_id: "cc".repeat(32),
+            paid_unix: now() as i64,
+        },
+    );
+    assert!(app.poll_one(now()).await.unwrap());
+    assert!(!app.poll_one(now()).await.unwrap());
+    let limit: i32 =
+        sqlx::query_scalar("SELECT domain_limit FROM organization_subscription WHERE owner=$1")
+            .bind(owner.as_slice())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(limit, 3);
 }
 
 #[sqlx::test]
@@ -2069,7 +2114,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     };
     use cashu_address_server::{
         issuance::Keyset,
-        organization::{self, DomainDns, Organization, OrganizationError},
+        organization::{self, DomainDns, Organization, OrganizationError, automation::Automation},
         payment::{PaymentError, PaymentIntent, PaymentStore},
     };
     use std::{
@@ -2165,6 +2210,14 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         }
     };
 
+    assert_eq!(
+        call(owner, "begin", json!({"domain": DOMAIN})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query(
+        "INSERT INTO membership_term (owner,domain,plan,active_until,grace_until,alias_limit)
+         VALUES ($1,'addresses.example.com','organization',now()+interval '1 day',now()+interval '2 days',1)",
+    ).bind(owner.x_only_public_key().0.serialize().as_slice()).execute(&pool).await.unwrap();
     let (code, dns_proof) = call(owner, "begin", json!({"domain": DOMAIN})).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(dns_proof["name"], "_cas.campaign.example.net.");
@@ -2182,9 +2235,22 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         StatusCode::OK
     );
     assert_eq!(org.manifest().await.unwrap().len(), 1);
+    const SECOND_DOMAIN: &str = "second.example.net";
+    let (code, extra_proof) = call(owner, "begin", json!({"domain":SECOND_DOMAIN})).await;
+    assert_eq!(code, StatusCode::OK);
+    dns.records.lock().unwrap().insert(
+        extra_proof["name"].as_str().unwrap().into(),
+        vec![extra_proof["value"].as_str().unwrap().as_bytes().to_vec()],
+    );
+    assert_eq!(
+        call(owner, "verify", json!({"domain":SECOND_DOMAIN}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         call(second, "begin", json!({"domain": DOMAIN})).await.0,
-        StatusCode::CONFLICT
+        StatusCode::FORBIDDEN
     );
     assert_eq!(
         call(
@@ -2224,7 +2290,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     );
     assert_eq!(
         call(admin, "begin", json!({"domain":DOMAIN})).await.0,
-        StatusCode::CONFLICT
+        StatusCode::FORBIDDEN
     );
     assert_eq!(
         call(
@@ -2341,6 +2407,136 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         )
         .await
         .unwrap();
+    let late = Uuid::new_v4();
+    let other_operation = Uuid::new_v4();
+    for (op, name) in [(late, "alice"), (other_operation, "bob")] {
+        store
+            .prepare(
+                PaymentIntent {
+                    operation: op,
+                    name,
+                    amount_msat: 1000,
+                    exact_description: "organization fixture",
+                    verified_zap: None,
+                },
+                &keys,
+            )
+            .await
+            .unwrap();
+    }
+    for op in [operation, late, other_operation] {
+        sqlx::query(
+            "UPDATE personal_payment SET journal_confirmed_at=statement_timestamp(),
+                quote_id='cas-' || operation::text,invoice='synthetic',payment_hash=sha256(uuid_send(operation)),
+                invoice_expires_at=9999999999 WHERE operation=$1",
+        ).bind(op).execute(&pool).await.unwrap();
+    }
+
+    let domain_scope = json!({"domain":DOMAIN,"scope":"domain_status","hours":24});
+    let alice_scope = json!({"domain":DOMAIN,"scope":"settlements","alias":"alice","hours":24});
+    assert_eq!(
+        call(admin, "token_create", domain_scope.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(owner, "token_create", alice_scope.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, domain_key) = call(owner, "token_create", domain_scope.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{domain_key}");
+    let (status, alice_key) = call(recipient, "token_create", alice_scope.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{alice_key}");
+    let (status, amount_key) = call(
+        recipient,
+        "token_create",
+        json!({
+            "domain":DOMAIN,"scope":"settlements","alias":"alice","hours":24,"share_amount":true,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{amount_key}");
+    let (status, listed) = call(recipient, "tokens", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["tokens"].as_array().unwrap().len(), 2);
+    assert!(listed["tokens"][0].get("token").is_none());
+    let automation = organization::automation::router(Arc::new(
+        Automation::new(
+            pool.clone(),
+            &"https://addresses.example.com/".parse().unwrap(),
+        )
+        .unwrap(),
+    ));
+    let read = |key: serde_json::Value, path: &'static str| {
+        let automation = automation.clone();
+        async move {
+            let request = Request::get(path)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", key["token"].as_str().unwrap()),
+                )
+                .body(Body::empty())
+                .unwrap();
+            let response = automation.oneshot(request).await.unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let status = response.status();
+            let body = serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 8192).await.unwrap(),
+            )
+            .unwrap();
+            (status, body)
+        }
+    };
+    const FEED: &str = "/api/v1/organization/automation/settlements";
+    const HEALTH: &str = "/api/v1/organization/automation/domain";
+    assert_eq!(
+        read(domain_key.clone(), FEED).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        read(alice_key.clone(), HEALTH).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        read(
+            alice_key.clone(),
+            "/api/v1/organization/automation/settlements?token=bad"
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for op in [operation, other_operation] {
+        let hash: Vec<u8> =
+            sqlx::query_scalar("SELECT payment_hash FROM personal_payment WHERE operation=$1")
+                .bind(op)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        for _ in 0..2 {
+            store
+                .record_paid(
+                    op,
+                    &format!("cas-{op}"),
+                    hash.as_slice().try_into().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let (status, first) = read(alice_key.clone(), FEED).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["next_after"], 1);
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    assert!(first["events"][0].get("amount_sat").is_none());
+    assert!(
+        first["events"][0]["id"]
+            .as_str()
+            .is_some_and(|value| value.len() == 64)
+    );
+    assert!(!first.to_string().contains(&operation.to_string()));
+    let (_, detailed) = read(amount_key.clone(), FEED).await;
+    assert_eq!(detailed["events"][0]["amount_sat"], 1);
+    assert_eq!(detailed["events"][0]["id"], first["events"][0]["id"]);
     let due = || async {
         sqlx::query("UPDATE organization_domain SET next_check_at=clock_timestamp()")
             .execute(&pool)
@@ -2366,6 +2562,38 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         Err(PaymentError::Unavailable)
     );
     assert_eq!(store.recipient("bob").await, Err(PaymentError::Unavailable));
+    let (_, health) = read(domain_key.clone(), HEALTH).await;
+    assert_eq!(health["routable"], false);
+    sqlx::query("UPDATE personal_payment SET paid_at=clock_timestamp()-interval '1 hour' WHERE operation=$1")
+        .bind(late).execute(&pool).await.unwrap();
+    let (status, page) = read(
+        alice_key.clone(),
+        "/api/v1/organization/automation/settlements?after=1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["next_after"], 2);
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert!(
+        page["events"][0]["settled_unix"].as_i64().unwrap()
+            < first["events"][0]["settled_unix"].as_i64().unwrap()
+    );
+    assert_eq!(
+        call(admin, "token_revoke", json!({"id": amount_key["id"]}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(recipient, "token_revoke", json!({"id": amount_key["id"]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        read(amount_key.clone(), FEED).await.0,
+        StatusCode::NOT_FOUND
+    );
 
     let (_, replacement) = call(owner, "begin", json!({"domain": DOMAIN})).await;
     assert_ne!(replacement["value"], dns_proof["value"]);
@@ -2381,11 +2609,56 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         store.recipient("bob").await.unwrap(),
         second.x_only_public_key().0
     );
+    sqlx::query(
+        "UPDATE membership_term SET active_until=now()-interval '1 hour' WHERE plan='organization'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        read(domain_key.clone(), HEALTH).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        store.recipient("bob").await.unwrap(),
+        second.x_only_public_key().0
+    );
+    assert_eq!(
+        call(
+            admin,
+            "invite",
+            json!({
+                "domain":DOMAIN, "name":"new", "recipient":hostname(second)
+            })
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE membership_term SET grace_until=now()-interval '30 minutes' WHERE plan='organization'")
+        .execute(&pool).await.unwrap();
+    assert!(org.manifest().await.unwrap().is_empty());
+    assert_eq!(store.recipient("bob").await, Err(PaymentError::Unavailable));
     assert_eq!(
         call(admin, "revoke", json!({"domain":DOMAIN,"name":"alice"}))
             .await
             .0,
         StatusCode::OK
+    );
+    assert_eq!(
+        store.recipient("alice").await,
+        Err(PaymentError::Unavailable)
+    );
+    sqlx::query(
+        "UPDATE membership_term SET active_until=now()+interval '1 day',
+            grace_until=now()+interval '2 days' WHERE plan='organization'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store.recipient("bob").await.unwrap(),
+        second.x_only_public_key().0
     );
     assert_eq!(
         store.recipient("alice").await,

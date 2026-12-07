@@ -166,15 +166,26 @@ async fn catalog<M: Merchant>(State(service): State<Arc<MemberService<M>>>) -> R
                 "grace_seconds": plan.grace_seconds, "campaign_limit": plan.alias_limit,
             })
         });
+    let organization = service
+        .organization
+        .as_ref()
+        .filter(|plan| plan.admission_enabled)
+        .map(|plan| {
+            json!({
+                "amount_sat": plan.amount_sat, "term_seconds": plan.term_seconds,
+                "grace_seconds": plan.grace_seconds, "domain_limit": plan.alias_limit,
+            })
+        });
     if !catalog.admission_enabled {
         return respond(Ok(
-            json!({"plan": "member", "accepting_orders": false, "creator_offer": creator}),
+            json!({"plan": "member", "accepting_orders": false, "creator_offer": creator, "organization_offer": organization}),
         ));
     }
     respond(Ok(json!({
         "plan": "member", "accepting_orders": true, "unit": "sat", "amount_sat": catalog.amount_sat,
         "term_seconds": catalog.term_seconds, "grace_seconds": catalog.grace_seconds,
-        "alias_limit": catalog.alias_limit, "rails": ["lightning", "cashu"], "creator_offer": creator,
+        "alias_limit": catalog.alias_limit, "rails": ["lightning", "cashu"],
+        "creator_offer": creator, "organization_offer": organization,
     })))
 }
 

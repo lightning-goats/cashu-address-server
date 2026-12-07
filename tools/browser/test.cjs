@@ -200,6 +200,8 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         const customDomain = "fixture.example.test";
         let verified = false;
         let accepted = false;
+        const automationToken = "cd".repeat(32);
+        let automationRecord;
         await page.route(origin + "/api/v1/organization/**", async (route) => {
             const request = route.request();
             const action = new URL(request.url()).pathname.split("/").pop();
@@ -210,7 +212,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
             const body = request.postDataJSON();
             if (action === "challenge") {
                 await route.fulfill({json: {sign_url:
-                    origin + "/api/v1/organization/" + body.action + "?challenge=" + "B".repeat(43)}});
+                    origin + "/api/v1/organization/" + body.action.replaceAll("_", "-") + "?challenge=" + "B".repeat(43)}});
                 return;
             }
             assert.match(request.headers().authorization, /^Nostr /);
@@ -231,6 +233,17 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 assert.deepEqual(body, {domain: customDomain, name: "alice"});
                 accepted = true;
                 await route.fulfill({json: {accepted}});
+            } else if (action === "token-create") {
+                assert.deepEqual(body, {domain: customDomain, scope: "domain_status", hours: 24, alias: null, share_amount: false});
+                automationRecord = {id:"00000000-0000-4000-8000-000000000002", domain:customDomain,
+                    scope:"domain_status", expires_unix:1900000000};
+                await route.fulfill({json: {id: automationRecord.id, token: automationToken}});
+            } else if (action === "tokens") {
+                await route.fulfill({json: {tokens: automationRecord ? [automationRecord] : []}});
+            } else if (action === "token-revoke") {
+                assert.equal(body.id, automationRecord.id);
+                automationRecord = undefined;
+                await route.fulfill({json: {revoked: true}});
             } else {
                 await route.abort();
             }
@@ -248,6 +261,16 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Sign to view invitations"}).click();
         await page.getByRole("button", {name: "Sign to accept", exact: true}).click();
         await page.getByText(/Accepted. Set up your wallet/).waitFor();
+        await page.getByLabel("Domain for this token").fill(customDomain);
+        await page.getByRole("button", {name: "Sign to create a token for up to 24 hours"}).click();
+        const tokenInput = page.getByLabel("New bearer token");
+        await tokenInput.waitFor();
+        assert.equal(await tokenInput.inputValue(), automationToken);
+        await page.getByRole("button", {name: "Clear token"}).click();
+        assert.equal(await tokenInput.inputValue(), "");
+        await page.getByRole("button", {name: "Sign to view tokens"}).click();
+        await page.getByRole("button", {name: "Revoke automation token"}).click();
+        await page.getByRole("status").filter({hasText: "Automation token revoked"}).waitFor();
         assert.deepEqual(pageErrors, []);
         console.log("Chromium verified signed wallet setup, Creator controls and Organization DNS and recipient controls with synthetic responses.");
     } finally {

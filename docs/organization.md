@@ -65,6 +65,62 @@ bindings. If the old hostname can no longer be trusted, stop exposure at that
 hostname and use the protected recovery and evidence workflow until an
 operator-approved canonical recovery origin is available.
 
-This preview covers domain proofs, delegation, and routes. Keep Organization
-sales gated while the paid Organization entitlement flow, scoped automation
-API, and real peer TLS and outage acceptance remain open.
+## Prepaid Organization terms
+
+Organization uses the separate membership merchant checkout. Its term runs
+independently of Member and Creator. An Organization purchase starts or renews
+only this term. Settings pin the fixed-sat price, period, grace and maximum
+verified domains on each order. The Lightning description hash binds the
+UTF-8 description “Cashu Address Organization {operation}”. Cashu orders
+credit only after the merchant reports final same-mint redemption. The order
+flow and member-facing disclosures are shared with the existing merchant
+contract.
+
+The owner needs an active Organization term to begin or rotate DNS proof,
+grant an administrator, add a recipient, or create a token. An invited
+recipient can accept during the owner's active term. Previously accepted names
+can receive new payments during the paid grace period while DNS proof is
+valid. After grace, the addresses stay assigned and the claimant continues
+reconciliation for already-created invoices. Renewal restores eligibility if
+the organization still has working DNS proof.
+
+Older preview registrations have no billing origin after migration 0016.
+They can resume after the original owner verifies proof again from the
+intended primary origin under an active Organization term. The billing
+origin and owner are then preserved for future renewals.
+
+## Read-only automation
+
+Use the primary control page to sign for an expiring bearer token. A domain
+owner can issue a domain-status token. Each recipient can issue a settlement
+token for their own accepted alias. The token permissions bind the billing
+origin, domain, scope, and recipient alias where applicable. The server
+displays the raw token on creation and keeps only a digest. The issuing
+identity can list scopes and revoke its own tokens. A suspended issuer, a
+revoked binding or an inactive Organization term closes the corresponding
+access. The requested token lifetime is capped by the end of the active term.
+
+- GET /api/v1/organization/automation/domain returns the version, exact
+  verified domain and whether it is currently routable.
+- GET /api/v1/organization/automation/settlements returns the version,
+  events, next_after and more. Pass after=CURSOR to resume. Omitting it starts
+  from the beginning. Each page has at most 50 events. Save next_after after
+  committing the receiver's results.
+
+Transmit the token as an Authorization Bearer header on HTTPS. Query strings
+accept only the settlement cursor. An event contains an opaque ID, the
+payment.settled type and its original settlement time. Amount is present
+only when explicitly selected. The response omits payer, invoice, proof,
+claim, and internal operation fields. Confirmed incoming Lightning
+settlement is recorded in the same transaction that sets its paid state.
+A private alias cursor advances in recording order, including when a
+historical settlement is discovered later. Preserve stable event IDs and
+recorded cursors in backups. When a restore loses newer cursor positions,
+restart from the retained backup position and deduplicate by event ID.
+
+The automation reader has its own native unit and database role. Flags for
+sales and automation are independent and default to off. Stage the read-only
+Unix socket on the primary origin. Tokens authorize reads of the exact
+approved scope. Keep production sales gated until the merchant, scoped
+network policy and peer TLS
+acceptance are verified.

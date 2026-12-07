@@ -35,6 +35,7 @@ pub enum Plan {
     #[default]
     Member,
     Creator,
+    Organization,
 }
 
 impl Plan {
@@ -152,6 +153,7 @@ impl MerchantTerms {
         match self.plan {
             Plan::Member => format!("Cashu Address membership {}", self.operation),
             Plan::Creator => format!("Cashu Address Creator {}", self.operation),
+            Plan::Organization => format!("Cashu Address Organization {}", self.operation),
         }
     }
 }
@@ -225,6 +227,7 @@ pub struct MemberService<M> {
     merchant: M,
     catalog: Catalog,
     creator: Option<Catalog>,
+    organization: Option<Catalog>,
     webhook_policy: Option<crate::webhook::DestinationPolicy>,
     checkout_origin: Url,
     invoice_key: PublicKey,
@@ -252,6 +255,7 @@ impl<M: Merchant> MemberService<M> {
             merchant,
             catalog,
             creator: None,
+            organization: None,
             webhook_policy: None,
             checkout_origin,
             invoice_key,
@@ -272,10 +276,19 @@ impl<M: Merchant> MemberService<M> {
         self
     }
 
+    pub fn with_organization(mut self, catalog: Catalog) -> Result<Self, MemberError> {
+        if !catalog.valid() {
+            return Err(MemberError::Configuration);
+        }
+        self.organization = Some(catalog);
+        Ok(self)
+    }
+
     fn catalog_for(&self, plan: Plan) -> Option<&Catalog> {
         match plan {
             Plan::Member => Some(&self.catalog),
             Plan::Creator => self.creator.as_ref(),
+            Plan::Organization => self.organization.as_ref(),
         }
     }
 
@@ -286,7 +299,7 @@ impl<M: Merchant> MemberService<M> {
         now: u64,
     ) -> Result<OrderStatus, MemberError> {
         if request.operation.is_nil()
-            || (request.plan == Plan::Creator && request.alias.is_some())
+            || (request.plan != Plan::Member && request.alias.is_some())
             || request
                 .alias
                 .as_deref()

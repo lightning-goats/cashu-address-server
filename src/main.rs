@@ -56,6 +56,7 @@ async fn run() -> Result<(), &'static str> {
         Some("recover-record") => recovery_import().await,
         Some("membership") => membership_service().await,
         Some("organization") => organization_service().await,
+        Some("organization-automation") => organization_automation_service().await,
         Some("organization-manifest") => {
             let service = organization_control().await?;
             let rows = service
@@ -76,7 +77,7 @@ async fn run() -> Result<(), &'static str> {
             Ok(())
         }
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-manifest, webhook or webhook-public-key command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
         ),
     }
 }
@@ -148,6 +149,11 @@ async fn serve() -> Result<(), &'static str> {
         router = router.merge(organization::http::edge_router(std::path::Path::new(
             &path,
         ))?);
+    }
+    if let Some(path) = env::var_os("CAS_ORGANIZATION_AUTOMATION_UPSTREAM") {
+        router = router.merge(organization::automation::edge_router(
+            std::path::Path::new(&path),
+        )?);
     }
     if matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes")) {
         let registry = match env::var_os("CAS_LEGACY_NIP05_FILE") {
@@ -317,6 +323,16 @@ async fn membership_service() -> Result<(), &'static str> {
     } else {
         service
     };
+    let service = if matches!(
+        env::var("CAS_ORGANIZATION_BILLING_ENABLED").as_deref(),
+        Ok("yes")
+    ) {
+        service
+            .with_organization(membership_catalog(membership::Plan::Organization)?)
+            .map_err(|_| "invalid Organization catalog")?
+    } else {
+        service
+    };
     let service = if matches!(env::var("CAS_WEBHOOKS_ENABLED").as_deref(), Ok("yes")) {
         service.with_webhooks(webhook_policy()?)
     } else {
@@ -409,6 +425,23 @@ async fn organization_service() -> Result<(), &'static str> {
     result
 }
 
+async fn organization_automation_service() -> Result<(), &'static str> {
+    if !matches!(
+        env::var("CAS_ORGANIZATION_AUTOMATION_ENABLED").as_deref(),
+        Ok("yes")
+    ) {
+        return Err("organization automation disabled");
+    }
+    let service = organization::automation::Automation::new(database().await?, &url("CAS_ORIGIN")?)
+        .map_err(|_| "invalid organization automation configuration")?;
+    axum::serve(
+        bind("CAS_ORGANIZATION_AUTOMATION_ENDPOINT")?,
+        organization::automation::router(Arc::new(service)),
+    )
+    .await
+    .map_err(|_| "organization automation HTTP listener failed")
+}
+
 fn webhook_key() -> Result<webhook::SigningKey, &'static str> {
     webhook::SigningKey::load_der(&credential("webhook-signing-key")?)
         .map_err(|_| "invalid webhook signing credential")
@@ -457,6 +490,14 @@ fn membership_catalog(plan: membership::Plan) -> Result<membership::Catalog, &'s
             "CAS_CREATOR_GRACE_SECONDS",
             "CAS_CREATOR_CAMPAIGN_LIMIT",
             "CAS_CREATOR_CHECKOUT_SECONDS",
+        ),
+        membership::Plan::Organization => (
+            "CAS_ORGANIZATION_ADMISSION_ENABLED",
+            "CAS_ORGANIZATION_PRICE_SAT",
+            "CAS_ORGANIZATION_TERM_SECONDS",
+            "CAS_ORGANIZATION_GRACE_SECONDS",
+            "CAS_ORGANIZATION_DOMAIN_LIMIT",
+            "CAS_ORGANIZATION_CHECKOUT_SECONDS",
         ),
     };
     let admission_enabled = match env::var(admission).as_deref() {

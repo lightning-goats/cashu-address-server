@@ -35,7 +35,8 @@
 - [x] Opt-in signed renewal notices and the Creator preview cover separate prepaid terms, campaign aliases, scoped aggregates and CSV, and revocable OBS goal links. [Creator preview](creator.md)
 - [x] Scoped signed settlement webhooks with durable retries, key rotation and revocation are available in the disabled-by-default Creator configuration. [Webhook contract](webhooks.md)
 - [x] Organization preview covers renewable DNS proof, scoped administrators, recipient-signed bindings and a reviewed TLS vhost template. [Organization preview](organization.md)
-- [ ] Verify the provisioned merchant and webhook host egress. Complete Organization paid entitlements, scoped automation and matched host acceptance.
+- [x] Paid Organization terms and read-only automation scopes are available behind separate default-off switches. [Organization entitlements](organization.md)
+- [ ] Verify the provisioned merchant, webhook host egress and matched Organization host acceptance.
 
 ## Reuse decisions
 
