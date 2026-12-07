@@ -47,6 +47,17 @@ other wallet's key and fresh attempts to spend the same proofs. The synthetic
 reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
+The fixture closes the claimant's private mint connections without responding
+while the reserve records settlement for all three admitted invoices. A new
+invoice callback returns the temporary-unavailability error. The public
+payment page and signed inbox list still work, and there is no issuance
+before CAS observes settlement. Once the adapter responds again, the claimant
+reconciles all three invoices through its regular polling schedule. The
+test then stops the CAS edge and confirms its route returns HTTP 502.
+Nutshell remains available for independent redemption and duplicate-spend
+checks while CAS is stopped. This models interruption of the private mint
+path and the inverse CAS outage in the disposable environment.
+
 Use the three-argument harness command below to repeat this check. The edge is
 loopback HTTP and the mint API fixture uses mTLS. Stock phones, public relays,
 the live HOME mint and lg1 host isolation require separate acceptance.

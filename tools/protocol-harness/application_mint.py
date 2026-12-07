@@ -54,12 +54,31 @@ class Adapter(BaseHTTPRequestHandler):
                         else self.server.authorization)
             if self.headers.get("Authorization") != expected:
                 return self.reply({}, 401)
+            if not self.path.startswith(PRIVATE + "recovery/"):
+                self.record_fixture_settlement()
+                # The reserve can settle while the claimant receives no mint
+                # response. Leave the journal route available during this test.
+                if (self.server.root / "mint-disconnected").is_file():
+                    self.close_connection = True
+                    return
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             payload, status = self.handle_request(raw)
             self.reply(payload, status)
         except Exception as error:
             self.server.errors.append(error)
             self.reply({}, 500)
+
+    def record_fixture_settlement(self):
+        server = self.server
+        confirmation = server.root / "settlement"
+        recorded = server.root / "settlement-recorded"
+        if confirmation.is_file() and not recorded.exists():
+            payment_hashes = confirmation.read_text().splitlines()
+            assert set(payment_hashes) == {quote["payment_hash"] for _, quote in server.quotes.values()}
+            for payment_hash in payment_hashes:
+                server.reserve.paid.add(payment_hash)
+                server.settled_at[payment_hash] = int(time.time())
+            recorded.touch()
 
     def handle_request(self, raw):
         server = self.server
@@ -80,14 +99,11 @@ class Adapter(BaseHTTPRequestHandler):
         original, quote = server.quotes[operation]
         if self.command == "GET" and not action:
             payment_hash = quote["payment_hash"]
-            confirmation = server.root / "settlement"
-            if confirmation.is_file() and payment_hash in confirmation.read_text().splitlines():
-                server.reserve.paid.add(payment_hash)
             status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
             settled = status["state"].upper() in ("PAID", "ISSUED")
             return {
                 "operation": operation, "quote": quote["quote"], "payment_hash": payment_hash,
-                "settled": settled, "settled_at": server.settled_at.setdefault(payment_hash, int(time.time())) if settled else None,
+                "settled": settled, "settled_at": server.settled_at[payment_hash] if settled else None,
             }, 200
         if self.command == "POST" and action == "restore":
             outputs = json.loads(raw)

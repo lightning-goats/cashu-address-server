@@ -11,8 +11,11 @@ use base64::{
 };
 use cashu_address_server::{
     enrollment::Enrollment,
+    inbox::{self, Inbox},
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
     payment::PaymentStore,
+    profile::{self, LegacyDirectory},
+    proof_state::PublicMintStatus,
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
     quote::QuoteService,
@@ -62,6 +65,47 @@ fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
         .unwrap()
 }
 
+async fn signed_post(
+    client: &reqwest::Client,
+    edge: &str,
+    owner: &Keys,
+    challenge: reqwest::RequestBuilder,
+    body: String,
+) -> Value {
+    let challenge = json_response(challenge).await;
+    let signed_url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
+    assert_eq!(signed_url.host_str(), Some("addresses.example.com"));
+    let digest = hex::encode(Sha256::digest(body.as_bytes()));
+    let auth = event(
+        owner,
+        Kind::HttpAuth,
+        &[
+            &["u", signed_url.as_str()],
+            &["method", "POST"],
+            &["payload", &digest],
+        ],
+    );
+    let endpoint = format!(
+        "{edge}{}?{}",
+        signed_url.path(),
+        signed_url.query().unwrap()
+    );
+    json_response(
+        client
+            .post(endpoint)
+            .header(
+                "Authorization",
+                format!(
+                    "Nostr {}",
+                    STANDARD.encode(serde_json::to_vec(&auth).unwrap())
+                ),
+            )
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+    .await
+}
+
 async fn enroll(
     client: &reqwest::Client,
     edge: &str,
@@ -90,38 +134,15 @@ async fn enroll(
     let body = json!({
         "wallet_request":format!("creqA{}", URL_SAFE_NO_PAD.encode(request)),
         "expected_version":0, "disclose_direct_request":false,
+        "profile":{"visible":true,"publish_nip05":false,"display_name":"Fixture recipient","about":"","website":""},
     })
     .to_string();
-    let challenge = json_response(client.post(format!("{edge}/api/v1/account/challenge"))).await;
-    let signed_url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
-    assert_eq!(signed_url.host_str(), Some("addresses.example.com"));
-    let digest = hex::encode(Sha256::digest(body.as_bytes()));
-    let auth = event(
+    let response = signed_post(
+        client,
+        edge,
         owner,
-        Kind::HttpAuth,
-        &[
-            &["u", signed_url.as_str()],
-            &["method", "POST"],
-            &["payload", &digest],
-        ],
-    );
-    let endpoint = format!(
-        "{edge}{}?{}",
-        signed_url.path(),
-        signed_url.query().unwrap()
-    );
-    let response = json_response(
-        client
-            .post(endpoint)
-            .header(
-                "Authorization",
-                format!(
-                    "Nostr {}",
-                    STANDARD.encode(serde_json::to_vec(&auth).unwrap())
-                ),
-            )
-            .header("Content-Type", "application/json")
-            .body(body),
+        client.post(format!("{edge}/api/v1/account/challenge")),
+        body,
     )
     .await;
     assert_eq!(response["route_version"], 1);
@@ -221,8 +242,27 @@ async fn native_application_against_disposable_mint() {
             .unwrap()
     });
     let edge_listener = UnixListener::bind(root.join("edge.sock")).unwrap();
-    let edge_router =
-        web::router(Some(enrollment)).merge(lnurl::edge_router(&claimant_path).unwrap());
+    let inbox_path = root.join("inbox.sock");
+    let inbox_listener = UnixListener::bind(&inbox_path).unwrap();
+    let inbox = Inbox::router(
+        pool.clone(),
+        ORIGIN.parse().unwrap(),
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        PublicMintStatus::new(MINT.parse().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let inbox_task = tokio::spawn(async move { axum::serve(inbox_listener, inbox).await.unwrap() });
+    let edge_router = web::router(Some(enrollment))
+        .merge(lnurl::edge_router(&claimant_path).unwrap())
+        .merge(inbox::edge_router(&inbox_path).unwrap())
+        .merge(
+            profile::router(
+                pool.clone(),
+                ORIGIN.parse().unwrap(),
+                LegacyDirectory::default(),
+            )
+            .unwrap(),
+        );
     let edge_task =
         tokio::spawn(async move { axum::serve(edge_listener, edge_router).await.unwrap() });
 
@@ -294,7 +334,6 @@ async fn native_application_against_disposable_mint() {
         }
         invoices.push((invoice, parsed.payment_hash().to_string()));
     }
-    assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, 0));
     assert!(!routes.claimant.issue_one().await.unwrap());
     let hashes = invoices
         .iter()
@@ -308,7 +347,52 @@ async fn native_application_against_disposable_mint() {
             .len(),
         3
     );
+    let disconnect = root.join("mint-disconnected");
+    fs::write(&disconnect, "").unwrap();
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
+
+    let unavailable = json_response(
+        client
+            .get(format!("{edge}/lnurlp/{}/callback", names[0]))
+            .query(&[("amount", "15000")]),
+    )
+    .await;
+    assert_eq!(
+        unavailable,
+        json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"})
+    );
+    assert!(root.join("settlement-recorded").is_file());
+    assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, 3));
+    assert!(!routes.claimant.issue_one().await.unwrap());
+
+    let page = client
+        .get(format!("{edge}/@{}", names[0]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    let payment_page =
+        json_response(client.get(format!("{edge}/api/v1/address/{}", names[0]))).await;
+    assert_eq!(payment_page["display_name"], "Fixture recipient");
+    let listed = signed_post(
+        &client,
+        &edge,
+        &owners[0],
+        client
+            .post(format!("{edge}/api/v1/inbox/challenge"))
+            .json(&json!({"action":"list"})),
+        "{}".to_owned(),
+    )
+    .await;
+    let payments = listed["payments"].as_array().unwrap();
+    assert_eq!(payments.len(), 2);
+    assert!(
+        payments
+            .iter()
+            .all(|payment| payment["paid"] == false && payment["issued"] == false)
+    );
+
+    fs::remove_file(disconnect).unwrap();
     let mut settled = 0;
     for _ in 0..30 {
         settled += routes.claimant.poll(8).await.unwrap().0;
@@ -388,7 +472,18 @@ async fn native_application_against_disposable_mint() {
         serde_json::to_vec(&proofs_for_redemption).unwrap(),
     )
     .unwrap();
-    for task in [edge_task, claimant_task, journal_task] {
+    edge_task.abort();
+    assert!(edge_task.await.unwrap_err().is_cancelled());
+    let down = client
+        .get(format!("{edge}/.well-known/lnurlp/{}", names[0]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(down.status(), reqwest::StatusCode::BAD_GATEWAY);
+    println!(
+        "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled three settlements."
+    );
+    for task in [claimant_task, journal_task, inbox_task] {
         task.abort();
     }
 }
