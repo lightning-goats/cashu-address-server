@@ -37,6 +37,7 @@ use url::Url;
 const ORIGIN: &str = "https://addresses.example.com/";
 const MINT: &str = "https://mint.example.com/";
 const RELAY: &str = "wss://relay.example.com";
+const PAID_ALIAS: &str = "fixture-member";
 
 struct FixtureProofStatus(reqwest::Client);
 
@@ -462,6 +463,26 @@ async fn native_application_against_disposable_mint() {
         );
     }
     assert_ne!(names[0], names[1]);
+    let member = owners[0].public_key().to_bytes();
+    sqlx::query(
+        "INSERT INTO membership_term (owner, domain, plan, active_until, grace_until, alias_limit)
+         VALUES ($1, 'addresses.example.com', 'member', clock_timestamp() - interval '1 hour',
+                 clock_timestamp() + interval '1 hour', 1)",
+    )
+    .bind(member.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO membership_alias (domain, name, owner, kind)
+         VALUES ('addresses.example.com', $1, $2, 'alias')",
+    )
+    .bind(PAID_ALIAS)
+    .bind(member.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+
     let payee = owners[0].public_key().to_hex();
     let zaps = [Keys::generate(), Keys::generate()].map(|payer| {
         serde_json::to_string_pretty(&event(
@@ -472,7 +493,7 @@ async fn native_application_against_disposable_mint() {
         .unwrap()
     });
     let mut invoices = Vec::new();
-    for name in &names {
+    for name in [PAID_ALIAS, &names[1]] {
         invoices.push(
             payment_invoice(client.get(format!("{edge}/lnurlp/{name}/callback")), None).await,
         );
@@ -520,6 +541,16 @@ async fn native_application_against_disposable_mint() {
     )
     .await;
     assert_eq!(rotated_name, names[0]);
+
+    let expired = sqlx::query(
+        "UPDATE membership_term SET grace_until = clock_timestamp() - interval '30 minutes'
+         WHERE owner = $1 AND domain = 'addresses.example.com'",
+    )
+    .bind(member.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
 
     let suspended =
         sqlx::query("UPDATE account SET suspended_at = clock_timestamp() WHERE pubkey = $1")
@@ -593,19 +624,31 @@ async fn native_application_against_disposable_mint() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     assert_eq!(settled, payment_count);
-    let inactive_callback = format!("{edge}/lnurlp/{}/callback", names[1]);
-    assert_eq!(
-        json_response(client.get(&inactive_callback).query(&[("amount", "15000")])).await,
-        json!({"status":"ERROR","reason":"Unknown payment address"})
-    );
-    let (expiry, settlement): (i64, i64) = sqlx::query_as(
-        "SELECT invoice_expires_at, floor(extract(epoch FROM paid_at))::bigint
+    for name in [PAID_ALIAS, &names[1]] {
+        assert_eq!(
+            json_response(
+                client
+                    .get(format!("{edge}/lnurlp/{name}/callback"))
+                    .query(&[("amount", "15000")])
+            )
+            .await,
+            json!({"status":"ERROR","reason":"Unknown payment address"})
+        );
+    }
+    let free_discovery =
+        json_response(client.get(format!("{edge}/.well-known/lnurlp/{}", names[0]))).await;
+    assert_eq!(free_discovery["tag"], "payRequest");
+    let (name, owner, route, expiry, settlement): (String, Vec<u8>, i64, i64, i64) = sqlx::query_as(
+        "SELECT name, owner, route_version, invoice_expires_at, floor(extract(epoch FROM paid_at))::bigint
          FROM personal_payment WHERE payment_hash = $1",
     )
     .bind(hex::decode(&invoices[0].1).unwrap())
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(name, PAID_ALIAS);
+    assert_eq!(owner, member);
+    assert_eq!(route, 1);
     assert_eq!(expiry, i64::try_from(first_expiry).unwrap());
     let reserve_settlement = fs::read_to_string(root.join("settlement-recorded")).unwrap();
     assert_eq!(settlement, reserve_settlement.parse::<i64>().unwrap());
@@ -758,6 +801,9 @@ async fn native_application_against_disposable_mint() {
     );
     println!(
         "CAS refused new invoices for the suspended account and still issued the previously admitted payment."
+    );
+    println!(
+        "CAS accepted the alias invoice during membership grace. After grace expired, the invoice settled to the frozen wallet route, the alias refused new invoices, and the owner's free address remained discoverable."
     );
     println!(
         "Concurrent copies of a signed zap shared one BOLT11. The two distinct same-amount zaps each had their own payment hash and verified receipt."
