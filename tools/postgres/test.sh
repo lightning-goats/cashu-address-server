@@ -51,3 +51,32 @@ test_socket() {
 test_socket no 404
 test_socket yes 200
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["sign_url"].startswith("https://addresses.example.com/api/v1/account/route?challenge=")' "$root/challenge.json"
+
+mkdir -m 0700 "$root/recovery"
+openssl rand -hex 24 > "$root/creds/journal-token"
+chmod 0600 "$root/creds/journal-token"
+socket="$root/api/journal.sock"
+CREDENTIALS_DIRECTORY="$root/creds" CAS_RECOVERY_DIRECTORY="$root/recovery" \
+    CAS_JOURNAL_ENDPOINT="$socket" "$binary" journal &
+server_pid=$!
+for _ in {1..50}; do
+    [[ -S "$socket" && "$(stat -c %a -- "$socket")" == 660 ]] && break
+    sleep 0.1
+done
+[[ -S "$socket" && "$(stat -c %a -- "$socket")" == 660 ]]
+(
+    umask 077
+    printf 'Authorization: Bearer %s\n' "$(cat "$root/creds/journal-token")" > "$root/journal.header"
+)
+operation=$(python3 -c 'import uuid; print(uuid.uuid4())')
+python3 -c 'import json,sys; print(json.dumps(dict(operation=sys.argv[1],key_id="fixture",nonce=[3]*12,ciphertext=[7]*32)))' \
+    "$operation" > "$root/journal.json"
+curl --noproxy '*' --unix-socket "$socket" -fsS --request PUT \
+    -H "@$root/journal.header" -H 'Content-Type: application/json' --data-binary "@$root/journal.json" \
+    "http://journal/private/cas/v1/recovery/$operation" > "$root/journal.ack"
+[[ "$(stat -c %a -- "$root/recovery/$operation.json")" == 600 ]]
+python3 -c 'import json,sys; ack=json.load(open(sys.argv[1])); assert ack["operation"]==sys.argv[2] and len(bytes.fromhex(ack["digest"]))==32' \
+    "$root/journal.ack" "$operation"
+kill "$server_pid"
+wait "$server_pid" || true
+server_pid=

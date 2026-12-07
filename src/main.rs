@@ -4,7 +4,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 
 use cashu_address_server::{
     enrollment::Enrollment, lnurl, payment::PaymentStore, provider::PrivateHttp,
-    quote::QuoteService, web,
+    quote::QuoteService, recovery, web,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::UnixListener;
@@ -31,7 +31,8 @@ async fn run() -> Result<(), &'static str> {
             .map_err(|_| "database migration failed"),
         Some("serve") => serve().await,
         Some("claimant") => claimant().await,
-        _ => Err("use the serve, claimant or migrate command"),
+        Some("journal") => journal().await,
+        _ => Err("use the serve, claimant, journal or migrate command"),
     }
 }
 
@@ -140,6 +141,22 @@ async fn claimant() -> Result<(), &'static str> {
     polling.abort();
     issuing.abort();
     result
+}
+
+async fn journal() -> Result<(), &'static str> {
+    let directory = PathBuf::from(
+        env::var_os("CAS_RECOVERY_DIRECTORY").ok_or("CAS_RECOVERY_DIRECTORY is required")?,
+    );
+    let token =
+        String::from_utf8(credential("journal-token")?).map_err(|_| "invalid recovery token")?;
+    let storage = recovery::RecoveryReceiver::new(directory, token.trim())
+        .map_err(|_| "invalid recovery configuration")?;
+    axum::serve(
+        bind("CAS_JOURNAL_ENDPOINT")?,
+        recovery::router(Arc::new(storage)),
+    )
+    .await
+    .map_err(|_| "recovery listener failed")
 }
 
 fn bind(variable: &'static str) -> Result<UnixListener, &'static str> {

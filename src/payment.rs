@@ -85,7 +85,8 @@ pub struct PreparedPayment {
 }
 
 /// Store the complete record, including key ID and nonce, at the recovery site.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalRecord {
     pub operation: Uuid,
     pub key_id: String,
@@ -129,7 +130,7 @@ impl PaymentStore {
         key_id: String,
         key: &[u8; 32],
     ) -> Result<Self, PaymentError> {
-        if key_id.is_empty() || key_id.len() > 64 {
+        if !crate::recovery::valid_journal_key_id(&key_id) {
             return Err(PaymentError::Terms);
         }
         let key =

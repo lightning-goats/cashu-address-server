@@ -14,7 +14,7 @@ A separate recovery service must write the complete capsule durably and
 authenticate its acknowledgment before invoice creation. The store accepts
 the matching digest at this internal trust boundary and requires that
 confirmation before returning a usable claim plan or persisting an invoice.
-The remote recovery service and its authentication are still required.
+The separate recovery receiver implements durable writes and scoped bearer authentication. Its TLS ingress and independent recovery storage still need to be staged.
 
 Invoice insertion verifies signed BOLT11 terms using a configured signer.
 The private mint adapter must verify its quote response and authenticate

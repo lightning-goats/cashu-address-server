@@ -54,6 +54,18 @@ and raw ciphertext, concatenated in that order. JSON encodes byte arrays as
 integer arrays. The claimant has append authority. Off-host restore orchestration
 and replay require separate credentials and procedures.
 
+The native `journal` command implements this receiver. Point
+`CAS_RECOVERY_DIRECTORY` to a pre-created directory accessible only to the
+journal service account, and bind `CAS_JOURNAL_ENDPOINT` in a restricted
+directory. Install a private TLS frontend for this socket on the independent
+recovery host. Require a verified journal client identity there and forward only
+the scoped PUT path. Give the journal process its own `journal-token` credential.
+The receiver writes a mode 0600 temporary file, syncs it, publishes it using an
+exclusive hard link, and syncs the containing directory before acknowledging.
+An exact retry rechecks the persisted bytes and syncs the directory. Filesystem
+link and sync behavior, independent storage, capacity, backup, and restore still
+need verification on the intended host.
+
 ## Configuration
 
 The journal and mint credential names are `journal-ca`, `journal-client`,
