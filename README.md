@@ -8,5 +8,7 @@ The current development milestone is validating locked wallet requests and the
 mint issuance contract. See the [implementation checklist](docs/progress.md)
 and [deployment coordination](docs/deployment-coordination.md). The [protocol test report](docs/protocol-tests.md) includes fixture and harness commands.
 
+The [wallet guide](docs/wallet.md) covers enrollment, payment options and recovery. It includes the stock Android and Primal acceptance checklist.
+
 Run the integration suite with `tools/postgres/test.sh /path/to/postgresql/bin`.
 For the request parser alone, run `cargo test --locked --test locked_request`.

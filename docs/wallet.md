@@ -1,0 +1,39 @@
+# Wallet setup, payments and recovery
+
+## Receive locked ecash
+
+1. In Cashu Wallet for Android v1.0.2, add the mint URL shown by your CAS operator. Set up the wallet's Nostr identity and receiving relays. Under **Settings → Privacy**, turn on **Use WebSockets**, **Listen for payment requests** and **Claim received ecash automatically**.
+2. Open **Settings → Locked Ecash → Your key → Show QR**. Share the QR labeled **Receive Locked Ecash**. If the screen shows **Your Key**, complete Nostr setup and reopen the QR. A raw public key provides the lock only. An ordinary Cashu request has no spending lock. CAS needs the reusable, amountless request with both the lock and receiving transport. [Pinned Android settings source](https://github.com/cashubtc/wallet/tree/46ae1d3b5565de29c23b3e030601566d12a37039/android/app/src/main/java/com/cashu/me/ui/settings)
+3. Open `/cas/setup` on the deployment origin. Paste the request or scan its QR, preview the route and check its spending-key fingerprint before signing. Use a Nostr extension, or use the Android signer option and return the signed event to the same browser tab. The social signer authorizes enrollment. The wallet's original spending key redeems proofs.
+4. Choose whether to show a public page at `/@name` and whether to disclose a direct Cashu request there. Review the address and QR before sharing. The free address and private inbox are available without a paid plan. Member and higher plans add optional alias and account features. [Membership](membership.md)
+
+| Method | Sender action | Recipient evidence |
+| --- | --- | --- |
+| Lightning | Paste the Lightning address or scan its Lightning QR in a compatible wallet. Review the amount and pay the invoice. | Check the private inbox for settlement and issuance, then the wallet for receipt and net sats. |
+| Nostr zap | Use a client that sends NIP-57 zaps to the CAS address. Review the target and amount before paying. | Verify the zap receipt in the client and check the locked ecash in the wallet. |
+| Direct Cashu | In a compatible Cashu wallet, scan or paste the direct request from the public page. Review the mint and send from that mint. | The wallets handle delivery and redemption directly. Look for it in the receiving wallet. CAS inbox, reports and webhooks have no record of that transfer. |
+| NIP-61 nutzap | Use a NIP-61 client for a recipient whose signed kind 10019 lists the mint and receiving key. The client sends a public kind 9321 event with locked ecash. | Use a compatible client that holds the matching nutzap spending key. CAS NIP-61 capability discovery and device interoperability are pending. [NIP-61](https://github.com/nostr-protocol/nips/blob/master/61.md) |
+
+Mint input fees and proof denominations can reduce net sats. A relay acknowledgment records acceptance by the relay. A proof marked spent records consumption by the mint. The wallet history shows what arrived on the device.
+
+## Recover a payment or change wallets
+
+Keep your seed backed up using your wallet's recovery procedure. Imported spending keys require their own backup. To recover an uncollected payment you need the original spending key and the original proofs. Open `/cas/inbox` with the Nostr identity that owned the payment when it was created, then retry delivery to the original transport or export proofs the mint reports unspent. Import the private text or QR in the recovered wallet and clear it from the browser. If the mint is unavailable, retry export when it returns. Direct wallet-to-wallet receipts depend on the wallets and transport for recovery. [Private inbox](inbox.md)
+
+Use signed settings to replace the route and confirm the new fingerprint. Future invoices use the new route. Hold on to the old wallet key while payments to it can still arrive. Preserve both the Nostr account and wallet backups for recovery.
+
+## Stock Android acceptance
+
+Run after the operator supplies the staging origin, mint URL, test identities and authorized payment cap. Use two disposable wallet seeds and their own Nostr routes. Record the CAS revision, app version, OS, mint, time window and gross and net sats for each case. Share aggregates and pass or fail results with deployment coordination. Keep invoices, private keys, raw proofs, tokens and signed payloads out of the issue.
+
+1. Set up wallets A and B with the steps above. Check that the signed enrollment works with the Android signer and that an ordinary request is rejected. Reuse A's locked request for the rest of the run.
+2. Put A's phone in airplane mode. From an independent payer send two distinct Lightning invoices of the same authorized amount to A, plus one signed zap. Pay B separately. Confirm A's three payments settle and issue while its phone is offline. Independently verify the zap receipt signer, tags and invoice description commitment.
+3. Reconnect A, open the wallet, and compare its three receipts and net balance change with CAS. Check that B receives its own payment only. Trigger one authorized inbox retry and verify A's balance does not increase again.
+4. From a compatible sender wallet pay A's public direct request with funds already at the mint. Record the sender's input and fee and A's actual receipt. Check that CAS creates no invoice or inbox entry for it.
+5. For recovery, leave a separate payment's receiving wallet offline. Export from its CAS inbox, restore the corresponding key into a clean wallet and redeem the export. Reopen the original wallet and verify the same payment adds no value a second time. Record relay eviction and an aged fresh wrap as a separate run when the staging relay can reproduce them.
+
+## Primal and Nostr Wallet Connect
+
+On Android open **Settings → Nostr → Wallet Connect** in Cashu Wallet, enable it and set a payment limit. Transfer the private connection QR or code directly to Primal's external wallet setup. In Primal Web this is under **Settings → Connected Wallets**. Keep the connection credentials in the wallet and client, and clear the clipboard after pairing. Use **Reset connection** in Cashu Wallet to replace the code and revoke the old pairing. [Primal external wallet instructions](https://nostr.com/nprofile1qqs9xtvrphl7p8qnua0gk9zusft33lqjkqqr7cwkr6g8wusu0lle8jcpr4mhxue69uhkummnw3ezucnfw33k76twv4ezuum0vd5kzmp0v9s4jy)
+
+Use a disposable funded wallet and the authorized cap. Pay two distinct invoices or zaps and verify each reported preimage hashes to its own invoice payment hash with an independent wallet or verifier. Attempt a payment above the configured limit, cancel another at the client confirmation screen, and confirm neither settles. Repeat a bounded payment while Cashu Wallet is backgrounded, then again with the phone disconnected, and record whether and when each finishes. Reset the connection and confirm the old pairing can no longer pay. Reconcile any ambiguous attempt before retrying it. These are device acceptance steps. Offline receipt of locked ecash and NWC spending have different requirements.
