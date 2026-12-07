@@ -4,6 +4,7 @@ use std::io;
 use cashu_address_server::{
     invoice::{InvoiceTerms, verify_invoice},
     issuance::{BlindSignature, ClaimPlan, Keyset, Proof},
+    request::LockedRequest,
 };
 use lightning_invoice::Currency;
 use serde::Deserialize;
@@ -36,6 +37,12 @@ impl TryFrom<FixtureKeys> for Keyset {
 fn run(input: Value) -> Option<Value> {
     let command = input["command"].as_str()?;
     match command {
+        "direct_request" => {
+            let mint = input["mint"].as_str()?.parse().ok()?;
+            let relay = input["relay"].as_str()?.parse().ok()?;
+            let request = LockedRequest::parse(input["request"].as_str()?, &mint, &[relay]).ok()?;
+            Some(json!(request.direct_request()))
+        }
         "prepare" => {
             let keys = Keyset::try_from(
                 serde_json::from_value::<FixtureKeys>(input["keys"].clone()).ok()?,

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -9,11 +10,14 @@ import threading
 import time
 from uuid import uuid4
 
-from coincurve import PrivateKey
+from coincurve import PrivateKey, PublicKey
+from cashu.core.base import BlindedMessage
+from cashu.core.crypto import b_dhke
+from cashu.core.nuts import nut18
 from mnemonic import Mnemonic
 
 from mint_acceptance import (
-    Fixture, PROJECT_TOKEN, TEST_SIGNER, encode_outputs, expect, new_outputs, start_mint, wallet_state,
+    Fixture, PROJECT_TOKEN, TEST_SIGNER, encode_outputs, expect, new_outputs, proof, start_mint, wallet_state,
 )
 
 FIXTURE_MINT = "https://mint.example.com"
@@ -63,7 +67,7 @@ def rust(command, *, succeeds=True, **fields):
     if not succeeds:
         assert result.returncode != 0
         return
-    result.check_returncode()
+    assert result.returncode == 0, f"Rust fixture command failed: {command}"
     return json.loads(result.stdout)
 
 
@@ -134,7 +138,7 @@ def confirmed_proofs(mint, reserve, root, recipient, transport, wrong_transport,
     return invoice["payment_hash"], unpack(support, payload, transport, wrong_transport)
 
 
-def redeem(mint, keyset, proofs, recipient, wrong_recipient):
+def redeem(mint, keyset, keys, proofs, recipient, wrong_recipient, net):
     def inputs(key):
         return [
             {**item, "witness": json.dumps({
@@ -143,13 +147,13 @@ def redeem(mint, keyset, proofs, recipient, wrong_recipient):
             for item in proofs
         ]
 
-    amounts = [1 << bit for bit in range(NET.bit_length()) if NET & (1 << bit)]
-    outputs, _ = new_outputs(keyset, amounts)
+    amounts = [1 << bit for bit in range(net.bit_length()) if net & (1 << bit)]
+    outputs, material = new_outputs(keyset, amounts)
     request = {"inputs": inputs(wrong_recipient), "outputs": encode_outputs(outputs)}
     expect(mint.post(REDEEM_PATH, json=request), 400)
     assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
     result = expect(mint.post(REDEEM_PATH, json={**request, "inputs": inputs(recipient)}))
-    assert sum(item["amount"] for item in result["signatures"]) == NET
+    assert sum(item["amount"] for item in result["signatures"]) == net
     assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
     ids = rust("proof_state_ids", proofs=proofs)
     observed = expect(mint.post("/v1/checkstate", json={"Ys": ids}))["states"]
@@ -157,6 +161,50 @@ def redeem(mint, keyset, proofs, recipient, wrong_recipient):
     assert all(item["state"] == "SPENT" for item in observed)
     fresh, _ = new_outputs(keyset, amounts)
     expect(mint.post(REDEEM_PATH, json={"inputs": inputs(recipient), "outputs": encode_outputs(fresh)}), 400)
+    return [proof(signature, secret, keys)
+            for signature, secret in zip(result["signatures"], material, strict=True)]
+
+
+def pay_direct(mint, reserve, keyset, keys, funds, support):
+    # These keys belong to the checked-in synthetic Android builder fixture.
+    recipient = PrivateKey.from_int(1)
+    transport = PrivateKey.from_int(2)
+    original = Path(sys.argv[3]).read_text().strip()
+    published = rust("direct_request", request=original, mint=FIXTURE_MINT, relay="wss://relay.example.com")
+    request = nut18.deserialize(published)
+    assert request.m == [FIXTURE_MINT + "/"] and request.u == "sat"
+    assert request.a is None and not request.s and request.i == "synthetic-wallet"
+    assert request.t == nut18.deserialize(original).t
+    assert request.nut10.k == "P2PK" and request.nut10.t is None
+    assert request.nut10.d == recipient.public_key.format().hex()
+
+    # Spend existing same-mint wallet funds. The sender constructs its own locked outputs.
+    receives_before = reserve.receives.copy()
+    assert sum(item["amount"] for item in funds) == 14
+    outputs, material = [], []
+    for amount in (1, 4, 8):
+        secret = json.dumps(["P2PK", {"nonce": secrets.token_hex(32), "data": request.nut10.d}])
+        blinded, factor = b_dhke.step1_alice(secret)
+        outputs.append(BlindedMessage(id=keyset, amount=amount, B_=blinded.format().hex()))
+        material.append((secret, factor))
+    signatures = expect(mint.post(REDEEM_PATH, json={"inputs": funds, "outputs": encode_outputs(outputs)}))["signatures"]
+    locked = [
+        {**proof(signature, output, keys), "dleq": {**signature["dleq"], "r": output[1].to_hex()}}
+        for signature, output in zip(signatures, material, strict=True)
+    ]
+    assert sum(item["amount"] for item in locked) == 13
+    assert all(wallet_state(mint, item) == "SPENT" for item in funds)
+    payload = {"id": request.i, "mint": request.m[0], "unit": request.u, "proofs": locked}
+    received = unpack(support, payload, transport, PrivateKey())
+    for item in received:
+        dleq = item["dleq"]
+        assert b_dhke.carol_verify_dleq(
+            item["secret"], PrivateKey.from_hex(dleq["r"]), PublicKey(bytes.fromhex(item["C"])),
+            PrivateKey.from_hex(dleq["e"]), PrivateKey.from_hex(dleq["s"]),
+            PublicKey(bytes.fromhex(keys[str(item["amount"])])),
+        )
+    redeem(mint, keyset, keys, received, recipient, PrivateKey(), 12)
+    assert reserve.receives == receives_before and reserve.pay_attempts == 0
 
 
 def run(support):
@@ -185,9 +233,10 @@ def run(support):
                         mint, reserve, root, recipient, transport, other_transport, keyset, keys, support,
                     )
                     hashes.add(payment_hash)
-                    redeem(mint, keyset, proofs, recipient, wrong)
+                    funds = redeem(mint, keyset, keys, proofs, recipient, wrong, NET)
                 assert len(hashes) == 3
                 assert reserve.pay_attempts == 0
+                pay_direct(mint, reserve, keyset, keys, funds, support)
             finally:
                 mint.close()
                 process.terminate()
@@ -195,6 +244,7 @@ def run(support):
                 reserve.shutdown()
                 worker.join(timeout=10)
     print("3 distinct 15-sat quotes; original proofs restored; 3 gifts decrypted by their recipients; 14 sat redeemed per quote.")
+    print("Nutshell decoded the published Android request; direct payment locked 13 sats and redeemed 12 sats without a Lightning call.")
 
 
 if __name__ == "__main__":

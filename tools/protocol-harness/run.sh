@@ -28,4 +28,5 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
 # Exclude inherited mint and reserve settings. The whole run uses a disposable
 # database, independently generated secrets, and local Unix sockets.
 env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
-    "$nutshell/.venv/bin/python" -B "$here/direct_issuance.py" "$support" "$fixture"
+    "$nutshell/.venv/bin/python" -B "$here/direct_issuance.py" "$support" "$fixture" \
+    "$project/tests/fixtures/android-locked.txt"
