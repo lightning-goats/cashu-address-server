@@ -57,10 +57,12 @@ trap cleanup EXIT
 sudo -n systemd-sysusers "$native/sysusers.conf"
 sudo -n install -d -m 0755 "$app" "$app/current"
 sudo -n install -m 0755 "$binary" "$app/current/cashu-address-server"
-sudo -n install -d -m 0700 "$config" "$config/credentials"
+sudo -n install -d -m 0711 "$config"
+sudo -n install -d -m 0700 "$config/credentials"
 for name in migrate web claimant inbox delivery signer recovery; do
     sed "s|^CAS_DB_SOCKET=.*|CAS_DB_SOCKET=$root|" "$native/env/$name.env.example" |
         sudo -n tee "$config/$name.env" >/dev/null
+    sudo -n chmod 0600 "$config/$name.env"
 done
 for name in web claimant inbox delivery signer recovery; do
     sudo -n install -d -m 0700 "$config/credentials/$name"
@@ -133,12 +135,20 @@ printf '%s\n' CAS_CLAIMANT_UPSTREAM=/run/cas-claimant/http.sock CAS_INBOX_UPSTRE
 sudo -n systemctl start cas-claimant.service
 ops=/run/cas-claimant-ops/http.sock
 for _ in {1..50}; do
-    if sudo -n -u cas_metrics curl --unix-socket "$ops" --noproxy '*' \
-        -fsS http://localhost/ready > "$root/ready.json" 2>/dev/null; then
+    status=$(sudo -n -u cas_metrics curl --unix-socket "$ops" --noproxy '*' -sS \
+        -o /dev/stdout -w '\n%{http_code}' http://localhost/ready 2>/dev/null |
+        tee "$root/ready.out" | tail -n 1) || true
+    if [[ "$status" == 200 ]]; then
         break
     fi
     sleep .2
 done
+sed '$d' "$root/ready.out" > "$root/ready.json"
+if [[ "$status" != 200 ]]; then
+    echo "Claimant readiness returned HTTP ${status:-000}." >&2
+    cat "$root/ready.json" >&2
+    exit 1
+fi
 python3 - "$root/ready.json" <<'PY'
 import json
 import sys
@@ -200,4 +210,8 @@ PY
 done
 sudo -n systemctl stop cas-web.service
 [[ ! -e "$runtime" ]]
+if sudo -n journalctl -u cas-signer.service -o cat --no-pager | grep -F 'receipt publication delayed'; then
+    echo 'The receipt signer could not read its own queue.' >&2
+    exit 1
+fi
 echo 'The packaged web unit started and restarted. The proxy group reached CAS, another identity was denied, and systemd removed the socket directory on stop.'

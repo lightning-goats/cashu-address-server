@@ -315,14 +315,22 @@ impl<R: RelaySink> Publisher<R> {
 
     async fn lease(&self) -> Result<Option<Lease>, PublicationError> {
         let token = Uuid::new_v4();
-        sqlx::query_as::<_, (Uuid, i64)>(
+        let observation_filter = if self.key.kind == PublicationKind::Delivery {
+            "AND NOT EXISTS (
+                SELECT 1 FROM personal_delivery_observation s WHERE s.operation = j.operation
+                AND (s.refresh_after <= clock_timestamp() OR s.state = 'spent')
+            )"
+        } else {
+            // The receipt signer does not have access to delivery observations.
+            ""
+        };
+        let query = format!(
             "WITH due AS (
                 SELECT j.operation FROM personal_payment_job j
                 JOIN personal_payment p ON p.operation = j.operation AND p.domain = $2
                 WHERE j.kind = $1 AND p.paid_at IS NOT NULL AND j.finished_at IS NULL
                   AND j.next_attempt_at <= clock_timestamp() AND (j.lease_until IS NULL OR j.lease_until <= clock_timestamp())
-                  AND NOT EXISTS (SELECT 1 FROM personal_delivery_observation s WHERE s.operation = j.operation
-                    AND j.kind = 'private_delivery' AND (s.refresh_after <= clock_timestamp() OR s.state = 'spent'))
+                  {observation_filter}
                   AND EXISTS (SELECT 1 FROM personal_publication_input i
                               WHERE i.operation = j.operation AND i.kind = j.kind)
                 ORDER BY j.next_attempt_at, j.operation LIMIT 1 FOR UPDATE OF j SKIP LOCKED
@@ -331,9 +339,21 @@ impl<R: RelaySink> Publisher<R> {
                lease_until = clock_timestamp() + interval '60 seconds', attempts = j.attempts + 1
              FROM due WHERE j.operation = due.operation AND j.kind = $1
              RETURNING j.operation, j.attempts",
-        ).bind(self.key.kind.as_str()).bind(&self.domain).bind(token)
-          .fetch_optional(&self.db).await.map_err(|_| PublicationError::Storage)
-          .map(|row| row.map(|(operation, attempts)| Lease { operation, token, attempts }))
+        );
+        sqlx::query_as::<_, (Uuid, i64)>(&query)
+            .bind(self.key.kind.as_str())
+            .bind(&self.domain)
+            .bind(token)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|_| PublicationError::Storage)
+            .map(|row| {
+                row.map(|(operation, attempts)| Lease {
+                    operation,
+                    token,
+                    attempts,
+                })
+            })
     }
 
     async fn publish(&self, lease: &Lease) -> Result<(), PublicationError> {

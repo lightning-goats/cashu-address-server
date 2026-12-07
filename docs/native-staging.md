@@ -53,7 +53,9 @@ still require the measured lg1 baseline and benchmark.
    and claimant units. Share the delivery handoff key among claimant, inbox and
    delivery. Give the receipt signer its own signing key and scoped handoff key.
    Add the claimant's receipt credential drop-in only when zaps are staged.
-   Keep the mint and reserve database on HOME.
+   Ensure the claimant can traverse the parent of `CAS_ADMISSION_PAUSE_FILE`.
+   Keep environment and credential files readable only by their intended
+   owners. Keep the mint and reserve database on HOME.
 5. Copy the reviewed systemd unit files and `cas.slice` into the staging
    service manager. Validate them and reload the unit definitions. With
    `/etc/cashu-address/migrate.env` in place, run `cas-migrate.service`
