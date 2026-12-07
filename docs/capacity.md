@@ -66,6 +66,36 @@ before applying unit budgets or sizing backup retention for lg1.
 
 ## Handoff and fit decisions
 
+The lg1 owner can collect short host observations with the read-only
+`sample-host.py` tool. Choose the real locally mounted filesystem, one block
+device per storage layer, and the intended egress interface. The command below
+uses example selections. Store the report in the owner's private workspace.
+
+```sh
+python3 tools/benchmark/sample-host.py \
+  --revision "$(git rev-parse HEAD)" --host-class lg1 --workload quiet \
+  --samples 12 --interval 5 \
+  --filesystem edge=/ --disk edge=vda --network public=eth0 \
+  --unit ingress=nginx.service > lg1-quiet.json
+```
+
+Repeat during representative streaming, backups, restarts and catch-up using
+the available workload labels. The sampler reads Linux counters and makes
+bounded `systemctl show` calls for the selected units. It uses no traffic
+generator and requires no service changes or elevated permissions. The output
+contains only operator-selected labels, window, sample counts, and aggregate
+metrics. It groups direct gauge readings separately from interval rates by
+their metric names. Missing optional counters are omitted. Disk latency values
+are interval means of completed reads and writes. A percentile of those means
+describes the observed intervals. [Linux I/O counters](https://docs.kernel.org/admin-guide/iostats.html) · [Pressure stall information](https://docs.kernel.org/accounting/psi.html) · [Cgroup v2 counters](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+Review the sampled window before entering joint peaks for the corresponding
+scenario in the merge input. The sampler leaves provider ceilings, historical
+tunnel availability, externally measured edge latency, backlog drain, and
+restore-space acceptance to the operator. Track disk and network limits with
+their corresponding devices and avoid counting the same I/O through two layers
+or the same traffic on two interfaces.
+
 lg1 supplies current edge measurements and jointly measured scenario peaks.
 The HOME mint owner supplies a transferable mint and reserve report. Use
 `--lg1` and `--home-mint` to identify those input JSON files in the merge.
