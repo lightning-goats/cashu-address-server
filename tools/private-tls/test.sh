@@ -17,5 +17,14 @@ for _ in {1..50}; do
     [[ -s "$root/port" ]] && break
     sleep 0.1
 done
-CAS_TEST_PRIVATE_TLS_DIR="$root" CAS_TEST_PRIVATE_TLS_ORIGIN="https://127.0.0.1:$(cat "$root/port")/" \
+origin="https://127.0.0.1:$(cat "$root/port")/"
+probe=(python3 "$here/probe-mint.py" --origin "$origin" --claimant "$root/claimant.pem" --token-file "$root/token")
+"${probe[@]}" --ca "$root/ca.crt" --edge "$root/edge.pem"
+if "${probe[@]}" --ca "$root/ca.crt" --edge "$root/claimant.pem"; then
+    exit 1
+fi
+if "${probe[@]}" --ca "$root/wrong-ca.crt" --edge "$root/edge.pem"; then
+    exit 1
+fi
+CAS_TEST_PRIVATE_TLS_DIR="$root" CAS_TEST_PRIVATE_TLS_ORIGIN="$origin" \
     cargo test --locked --test private_tls -- --ignored
