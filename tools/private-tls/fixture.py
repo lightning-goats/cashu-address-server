@@ -7,9 +7,13 @@ from pathlib import Path
 import ssl
 import socket
 import sys
+import time
+from uuid import UUID
 
 root = Path(sys.argv[1])
 operation = "00000000-0000-4000-8000-000000000001"
+merchant_path = "/private/cas-merchant/v1/orders/"
+merchant_orders = {}
 
 
 class Server(BaseHTTPRequestHandler):
@@ -21,6 +25,9 @@ class Server(BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
+        if self.path.startswith(merchant_path):
+            self.merchant_order()
+            return
         journal = root / "journal-socket"
         if self.path == "/private/cas/v1/recovery/ready" and journal.is_file():
             if not self.authorized("journal", "journal-token"):
@@ -66,7 +73,53 @@ class Server(BaseHTTPRequestHandler):
         })
 
     def do_PUT(self):
+        if self.path.startswith(merchant_path):
+            self.merchant_order()
+            return
         self.send_error(409 if self.authorized("claimant", "token") else 403)
+
+    def merchant_order(self):
+        if not self.authorized("merchant", "merchant-token"):
+            self.send_error(403)
+            return
+        order_id = self.path.removeprefix(merchant_path)
+        try:
+            if str(UUID(order_id)) != order_id:
+                raise ValueError
+            if self.command == "PUT":
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError
+                terms = json.loads(self.rfile.read(size))
+                if (terms["operation"] != order_id or terms["rail"] != "cashu"
+                        or terms["amount_sat"] != 1000 or terms["expires_unix"] <= int(time.time())):
+                    raise ValueError
+                if merchant_orders.setdefault(order_id, terms) != terms:
+                    self.send_error(409)
+                    return
+        except (ValueError, KeyError, TypeError):
+            self.send_error(400)
+            return
+        if order_id not in merchant_orders:
+            self.send_error(404)
+            return
+        reply = {
+            "operation": order_id, "rail": "cashu", "amount_sat": 1000,
+            "checkout_ref": UUID(order_id).hex * 2,
+        }
+        if self.command == "PUT":
+            reply["payload"] = f"https://checkout.example.com/checkout/{order_id}"
+        else:
+            reply["final_payment"] = None
+            settled = root / "merchant-settled-unix"
+            if settled.is_file():
+                reply["final_payment"] = {
+                    "kind": "cashu_redeemed",
+                    "redemption_id": "de" * 32,
+                    "paid_unix": int(settled.read_text()),
+                }
+            (root / "merchant-polled").touch()
+        self.send_json(reply)
 
     def send_json(self, reply):
         raw = json.dumps(reply).encode()

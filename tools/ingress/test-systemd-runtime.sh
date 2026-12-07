@@ -9,6 +9,7 @@ fi
 
 binary=$(realpath -- "${1:?Pass the native CAS executable}")
 pg=${2:?Pass the PostgreSQL bin directory}
+membership_test=$(realpath -- "${3:?Pass the compiled enrollment test binary}")
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 native=$(realpath -- "$here/../../deploy/native")
 tls_tools=$(realpath -- "$here/../private-tls")
@@ -17,10 +18,10 @@ config=/etc/cashu-address
 units=/run/systemd/system
 runtime=/run/cas-edge
 socket="$runtime/http.sock"
-services=(cas-web cas-migrate cas-claimant cas-inbox cas-delivery cas-signer cas-recovery)
+services=(cas-web cas-migrate cas-claimant cas-inbox cas-delivery cas-signer cas-recovery cas-membership)
 unit_files=("${services[@]/%/.service}" cas.slice)
 
-for path in "$app" "$config" "$runtime" /run/cas-{claimant,claimant-ops,inbox,recovery} /var/lib/cas-recovery; do
+for path in "$app" "$config" "$runtime" /run/cas-{claimant,claimant-ops,inbox,recovery,membership} /var/lib/cas-recovery; do
     if [[ -e "$path" || -L "$path" ]]; then
         echo "Fixture path already exists: $path" >&2
         exit 1
@@ -59,12 +60,12 @@ sudo -n install -d -m 0755 "$app" "$app/current"
 sudo -n install -m 0755 "$binary" "$app/current/cashu-address-server"
 sudo -n install -d -m 0711 "$config"
 sudo -n install -d -m 0700 "$config/credentials"
-for name in migrate web claimant inbox delivery signer recovery; do
+for name in migrate web claimant inbox delivery signer recovery membership; do
     sed "s|^CAS_DB_SOCKET=.*|CAS_DB_SOCKET=$root|" "$native/env/$name.env.example" |
         sudo -n tee "$config/$name.env" >/dev/null
     sudo -n chmod 0600 "$config/$name.env"
 done
-for name in web claimant inbox delivery signer recovery; do
+for name in web claimant inbox delivery signer recovery membership; do
     sudo -n install -d -m 0700 "$config/credentials/$name"
 done
 sudo -n sed -i 's/^CAS_ENROLLMENT_ENABLED=no$/CAS_ENROLLMENT_ENABLED=yes/' "$config/web.env"
@@ -170,6 +171,22 @@ echo 'Claimant readiness verified its private mint and journal identities. The w
 edge_gid=$(getent group cas-edge | cut -d: -f3)
 as_proxy=(sudo -n setpriv --reuid "$(id -u nobody)" --regid "$(id -g nobody)" --groups "$edge_gid" --)
 as_unrelated=(sudo -n setpriv --reuid "$(id -u nobody)" --regid "$(id -g nobody)" --clear-groups --)
+assert_socket_denied() {
+    local checked_socket=$1
+    shift
+    "$@" python3 - "$checked_socket" <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as connection:
+    try:
+        connection.connect(sys.argv[1])
+    except PermissionError:
+        pass
+    else:
+        raise SystemExit("The unrelated fixture identity could connect to the Unix socket")
+PY
+}
 last_pid=
 for action in start restart; do
     sudo -n systemctl "$action" cas-web.service
@@ -185,6 +202,7 @@ for action in start restart; do
     [[ "$(sudo -n stat -c '%U:%G:%a' "$runtime")" == cas_web:cas-edge:750 ]]
     "${as_proxy[@]}" test ! -w "$runtime"
     [[ "$("${as_proxy[@]}" curl --unix-socket "$socket" --noproxy '*' -fsS -o /dev/null -w '%{http_code}' http://localhost/healthz)" == 204 ]]
+    [[ "$("${as_proxy[@]}" curl --unix-socket "$socket" --noproxy '*' -sS -o /dev/null -w '%{http_code}' http://localhost/api/v1/membership/catalog)" == 404 ]]
     "${as_proxy[@]}" curl --unix-socket "$socket" --noproxy '*' -fsS -X POST \
         http://localhost/api/v1/account/challenge > "$root/challenge.json"
     python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["sign_url"].startswith("https://addresses.example.com/api/v1/account/route?challenge=")' "$root/challenge.json"
@@ -195,18 +213,7 @@ for action in start restart; do
         -H 'Content-Type: application/json' --data '{"action":"list"}' \
         http://localhost/api/v1/inbox/challenge > "$root/inbox.json"
     python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["sign_url"].startswith("https://addresses.example.com/api/v1/inbox?challenge=")' "$root/inbox.json"
-    "${as_unrelated[@]}" python3 - "$socket" <<'PY'
-import socket
-import sys
-
-with socket.socket(socket.AF_UNIX) as connection:
-    try:
-        connection.connect(sys.argv[1])
-    except PermissionError:
-        pass
-    else:
-        raise SystemExit("An unrelated identity could connect to CAS")
-PY
+    assert_socket_denied "$socket" "${as_unrelated[@]}"
 done
 sudo -n systemctl stop cas-web.service
 [[ ! -e "$runtime" ]]
@@ -215,3 +222,40 @@ if sudo -n journalctl -u cas-signer.service -o cat --no-pager | grep -F 'receipt
     exit 1
 fi
 echo 'The packaged web unit started and restarted. The proxy group reached CAS, another identity was denied, and systemd removed the socket directory on stop.'
+
+sudo -n install -m 0600 "$tls/ca.crt" "$config/credentials/membership/merchant-ca"
+sudo -n install -m 0600 "$tls/merchant.pem" "$config/credentials/membership/merchant-client"
+sudo -n install -m 0600 "$tls/merchant-token" "$config/credentials/membership/merchant-token"
+sudo -n sed -i -e 's/^CAS_MEMBERSHIP_ENABLED=no$/CAS_MEMBERSHIP_ENABLED=yes/' \
+    -e 's/^CAS_MEMBER_ADMISSION_ENABLED=no$/CAS_MEMBER_ADMISSION_ENABLED=yes/' \
+    -e "s|^CAS_MERCHANT_PRIVATE_ORIGIN=.*|CAS_MERCHANT_PRIVATE_ORIGIN=$origin|" \
+    -e 's/^CAS_MEMBER_INVOICE_KEY=$/CAS_MEMBER_INVOICE_KEY=0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798/' \
+    "$config/membership.env"
+member_socket=/run/cas-membership/http.sock
+printf 'CAS_MEMBERSHIP_UPSTREAM=%s\n' "$member_socket" | sudo -n tee -a "$config/web.env" >/dev/null
+merchant_path=private/cas-merchant/v1/orders/00000000-0000-4000-8000-000000000001
+merchant_probe() {
+    (
+        umask 077
+        printf 'Authorization: Bearer %s\n' "$(cat "$tls/$2")" > "$tls/probe.header"
+        curl --noproxy '*' --cacert "$tls/ca.crt" --cert "$tls/$1.crt" --key "$tls/$1.key" \
+            -H "@$tls/probe.header" -sS -o /dev/null -w '%{http_code}' "$origin$merchant_path"
+    )
+}
+[[ "$(merchant_probe claimant merchant-token)" == 403 ]]
+[[ "$(merchant_probe merchant token)" == 403 ]]
+[[ "$(merchant_probe merchant merchant-token)" == 404 ]]
+rm -- "$tls/probe.header"
+
+sudo -n systemctl start cas-membership.service cas-web.service
+for _ in {1..50}; do
+    [[ -S "$member_socket" && -S "$socket" ]] && break
+    sleep .1
+done
+[[ "$(sudo -n stat -c '%U:%G:%a' "$member_socket")" == cas_member:cas-member-http:660 ]]
+[[ "$(sudo -n stat -c '%U:%G:%a' /run/cas-membership)" == cas_member:cas-member-http:750 ]]
+assert_socket_denied "$member_socket" "${as_proxy[@]}"
+sudo -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --groups "$edge_gid" -- \
+    env CAS_TEST_SYSTEMD_EDGE="$socket" CAS_TEST_SYSTEMD_MERCHANT="$tls" \
+    "$membership_test" --exact native_membership_checkout --ignored --nocapture
+echo 'The packaged membership unit accepted an authenticated fixture checkout, waited for redemption evidence and activated the alias through the normal web socket.'

@@ -224,6 +224,11 @@ operation and original proof set.
   and inbox sockets. It checks that an unrelated user cannot reach the web
   socket and that the web identity cannot reach the claimant operations socket.
   Web restart and stop cover runtime socket recreation and cleanup.
+- The same workflow stages membership after verifying that its public catalog
+  starts disabled. It tests signed Cashu checkout through the web socket and
+  merchant mTLS, verifies the ingress identity lacks direct access to the
+  membership socket, and checks that CAS activates the alias only after the
+  disposable merchant reports redemption.
 - `tools/ingress/test-socket-acl.sh` starts the native edge twice using
   disposable numeric identities. It checks that the proxy's supplementary
   group connects to the mode-0660 socket without write access to the socket
