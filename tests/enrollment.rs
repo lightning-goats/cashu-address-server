@@ -278,6 +278,100 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn profile_publication_edge_forwards_only_an_owned_signed_update(pool: PgPool) {
+    use axum::{
+        Json, Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+        routing::post,
+    };
+    use cashu_address_server::profile_relay;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+    use tower::ServiceExt;
+
+    let app = Arc::new(service(pool));
+    let owner = signer(55);
+    let outsider = signer(56);
+    let time = now();
+    let url = app.start_challenge().await.unwrap();
+    let route = form(0, false);
+    let enrolled = app
+        .apply_route(
+            &challenge(&url),
+            &authorization(&owner, &url, "POST", &route, time, false),
+            &route,
+            time,
+        )
+        .await
+        .unwrap();
+    let address = format!("{}@{}", enrolled.name, enrolled.domain);
+    let socket = std::env::temp_dir().join(format!("cas-profile-{}.sock", uuid::Uuid::new_v4()));
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observer = calls.clone();
+    let fake = Router::new().route(
+        "/api/v1/profile-relay/publish",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let observer = observer.clone();
+            async move {
+                observer.fetch_add(1, Ordering::SeqCst);
+                let event: serde_json::Value =
+                    serde_json::from_str(body["signed"].as_str().unwrap()).unwrap();
+                Json(json!({"accepted":1,"attempted":1,"event_id":event["id"]}))
+            }
+        }),
+    );
+    let worker = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let edge = profile_relay::edge_router(&socket, Some(app)).unwrap();
+    let signed = |signer: &Keypair, timestamp, content: &str| {
+        let author = signer.x_only_public_key().0.to_string();
+        let tags: Vec<Vec<String>> = Vec::new();
+        let digest: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(&(0, &author, timestamp, 0, &tags, content)).unwrap(),
+        )
+        .into();
+        json!({"kind":0,"pubkey":author,"id":hex::encode(digest),"created_at":timestamp,"tags":tags,"content":content,
+            "sig":SECP256K1.sign_schnorr_no_aux_rand(&digest, signer).to_string()}).to_string()
+    };
+    let update = |signer: &Keypair, name: &str| {
+        let content = json!({"lud16":address,"name":name}).to_string();
+        let payload = json!({"previous":signed(signer,time-2,r#"{"name":"keep"}"#),"address":address,"signed":signed(signer,time,&content)});
+        Request::post("/api/v1/profile-relay/publish")
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    };
+    for (request, expected) in [
+        (update(&owner, "changed"), StatusCode::UNPROCESSABLE_ENTITY),
+        (update(&outsider, "keep"), StatusCode::CONFLICT),
+    ] {
+        assert_eq!(
+            edge.clone().oneshot(request).await.unwrap().status(),
+            expected
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let result = tokio::time::timeout(Duration::from_secs(3), edge.oneshot(update(&owner, "keep")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(result.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(body["accepted"], 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    worker.abort();
+    let _ = worker.await;
+    std::fs::remove_file(socket).unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn nutzap_disclosure_requires_the_enrolled_author_and_fresh_consent(pool: PgPool) {
     use axum::{
         body::{Body, to_bytes},

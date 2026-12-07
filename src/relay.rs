@@ -43,15 +43,21 @@ async fn publish_direct(relay: &Url, event: &Event) -> bool {
     let Some(mut ws) = connect_public(relay).await else {
         return false;
     };
-    let frame = format!("[\"EVENT\",{}]", event.as_json());
+    publish_on_socket(&mut ws, &event.as_json(), &event.id.to_hex()).await
+}
+
+pub(crate) async fn publish_on_socket<S>(ws: &mut WebSocketStream<S>, raw: &str, id: &str) -> bool
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let frame = format!("[\"EVENT\",{raw}]");
     if ws.send(Message::Text(frame.into())).await.is_err() {
         return false;
     }
-    let id = event.id.to_hex();
     for _ in 0..16 {
         match ws.next().await {
             Some(Ok(Message::Text(frame))) => {
-                if let Some(accepted) = ack(&frame, &id) {
+                if let Some(accepted) = ack(&frame, id) {
                     return accepted;
                 }
             }

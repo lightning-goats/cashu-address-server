@@ -49,7 +49,13 @@ async fn run() -> Result<(), &'static str> {
             .map_err(|_| "database migration failed"),
         Some("serve") => serve().await,
         Some("profile-relay") => {
-            let routes = profile_relay::router(relay_policy("CAS_PROFILE_RELAYS")?)?;
+            let publish_enabled = match env::var("CAS_PROFILE_PUBLISH_ENABLED").as_deref() {
+                Ok("yes") => true,
+                Ok("no") | Err(env::VarError::NotPresent) => false,
+                _ => return Err("CAS_PROFILE_PUBLISH_ENABLED must be yes or no"),
+            };
+            let routes =
+                profile_relay::router(relay_policy("CAS_PROFILE_RELAYS")?, publish_enabled)?;
             axum::serve(bind("CAS_PROFILE_RELAY_ENDPOINT")?, routes)
                 .await
                 .map_err(|_| "profile relay socket failed")
@@ -140,9 +146,12 @@ async fn serve() -> Result<(), &'static str> {
         Ok("no") | Err(env::VarError::NotPresent) => None,
         _ => return Err("CAS_ENROLLMENT_ENABLED must be yes or no"),
     };
-    let mut router = web::router(enrollment);
+    let mut router = web::router(enrollment.clone());
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
-        router = router.merge(profile_relay::edge_router(std::path::Path::new(&path))?);
+        router = router.merge(profile_relay::edge_router(
+            std::path::Path::new(&path),
+            enrollment,
+        )?);
     }
     if let Some(path) = env::var_os("CAS_CLAIMANT_UPSTREAM") {
         let routes = lnurl::edge_router(std::path::Path::new(&path))

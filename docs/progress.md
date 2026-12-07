@@ -29,6 +29,7 @@
 - [x] Owner inbox API with fresh one-use signatures, partial export and throttled retry. [Inbox contract](inbox.md)
 - [x] Signed browser setup, QR scan and render, opt-in pages, legacy NIP-05 preservation and inbox verified with disposable Nginx/Chromium. [Browser evidence](browser.md)
 - [x] Optional bounded relay profile lookup and signer-approved kind 0 update export with explicit Lightning address replacement. [Browser evidence](browser.md#profile-lookup-and-signed-update)
+- [x] Optional signed profile relay publication rechecks active ownership and current metadata before forwarding to configured write relays. [Browser evidence](browser.md#profile-lookup-and-signed-update)
 - [x] Native service templates, scoped role checks, disabled-by-default ingress wiring, legacy preservation and admission pause verified in disposable fixtures. [Staging runbook](native-staging.md)
 - [x] Pinned native rehearsal packaging and bounded application capacity harness available. [Capacity method](capacity.md) and [release verification](rehearsal-release.md).
 - [x] Read-only operator CLI reports aggregate queues, pending sats, proof observations, relay outcomes and database size through a dedicated database role. [Staging runbook](native-staging.md)

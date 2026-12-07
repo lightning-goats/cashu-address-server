@@ -102,6 +102,15 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.equal(JSON.parse(signed.content).lud16, address);
         assert.equal(JSON.parse(signed.content).nip05, "owner@example.com");
         assert.match(signed.content, /99999999999999999999/);
+        await page.route(origin + "/api/v1/profile-relay/publish", async (route) => {
+            const update = route.request().postDataJSON();
+            assert.equal(update.address, address);
+            assert.deepEqual(JSON.parse(update.previous), metadata);
+            assert.deepEqual(JSON.parse(update.signed), signed);
+            await route.fulfill({json: {accepted: 1, attempted: 2, event_id: signed.id}});
+        });
+        await page.getByRole("button", {name: "Publish signed update"}).click();
+        await page.getByRole("status").filter({hasText: "1 of 2 configured write relays confirmed"}).waitFor();
 
         const nip05 = await context.request.get(origin + "/.well-known/nostr.json?name=" + handle);
         assert.equal(nip05.headers()["access-control-allow-origin"], "*");

@@ -167,6 +167,22 @@ impl Enrollment {
         Ok(proposal)
     }
 
+    pub(crate) async fn verify_profile_publication(
+        &self,
+        request: &crate::profile_relay::ProfilePublication,
+        now: u64,
+    ) -> Result<(), EnrollmentError> {
+        let candidate = request.verify(now).ok_or(EnrollmentError::Request)?;
+        self.propose_profile(
+            &request.previous,
+            &request.address,
+            true,
+            candidate.created_at,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn current_settings(
         &self,
         challenge: &str,
