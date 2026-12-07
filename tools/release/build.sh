@@ -32,10 +32,11 @@ export RUSTFLAGS="--remap-path-prefix=$source=/cas-source --remap-path-prefix=${
 (
     cd "$source"
     export CARGO_TARGET_DIR="${CAS_RELEASE_BUILD_CACHE:-$work/build}"
-    cargo build --release --locked --target "$target" --bin cashu-address-server
+    cargo build --release --locked --target "$target" --bin cashu-address-server \
+        --message-format=json-render-diagnostics > "$work/cargo-build.jsonl"
     install -m 0755 "$CARGO_TARGET_DIR/$target/release/cashu-address-server" "$bundle/cashu-address-server"
-    cargo metadata --locked --format-version=1 --filter-platform "$target" |
-        python3 "$source/tools/release/dependencies.py" > "$bundle/dependencies.json"
+    cargo metadata --locked --format-version=1 --filter-platform "$target" --filter-platform host-tuple |
+        python3 "$source/tools/release/dependencies.py" "$work/cargo-build.jsonl" > "$bundle/dependencies.json"
     rustc --version --verbose > "$bundle/rust-toolchain.txt"
     "$CAS_MUSL_CC" --version > "$bundle/c-compiler.txt"
     cp -r -- Cargo.lock LICENSE README.md migrations deploy docs "$bundle/"

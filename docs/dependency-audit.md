@@ -5,6 +5,8 @@ The CAS revision was `1ed4262e69e95259edf265a49808e2be5be98ac9`. The
 scanner was verified against the official release asset digest. Advisory results
 describe the database at scan time. Repeat the audit for the selected release
 revision and inspect the actual candidate's package inventory and target.
+The release bundle records the packages and features from the successful
+Cargo build in `dependencies.json`. [Rehearsal release evidence](rehearsal-release.md)
 
 ## Native application
 

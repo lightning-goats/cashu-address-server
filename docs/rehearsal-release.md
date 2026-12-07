@@ -3,6 +3,13 @@
 The bundle includes the browser dependencies' attribution and license notices
 under `web/vendor`. [Browser provenance](../web/vendor/ORIGINS.md)
 
+`dependencies.json` lists the packages Cargo reported while building the
+bundled executable. It records package identity, license, artifact kind and
+enabled features. It includes build dependencies and procedural macros and
+excludes packages present only in the lockfile. The inventory covers Cargo's
+build, while `elf.txt` records the binary's linkage checks. Keep both files
+with the checksummed bundle. [Cargo build messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#artifact-messages)
+
 This pre-release packages the native executable, ordered migrations, systemd
 templates, scoped PostgreSQL roles, the ingress manifest renderer, and operator
 documentation. It includes the personal payment flow, recipient-locked proof
