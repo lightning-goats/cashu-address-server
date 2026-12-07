@@ -68,6 +68,27 @@ Give its private TLS frontend the `cas-recovery-http` group. Verify the
 separate mTLS and bearer boundary and perform an off-host restore drill before
 enabling invoice admission.
 
+## Expired challenge cleanup
+
+Apply migration 0020 and the grants, and add the `cas_cleanup` peer-authenticated
+identity from the native templates. Place its reviewed configuration in
+`/etc/cashu-address/cleanup.env`. In staging, start `cas-cleanup.service`
+once and inspect its exit status and aggregate removal counts. Confirm the
+role can execute the cleanup function and cannot read or directly delete
+challenge rows.
+
+The command deletes at most 1,000 expired signing challenges and 1,000
+expired pending DNS claims per run. It uses a three-second statement timeout
+and skips rows locked by another transaction. Rows are eligible 24 hours
+after expiry. A full batch signals possible backlog. Check subsequent
+counts and database health before increasing maintenance frequency.
+
+The opt-in `cas-cleanup.timer` runs about one minute after the previous
+run completes. Enable it only on the intended active database host after
+the staging check. Stop the timer for rollback to a binary that predates
+the command. Cleanup affects the active database. Review copies in backup
+storage under the [privacy and retention policy](privacy-retention.md).
+
 ## Preserve existing ingress
 
 Build a reviewed manifest with the canonical domain, all legacy Lightning names

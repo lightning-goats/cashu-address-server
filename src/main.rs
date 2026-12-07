@@ -66,6 +66,7 @@ async fn run() -> Result<(), &'static str> {
         Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
         Some("report") => operator_report().await,
+        Some("prune-expired-challenges") => prune_expired_challenges().await,
         Some("recover-record") => recovery_import().await,
         Some("membership") => membership_service().await,
         Some("organization") => organization_service().await,
@@ -90,7 +91,7 @@ async fn run() -> Result<(), &'static str> {
             Ok(())
         }
         _ => Err(
-            "use the version, serve, profile-relay, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
+            "use the version, serve, profile-relay, claimant, journal, inbox, deliver, sign-receipts, migrate, report, prune-expired-challenges, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
         ),
     }
 }
@@ -136,6 +137,27 @@ async fn operator_report() -> Result<(), &'static str> {
         .await
         .map_err(|_| "report unavailable")?;
     println!("{report}");
+    Ok(())
+}
+
+async fn prune_expired_challenges() -> Result<(), &'static str> {
+    const FAILURE: &str = "expired challenge cleanup unavailable";
+    let pool = database().await?;
+    let mut tx = pool.begin().await.map_err(|_| FAILURE)?;
+    sqlx::query("SET LOCAL statement_timeout = '3s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| FAILURE)?;
+    let (signing_challenges, domain_claims): (i64, i64) = sqlx::query_as(
+        "SELECT signing_challenges, domain_claims FROM public.cas_prune_expired_challenges()",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| FAILURE)?;
+    tx.commit().await.map_err(|_| FAILURE)?;
+    println!(
+        "Removed {signing_challenges} expired signing challenges and {domain_claims} expired domain claims."
+    );
     Ok(())
 }
 

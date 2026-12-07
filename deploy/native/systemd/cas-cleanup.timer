@@ -1,0 +1,10 @@
+[Unit]
+Description=Cashu Address Server expired challenge cleanup schedule
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=1min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
