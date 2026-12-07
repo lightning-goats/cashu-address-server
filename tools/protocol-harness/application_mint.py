@@ -437,6 +437,7 @@ def run(support, test_binary, pg_bin):
             payments = json.loads((root / "wallets.json").read_text())
             assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 4
             assert len(payments) == 3
+            assert sum("replayed" in payment for payment in payments) == 1
             assert set(server.issued) == set(server.quotes)
             _, first_quote = next(iter(server.quotes.values()))
             first_invoice = bolt11.decode(first_quote["request"])
@@ -453,10 +454,12 @@ def run(support, test_binary, pg_bin):
                 proofs = payment["proofs"]
                 face = sum(proof["amount"] for proof in proofs)
                 received_amounts.append(face)
-                redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, face - 1)
+                redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, face - 1,
+                       replayed=payment.get("replayed"))
             assert sorted(received_amounts) == [2, 15, 15]
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
     print("With CAS stopped, disposable Nutshell rejected the replacement key and redeemed the 2-sat minimum and both 15-sat zaps for 1, 14, and 14 sats with the original key.")
+    print("Nutshell redeemed the refreshed gift once and rejected the original evicted gift's proofs with fresh swap outputs.")
 
 
 def redeem_recovery(socket_path):
