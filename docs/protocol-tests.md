@@ -53,6 +53,13 @@ the same proofs. The synthetic
 reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
+With the mint healthy, the test creates the operator's admission pause
+file while four invoices are outstanding. A fresh callback refuses to
+create an invoice, and an exact zap retry returns its stored BOLT11.
+The test removes the file for the automatic outage test, then pauses
+admissions again before reconnecting the mint. The file stays in place
+through settlement, issuance, publication, and the owner inbox recovery.
+
 The fixture closes the claimant's private mint connections without responding
 while the reserve records settlement for all four admitted invoices. The
 first invoice has a signed 10-second expiry. The reserve records payment

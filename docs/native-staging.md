@@ -183,6 +183,9 @@ The claimant can still return a previously stored, unexpired invoice for an
 exact zap retry. An already admitted request can finish. Workers continue
 polling for late settlement, issuing locked proofs and publishing. Keep the
 inbox and delivery available while pausing.
+The disposable native mint test exercises the pause through callback retry,
+settlement, issuance, delivery and partial-spend recovery.
+[Protocol test evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
 
 For a staged ingress rollback, restore the saved legacy site include and test
 it before an approved reload. Keep the claimant and recovery lanes alive for
