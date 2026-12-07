@@ -102,6 +102,12 @@ after which the workers retry and issue the identical blinded outputs.
 Redemption uses the original recipient keys. The test-only reactivation
 route is installed into the copied mint launcher.
 
+After the original keyset is active again, the bridge closes one connection
+after Nutshell has accepted issuance. CAS still reports that operation as
+pending. The claimant's next attempt restores the original promises through
+NUT-09. The bridge checks the restored promises against the discarded reply
+and asserts that the claimant never resubmits an accepted issuance.
+
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
