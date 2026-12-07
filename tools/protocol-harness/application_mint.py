@@ -178,6 +178,11 @@ class Adapter(BaseHTTPRequestHandler):
                 ]
                 assert restored_outputs == outputs, "restored blinded outputs changed"
                 assert promises["signatures"] == server.lost_issuance_reply[1], "restored signatures changed"
+                partial = server.root / "partial-restore-sent"
+                if not partial.exists():
+                    assert len(outputs) > 1
+                    partial.write_text(operation)
+                    return {key: promises[key][:-1] for key in ("outputs", "signatures")}, 200
                 (server.root / "lost-issuance-restored").touch()
             return {key: promises[key] for key in ("outputs", "signatures")}, 200
         if self.command == "PUT" and action == "issuance":
@@ -192,7 +197,8 @@ class Adapter(BaseHTTPRequestHandler):
                 return {}, 503
             issued = expect(response)
             server.issued.append(operation)
-            if (server.root / "drop-issuance-reply").is_file() and server.lost_issuance_reply is None:
+            if ((server.root / "drop-issuance-reply").is_file() and server.lost_issuance_reply is None
+                    and len(claim["outputs"]) > 1):
                 server.lost_issuance_reply = operation, issued["signatures"]
                 (server.root / "issuance-reply-dropped").touch()
                 return None, None

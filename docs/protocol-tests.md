@@ -110,9 +110,11 @@ route is installed into the copied mint launcher.
 
 After the original keyset is active again, the bridge closes one connection
 after Nutshell has accepted issuance. CAS still reports that operation as
-pending. The claimant's next attempt restores the original promises through
-NUT-09. The bridge checks the restored promises against the discarded reply
-and asserts that the claimant never resubmits an accepted issuance.
+pending. On the next attempt the bridge forwards a partial NUT-09 reply,
+and CAS holds the operation without storing proofs or queueing delivery.
+A later retry returns the complete promises. The bridge checks them
+against the discarded reply and asserts that the claimant never resubmits
+an accepted issuance.
 
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
