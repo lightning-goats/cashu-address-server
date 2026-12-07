@@ -1294,11 +1294,11 @@ async fn native_application_against_disposable_mint() {
             hex::encode(spending[1].secret_bytes()),
             hex::encode(replacement_spending.secret_bytes()),
         ];
-        let mut payment = json!({"proofs":payload["proofs"],
+        let mut payment = json!({"payload":opened.rumor.content,
             "recipient":hex::encode(spending[recipient].secret_bytes()),
             "wrong":wrong});
         if gift.id == refreshed_id {
-            payment["replayed"] = evicted_payload["proofs"].clone();
+            payment["replayed_payload"] = json!(original_wallet_payload);
         }
         proofs_for_redemption.push(payment);
     }

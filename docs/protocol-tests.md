@@ -156,13 +156,25 @@ Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
 path and the inverse CAS outage in the disposable environment.
 
+The Android receive check compiles the pinned wallet's
+`CashuRequestListener.paymentPayloadToToken` and its companion declarations
+on Kotlin 2.2.21 with Kotlin serialization 1.8.1. The harness feeds it the
+decrypted private-message content from the three CAS gifts and the evicted
+original. The codec returns the original request ID alongside each token.
+The tokens preserve the mint, unit and proofs. Nutshell independently decodes
+the tokens and redeems the resulting proofs. This JVM check covers the
+wallet's payload conversion. Android's
+relay subscription, device storage and CDK claim path need the stock-device
+run.
+
 Use the three-argument harness command below to repeat this check. The edge is
 loopback HTTP and the mint API fixture uses mTLS. Stock phones, public relays,
 the live HOME mint and lg1 host isolation require separate acceptance.
 
-The GitHub Actions job `native-mint` fetches the same two upstream revisions,
-applies their pinned patches, and runs the three-argument fixture. It uses
-CPython 3.11.14 and Poetry 2.3.2 with the patched lockfile.
+The GitHub Actions job `native-mint` fetches all three pinned upstream
+revisions, applies the mint patches, and runs the three-argument fixture
+with the Android receive check. It uses CPython 3.11.14 and Poetry 2.3.2
+with the patched lockfile.
 
 ## NIP-61 client run with a disposable relay and mint
 
@@ -178,6 +190,17 @@ checkout apply `deploy/breez-reserve/mint/nutshell.patch` and
 tree. Use Python 3.11 and run `poetry install --only main --no-root --no-interaction`
 with `POETRY_VIRTUALENVS_IN_PROJECT=true` in that checkout. Install Kotlin 2.2.21
 on PATH to regenerate fixtures. Then run these commands from the CAS repository.
+
+To include the Android receive check, download the 1.8.1 JVM JARs for
+`kotlinx-serialization-core-jvm` and `kotlinx-serialization-json-jvm` into
+one directory. The compiler script checks their SHA-256 hashes. Compile
+the codec before running the three-argument harness.
+
+```sh
+CAS_TEST_ANDROID_RECEIVE_CLASSPATH=$(bash tools/wallet-fixtures/receive-codec.sh \
+  /path/to/wallet /path/to/serialization-jars /path/to/generated-codec.jar)
+export CAS_TEST_ANDROID_RECEIVE_CLASSPATH
+```
 
 ```sh
 tools/wallet-fixtures/generate.sh /path/to/wallet /path/to/nutshell

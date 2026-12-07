@@ -36,6 +36,7 @@ print(next(item["executable"] for item in artifacts
 ')
     env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
         CAS_TEST_ISSUANCE_FIXTURE="$fixture" \
+        CAS_TEST_ANDROID_RECEIVE_CLASSPATH="${CAS_TEST_ANDROID_RECEIVE_CLASSPATH:-}" \
         "$nutshell/.venv/bin/python" -B "$here/application_mint.py" "$support" "$test_binary" "$(realpath "$pg_bin")"
     exit
 fi

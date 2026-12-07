@@ -66,6 +66,12 @@ jobs:
           ref: 3ab0137b0c6b214cecc2f883be606a668ae74e60
           path: fixture/nutshell
           persist-credentials: false
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          repository: cashubtc/wallet
+          ref: 46ae1d3b5565de29c23b3e030601566d12a37039
+          path: fixture/wallet
+          persist-credentials: false
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
         with:
           python-version: '3.11.14'
@@ -87,6 +93,26 @@ jobs:
           export POETRY_VIRTUALENVS_IN_PROJECT=true POETRY_INSTALLER_RE_RESOLVE=false
           poetry env use "$(command -v python)"
           poetry install --only main --no-root --no-interaction
+      - name: Compile the pinned Android receive codec
+        run: |
+          kotlin="$RUNNER_TEMP/cas-kotlin"
+          mkdir -p "$kotlin"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip \
+            -o "$kotlin/compiler.zip"
+          (cd "$kotlin" && sha256sum --strict --check <<'EOF'
+          a623871f1cd9c938946948b70ef9170879f0758043885bbd30c32f024e511714  compiler.zip
+          EOF
+          )
+          unzip -q "$kotlin/compiler.zip" -d "$kotlin"
+          for module in kotlinx-serialization-core-jvm kotlinx-serialization-json-jvm; do
+            curl --fail --silent --show-error --location --retry 2 \
+              "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/$module/1.8.1/$module-1.8.1.jar" \
+              -o "$kotlin/$module-1.8.1.jar"
+          done
+          export PATH="$kotlin/kotlinc/bin:$PATH"
+          classpath=$(bash tools/wallet-fixtures/receive-codec.sh fixture/wallet "$kotlin" "$kotlin/codec.jar")
+          printf 'CAS_TEST_ANDROID_RECEIVE_CLASSPATH=%s\n' "$classpath" >> "$GITHUB_ENV"
       - name: Run the native payment and redemption fixture
         run: |
           tools/protocol-harness/run.sh fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin
