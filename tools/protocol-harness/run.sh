@@ -34,10 +34,15 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
 
 if [[ "$mode" == --attended-cas || "$mode" == --attended-cas-smoke ]]; then
-    cargo build --manifest-path "$project/Cargo.toml" --locked --bin cashu-address-server
+    binary="$target/debug/cashu-address-server"
+    if [[ "$mode" == --attended-cas-smoke && -n "${CAS_TEST_CAS_BINARY:-}" ]]; then
+        binary=$(realpath -- "$CAS_TEST_CAS_BINARY")
+        [[ -f "$binary" && -x "$binary" ]]
+    else
+        cargo build --manifest-path "$project/Cargo.toml" --locked --bin cashu-address-server
+    fi
     env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
-        "$nutshell/.venv/bin/python" -B "$here/attended_cas.py" "$support" \
-        "$target/debug/cashu-address-server" "$mode" "${@:3}"
+        "$nutshell/.venv/bin/python" -B "$here/attended_cas.py" "$support" "$binary" "$mode" "${@:3}"
     exit
 fi
 

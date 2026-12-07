@@ -16,7 +16,10 @@ use cashu_address_server::{
     relay::DirectRelay,
     web, webhook,
 };
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use tokio::net::UnixListener;
 use url::Url;
 
@@ -96,7 +99,24 @@ async fn run() -> Result<(), &'static str> {
     }
 }
 
-async fn database() -> Result<sqlx::PgPool, &'static str> {
+const DB_CONNECTION_LIMIT: u32 = 8;
+
+fn database_connection_limit() -> Result<u32, &'static str> {
+    match env::var("CAS_DB_MAX_CONNECTIONS") {
+        Ok(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=DB_CONNECTION_LIMIT).contains(value))
+            .ok_or("CAS_DB_MAX_CONNECTIONS must be an integer from 1 to 8"),
+        Err(env::VarError::NotPresent) => Ok(DB_CONNECTION_LIMIT),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err("CAS_DB_MAX_CONNECTIONS must be an integer from 1 to 8")
+        }
+    }
+}
+
+async fn database() -> Result<PgPool, &'static str> {
+    let max_connections = database_connection_limit()?;
     let path = env::var_os("CAS_DB_SOCKET").ok_or("CAS_DB_SOCKET is required")?;
     let path = PathBuf::from(path);
     if !path.is_absolute() {
@@ -105,7 +125,7 @@ async fn database() -> Result<sqlx::PgPool, &'static str> {
     let user = env::var("CAS_DB_USER").map_err(|_| "CAS_DB_USER is required")?;
     let name = env::var("CAS_DB_NAME").map_err(|_| "CAS_DB_NAME is required")?;
     PgPoolOptions::new()
-        .max_connections(8)
+        .max_connections(max_connections)
         .connect_with(
             PgConnectOptions::new()
                 .socket(path)
@@ -169,12 +189,24 @@ async fn prune_expired_challenges() -> Result<(), &'static str> {
 }
 
 async fn serve() -> Result<(), &'static str> {
-    check_organization_origin().await?;
-    let enrollment = match env::var("CAS_ENROLLMENT_ENABLED").as_deref() {
-        Ok("yes") => Some(Arc::new(enrollment(database().await?)?)),
-        Ok("no") | Err(env::VarError::NotPresent) => None,
+    let enrollment_enabled = match env::var("CAS_ENROLLMENT_ENABLED").as_deref() {
+        Ok("yes") => true,
+        Ok("no") | Err(env::VarError::NotPresent) => false,
         _ => return Err("CAS_ENROLLMENT_ENABLED must be yes or no"),
     };
+    let public_pages = matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes"));
+    let database = if enrollment_enabled || public_pages || organization_origin() {
+        let pool = database().await?;
+        check_organization_origin(&pool).await?;
+        Some(pool)
+    } else {
+        None
+    };
+    let enrollment = database
+        .as_ref()
+        .filter(|_| enrollment_enabled)
+        .map(|pool| enrollment(pool.clone()).map(Arc::new))
+        .transpose()?;
     let mut router = web::router(enrollment.clone());
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
         router = router.merge(profile_relay::edge_router(
@@ -203,7 +235,7 @@ async fn serve() -> Result<(), &'static str> {
             std::path::Path::new(&path),
         )?);
     }
-    if matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes")) {
+    if let Some(pool) = database.filter(|_| public_pages) {
         let registry = match env::var_os("CAS_LEGACY_NIP05_FILE") {
             Some(path) => {
                 let path = PathBuf::from(path);
@@ -221,7 +253,7 @@ async fn serve() -> Result<(), &'static str> {
             None => LegacyDirectory::default(),
         };
         router = router.merge(
-            profile::router(database().await?, url("CAS_ORIGIN")?, registry)
+            profile::router(pool, url("CAS_ORIGIN")?, registry)
                 .map_err(|_| "invalid public profile configuration")?,
         );
     }
@@ -231,9 +263,10 @@ async fn serve() -> Result<(), &'static str> {
 }
 
 async fn claimant() -> Result<(), &'static str> {
-    check_organization_origin().await?;
+    let pool = database().await?;
+    check_organization_origin(&pool).await?;
     let (receipt, zap_policy) = receipt_configuration()?;
-    let store = payment_store(receipt).await?;
+    let store = payment_store(pool, receipt)?;
     let mint = private_client(
         "CAS_MINT_PRIVATE_ORIGIN",
         "mint-ca",
@@ -326,10 +359,10 @@ async fn claimant() -> Result<(), &'static str> {
     result
 }
 
-async fn payment_store(
+fn payment_store(
+    database: PgPool,
     receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
 ) -> Result<PaymentStore, &'static str> {
-    let database = database().await?;
     let enrollment = Arc::new(enrollment(database.clone())?);
     let key: [u8; 32] = credential("payment-key")?
         .try_into()
@@ -450,7 +483,7 @@ fn organization_origin() -> bool {
     matches!(env::var("CAS_ORGANIZATION_ORIGIN").as_deref(), Ok("yes"))
 }
 
-async fn check_organization_origin() -> Result<(), &'static str> {
+async fn check_organization_origin(pool: &PgPool) -> Result<(), &'static str> {
     if !organization_origin() {
         return Ok(());
     }
@@ -460,7 +493,7 @@ async fn check_organization_origin() -> Result<(), &'static str> {
         "SELECT EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain=$1)",
     )
     .bind(domain)
-    .fetch_one(&database().await?)
+    .fetch_one(pool)
     .await
     .map_err(|_| "organization origin unavailable")?;
     if !known {
@@ -600,7 +633,7 @@ async fn recovery_import() -> Result<(), &'static str> {
     let record = recovery::read_exported_record(&PathBuf::from(path))
         .map_err(|_| "recovery record unavailable or invalid")?;
     let (receipt, _) = receipt_configuration()?;
-    let store = payment_store(receipt).await?;
+    let store = payment_store(database().await?, receipt)?;
     let mint = private_client(
         "CAS_MINT_PRIVATE_ORIGIN",
         "mint-ca",
