@@ -79,7 +79,7 @@ function mobileSign(unsigned) {
             clearSigner();
             reject(new Error("The signing challenge expired. Start again."));
         }, 100000);
-        pendingSigner = {resolve, reject, timer};
+        pendingSigner = {resolve, reject, timer, kind: unsigned.kind};
     });
 }
 
@@ -96,7 +96,7 @@ byId("submit-signed").addEventListener("click", () => {
     try {
         const input = JSON.parse(byId("signed-result").value);
         const signed = typeof input.event === "string" ? JSON.parse(input.event) : input.event || input;
-        if (signed.kind !== 27235 || typeof signed.sig !== "string") throw new Error();
+        if (signed.kind !== pendingSigner.kind || typeof signed.sig !== "string") throw new Error();
         const {resolve} = pendingSigner;
         clearSigner();
         resolve(signed);
@@ -114,6 +114,7 @@ byId("cancel-sign").addEventListener("click", () => {
 
 function showAddress(address, visible) {
     if (!address) return;
+    clearProfileUpdate();
     byId("route-result").hidden = false;
     byId("saved-address").textContent = address;
     byId("open-payment").href = "/@" + encodeURIComponent(address.split("@")[0]);
@@ -200,13 +201,75 @@ byId("preview-route").addEventListener("click", () => run(async () => {
     byId("save-route").disabled = false;
 }));
 
-byId("import-profile").addEventListener("click", () => run(async () => {
-    const suggestion = await post("/api/v1/account/profile-suggestion", byId("kind0").value.trim());
+function applyProfileSuggestion(suggestion) {
     byId("display-name").value = suggestion.display_name || suggestion.name || "";
     byId("about").value = suggestion.about || "";
     byId("website").value = suggestion.website || "";
-    notice("Profile fields loaded for review. Existing wallet and Nostr address settings were left as entered.");
+    byId("profile-picture-hint").textContent = suggestion.picture ? "Profile picture URL " + suggestion.picture : "";
+    byId("profile-picture-hint").hidden = !suggestion.picture;
+    notice("Review the suggested profile fields before saving.");
+}
+
+byId("import-profile").addEventListener("click", () => run(async () => {
+    applyProfileSuggestion(await post("/api/v1/account/profile-suggestion", byId("kind0").value.trim()));
 }));
+
+const profileFetch = byId("fetch-profile");
+profileFetch.hidden = typeof window.nostr?.getPublicKey !== "function";
+profileFetch.onclick = () => run(async () => {
+    const author = await window.nostr.getPublicKey();
+    if (!/^[a-f0-9]{64}$/.test(author)) throw new Error("Use a Nostr signer with a valid public key.");
+    const response = await fetch("/api/v1/profile-relay/" + author, {cache: "no-store", referrerPolicy: "no-referrer"});
+    if (!response.ok) throw new Error("No signed profile was available from the configured relays. You can paste one from your Nostr client.");
+    const found = await response.json();
+    if (found.suggestion.public_key !== author) throw new Error("The profile author does not match your signer.");
+    byId("kind0").value = JSON.stringify(found.event);
+    clearProfileUpdate();
+    applyProfileSuggestion(found.suggestion);
+});
+
+let profileUpdate;
+function clearProfileUpdate() {
+    profileUpdate = undefined;
+    byId("nostr-update-review").hidden = true;
+    byId("nostr-update-result").hidden = true;
+    byId("signed-profile-update").value = "";
+}
+byId("kind0").addEventListener("input", clearProfileUpdate);
+byId("replace-nostr-address").addEventListener("change", clearProfileUpdate);
+byId("prepare-nostr-update").onclick = () => run(async () => {
+    clearProfileUpdate();
+    const event = byId("kind0").value.trim();
+    if (!event) throw new Error("Load your current signed Nostr profile first.");
+    const address = byId("saved-address").textContent;
+    const replace = byId("replace-nostr-address").checked;
+    const proposal = await post("/api/v1/account/profile-proposal", JSON.stringify({event, address, replace}));
+    if (event !== byId("kind0").value.trim() || replace !== byId("replace-nostr-address").checked) return;
+    profileUpdate = proposal;
+    const previous = proposal.previous_address || "No previous Lightning address";
+    byId("nostr-update-addresses").textContent = previous + " → " + address;
+    byId("nostr-update-review").hidden = false;
+});
+byId("sign-nostr-update").onclick = () => run(async () => {
+    const proposal = profileUpdate;
+    if (!proposal) return;
+    const {author, kind, created_at, tags, content} = proposal;
+    const reviewedTags = JSON.stringify(tags);
+    const unsigned = {kind, created_at, tags: JSON.parse(reviewedTags), content};
+    const signed = window.nostr?.signEvent ? await window.nostr.signEvent(unsigned) : await mobileSign(unsigned);
+    if (profileUpdate !== proposal) return;
+    if (signed.pubkey !== author || signed.kind !== kind || signed.created_at !== created_at
+        || signed.content !== content || JSON.stringify(signed.tags) !== reviewedTags) {
+        throw new Error("The signer returned a different profile update.");
+    }
+    const encoded = JSON.stringify(signed);
+    await post("/api/v1/account/profile-suggestion", encoded);
+    if (profileUpdate !== proposal) return;
+    byId("signed-profile-update").value = encoded;
+    byId("nostr-update-result").hidden = false;
+    notice("Profile update signed. Copy it to publish from your Nostr client.");
+});
+copy("copy-nostr-update", () => byId("signed-profile-update").value);
 
 byId("route-form").addEventListener("submit", (event) => {
     event.preventDefault();

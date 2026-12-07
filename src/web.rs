@@ -26,6 +26,7 @@ pub fn router(enrollment: Option<Arc<Enrollment>>) -> Router {
             .route("/api/v1/account/route", post(apply))
             .route("/api/v1/account/preview", post(preview))
             .route("/api/v1/account/profile-suggestion", post(suggest))
+            .route("/api/v1/account/profile-proposal", post(profile_proposal))
             .route(
                 "/api/v1/account/settings/challenge",
                 post(settings_challenge),
@@ -85,6 +86,36 @@ async fn preview(
 
 async fn suggest(body: Bytes) -> Response {
     result_response(crate::profile::suggest(&body).map_err(|_| EnrollmentError::Request))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposalRequest {
+    event: String,
+    address: String,
+    replace: bool,
+}
+
+async fn profile_proposal(
+    State(enrollment): State<Arc<Enrollment>>,
+    Json(request): Json<ProposalRequest>,
+) -> Response {
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return error(EnrollmentError::Storage);
+    };
+    let proposal = enrollment
+        .propose_profile(
+            &request.event,
+            &request.address,
+            request.replace,
+            now.as_secs(),
+        )
+        .await;
+    match proposal {
+        Err(EnrollmentError::Request) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({"error":"Use a current signed profile. To change an existing Lightning address, choose replacement before preparing the update."}))).into_response(),
+        Err(EnrollmentError::AddressUnavailable) => (StatusCode::CONFLICT, Json(serde_json::json!({"error":"The profile signer does not own that active CAS address."}))).into_response(),
+        result => result_response(result),
+    }
 }
 
 async fn settings_challenge(State(enrollment): State<Arc<Enrollment>>) -> Response {

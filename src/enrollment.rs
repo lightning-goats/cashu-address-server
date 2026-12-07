@@ -142,6 +142,31 @@ impl Enrollment {
         Ok(hex::encode(&digest[..8]))
     }
 
+    pub(crate) async fn propose_profile(
+        &self,
+        event: &str,
+        address: &str,
+        replace: bool,
+        now: u64,
+    ) -> Result<crate::profile::ProfileProposal, EnrollmentError> {
+        let (name, domain) = address.split_once('@').ok_or(EnrollmentError::Request)?;
+        if domain != self.domain() || !crate::lnurl::valid_name(name) {
+            return Err(EnrollmentError::Request);
+        }
+        let proposal = crate::profile::propose(event, address, replace, now)
+            .map_err(|_| EnrollmentError::Request)?;
+        let owner = hex::decode(&proposal.author).map_err(|_| EnrollmentError::Request)?;
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM payable_address a JOIN account u ON u.pubkey = a.owner
+               WHERE a.name=$1 AND a.domain=$2 AND a.owner=$3 AND u.suspended_at IS NULL
+               AND EXISTS(SELECT 1 FROM wallet_route r WHERE r.domain=a.domain AND r.owner=a.owner))"
+        ).bind(name).bind(domain).bind(owner).fetch_one(&self.db).await.map_err(|_| EnrollmentError::Storage)?;
+        if !owned {
+            return Err(EnrollmentError::AddressUnavailable);
+        }
+        Ok(proposal)
+    }
+
     pub async fn current_settings(
         &self,
         challenge: &str,

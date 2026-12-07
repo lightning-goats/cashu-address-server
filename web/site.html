@@ -60,6 +60,8 @@
             <label for="kind0">Import from a signed Nostr profile event</label>
             <textarea id="kind0" rows="2" maxlength="16384" spellcheck="false" placeholder="Optional kind 0 event JSON"></textarea>
             <button id="import-profile" type="button">Preview profile details</button>
+            <button id="fetch-profile" type="button" hidden>Find my signed Nostr profile</button>
+            <p id="profile-picture-hint" class="code" hidden></p>
           </details>
         </fieldset>
         <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
@@ -79,6 +81,22 @@
         <h2>Your Lightning address</h2>
         <p id="saved-address" class="code"></p>
         <div class="actions"><button id="copy-address" type="button">Copy address</button><a id="open-payment" class="button" hidden>Open payment page</a></div>
+        <details>
+          <summary>Add this address to my Nostr profile</summary>
+          <p>Load your current signed profile above before preparing an update.</p>
+          <label class="checkbox"><input id="replace-nostr-address" type="checkbox"> Replace my existing Nostr Lightning address if present</label>
+          <button id="prepare-nostr-update" type="button">Review profile update</button>
+          <div id="nostr-update-review" hidden>
+            <p id="nostr-update-addresses"></p>
+            <button id="sign-nostr-update" type="button">Sign profile update</button>
+          </div>
+          <div id="nostr-update-result" hidden>
+            <label for="signed-profile-update">Signed profile update JSON</label>
+            <textarea id="signed-profile-update" readonly rows="3" spellcheck="false"></textarea>
+            <button id="copy-nostr-update" type="button">Copy signed update</button>
+            <p>Publish the signed event through your Nostr client.</p>
+          </div>
+        </details>
       </section>
     </section>
 

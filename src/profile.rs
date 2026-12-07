@@ -132,6 +132,80 @@ pub fn suggest(raw: &[u8]) -> Result<SuggestedProfile, ProfileError> {
     })
 }
 
+#[derive(Serialize)]
+pub(crate) struct ProfileProposal {
+    pub author: String,
+    pub kind: u16,
+    pub created_at: u64,
+    pub tags: Vec<Vec<String>>,
+    pub content: String,
+    pub previous_address: Option<String>,
+}
+
+pub(crate) fn propose(
+    raw: &str,
+    address: &str,
+    replace: bool,
+    now: u64,
+) -> Result<ProfileProposal, ProfileError> {
+    use serde_json::value::RawValue;
+
+    let (event, owner) = Event::verify(raw.as_bytes()).ok_or(ProfileError)?;
+    if event.kind != 0 || event.created_at >= now {
+        return Err(ProfileError);
+    }
+    struct UniqueFields;
+    impl<'de> serde::de::Visitor<'de> for UniqueFields {
+        type Value = BTreeMap<String, Box<RawValue>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a profile object with unique field names")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut input: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut fields = BTreeMap::new();
+            while let Some((name, value)) = input.next_entry()? {
+                if fields.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate profile field"));
+                }
+            }
+            Ok(fields)
+        }
+    }
+
+    let mut reader = serde_json::Deserializer::from_str(&event.content);
+    let mut fields = serde::de::Deserializer::deserialize_map(&mut reader, UniqueFields)
+        .map_err(|_| ProfileError)?;
+    reader.end().map_err(|_| ProfileError)?;
+    let previous = fields
+        .get("lud16")
+        .filter(|value| value.get() != "null")
+        .map(|value| serde_json::from_str::<String>(value.get()))
+        .transpose()
+        .map_err(|_| ProfileError)?;
+    if previous.as_deref() == Some(address)
+        || (previous
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty())
+            && !replace)
+    {
+        return Err(ProfileError);
+    }
+    let value = serde_json::value::to_raw_value(address).map_err(|_| ProfileError)?;
+    fields.insert("lud16".to_owned(), value);
+    Ok(ProfileProposal {
+        author: owner.to_string(),
+        kind: 0,
+        created_at: now,
+        tags: event.tags,
+        content: serde_json::to_string(&fields).map_err(|_| ProfileError)?,
+        previous_address: previous,
+    })
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct LegacyDirectory {
     names: BTreeMap<String, String>,
