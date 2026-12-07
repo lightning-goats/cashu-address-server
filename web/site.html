@@ -16,6 +16,7 @@
     <nav aria-label="Main">
       <a href="/cas/setup">Set up</a>
       <a href="/cas/inbox">Inbox</a>
+      <a id="member-nav" href="/cas/member" hidden>Membership</a>
     </nav>
   </header>
   <main id="main" tabindex="-1">
@@ -80,6 +81,45 @@
         <textarea id="export-token" aria-label="Cashu recovery token" readonly rows="4" spellcheck="false"></textarea>
         <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="hide-token" type="button">Clear token</button></div>
         <canvas id="token-qr" role="img" aria-label="Cashu recovery token QR" hidden></canvas>
+      </section>
+    </section>
+
+    <section id="member" hidden>
+      <h1>Membership</h1>
+      <p class="lead">Sign with the Nostr account that owns your address. Your Free address and payment inbox remain available after a membership expires.</p>
+      <button id="load-member" type="button">Sign to view membership</button>
+      <p id="member-state"></p>
+      <ul id="member-aliases" aria-label="Membership aliases"></ul>
+      <form id="member-alias-form" hidden>
+        <label for="member-alias-name">New alias</label>
+        <input id="member-alias-name" required maxlength="63" autocomplete="off" spellcheck="false">
+        <button type="submit">Sign to claim alias</button>
+      </form>
+      <details id="member-history" hidden>
+        <summary>Recent orders</summary>
+        <label for="prior-member-order">Order</label>
+        <select id="prior-member-order"></select>
+        <button id="open-prior-member-order" type="button">Sign to view order</button>
+      </details>
+      <form id="member-order-form" hidden>
+        <h2>Prepay for Member</h2>
+        <p id="member-price"></p>
+        <label for="member-rail">Payment method</label>
+        <select id="member-rail"><option value="lightning">Lightning</option><option value="cashu">Cashu</option></select>
+        <label for="member-order-alias">Name to reserve with this order (optional)</label>
+        <input id="member-order-alias" maxlength="63" autocomplete="off" spellcheck="false">
+        <button type="submit" class="primary">Sign to open checkout</button>
+      </form>
+      <section id="member-checkout" class="callout" hidden>
+        <h2>Membership order</h2>
+        <p id="member-checkout-state"></p>
+        <p id="member-invoice" class="code" hidden></p>
+        <div class="actions">
+          <a id="member-wallet" class="button primary" rel="noopener noreferrer" hidden>Open wallet</a>
+          <button id="copy-member-invoice" type="button" hidden>Copy invoice</button>
+          <button id="refresh-member-order" type="button">Sign to check status</button>
+          <button id="close-member-order" type="button">Close order view</button>
+        </div>
       </section>
     </section>
 

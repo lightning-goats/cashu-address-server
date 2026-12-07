@@ -321,12 +321,12 @@ impl Enrollment {
     pub(crate) async fn payment_route(&self, name: &str) -> Result<PaymentRoute, EnrollmentError> {
         let selected = sqlx::query_as::<_, RouteRow>(
             "SELECT a.owner, r.version, r.key_id, r.nonce, r.encrypted_request
-             FROM address a JOIN account u ON u.pubkey = a.owner
+             FROM payable_address a JOIN account u ON u.pubkey = a.owner
              JOIN LATERAL (
                  SELECT version, key_id, nonce, encrypted_request FROM wallet_route
                  WHERE owner = a.owner AND domain = a.domain ORDER BY version DESC LIMIT 1
              ) r ON true
-             WHERE a.domain = $1 AND a.name = $2 AND a.active AND u.suspended_at IS NULL",
+             WHERE a.domain = $1 AND a.name = $2 AND u.suspended_at IS NULL",
         )
         .bind(self.domain())
         .bind(name)

@@ -306,6 +306,114 @@ function copy(id, text) {
 copy("copy-address", () => byId("saved-address").textContent);
 copy("copy-token", () => byId("export-token").value);
 
+const memberApi = "/api/v1/membership";
+let memberCatalog;
+let memberDraft;
+let memberOrder;
+
+function memberRequest(action, route, payload) {
+    return sign(memberApi + route, memberApi + "/challenge", {action}, payload);
+}
+
+function memberDate(unix) {
+    return new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(unix * 1000);
+}
+
+async function loadMembership() {
+    const data = await memberRequest("entitlement", "/entitlement", {});
+    const term = data.member;
+    byId("member-state").textContent = !term ? "Free plan" : term.state === "active"
+        ? "Member until " + memberDate(term.active_until_unix)
+        : term.state === "grace" ? "Member grace period until " + memberDate(term.grace_until_unix)
+            : "Membership expired. Renew to reactivate your aliases.";
+    byId("member-aliases").replaceChildren(...data.aliases.map((name) => {
+        const item = document.createElement("li");
+        item.textContent = name + "@" + window.location.hostname;
+        return item;
+    }));
+    byId("member-alias-form").hidden = !term || term.state !== "active" || data.aliases.length >= term.alias_limit;
+    byId("prior-member-order").replaceChildren(...data.recent_orders.map((operation) => new Option(operation, operation)));
+    byId("member-history").hidden = data.recent_orders.length === 0;
+}
+
+function showMemberOrder(order) {
+    memberOrder = order.operation;
+    byId("member-checkout").hidden = false;
+    byId("member-order-form").hidden = true;
+    const settled = order.settled_unix !== null;
+    byId("member-checkout-state").textContent = settled
+        ? "Payment confirmed. This order added membership through " + memberDate(order.granted_until_unix)
+            + (order.alias && !order.alias_activated ? ". The requested alias is unavailable. Choose another in Membership." : ".")
+        : order.checkout
+            ? order.amount_sat.toLocaleString() + " sats. Checkout closes " + memberDate(order.expires_unix) + "."
+            : "Checkout closed or temporarily unavailable. If you paid, check again for confirmation.";
+    const invoice = order.rail === "lightning" ? order.checkout : null;
+    const target = invoice ? "lightning:" + invoice : order.checkout;
+    byId("member-invoice").textContent = invoice || "";
+    byId("member-invoice").hidden = !invoice;
+    byId("copy-member-invoice").hidden = !invoice;
+    const wallet = byId("member-wallet");
+    wallet.removeAttribute("href");
+    wallet.hidden = !target || (!invoice && new URL(target).protocol !== "https:");
+    if (!wallet.hidden) {
+        wallet.href = target;
+        wallet.textContent = invoice ? "Open Lightning wallet" : "Open Cashu checkout";
+    }
+}
+
+byId("load-member").onclick = () => run(loadMembership);
+byId("member-order-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const rail = byId("member-rail").value;
+        const alias = byId("member-order-alias").value.trim() || null;
+        if (!memberDraft || memberDraft.rail !== rail || memberDraft.alias !== alias) {
+            memberDraft = {operation: crypto.randomUUID(), rail, alias};
+        }
+        const order = await memberRequest("open", "/orders", memberDraft);
+        memberDraft = null;
+        showMemberOrder(order);
+    });
+};
+byId("member-alias-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const {alias} = await memberRequest("alias", "/alias", {alias: byId("member-alias-name").value.trim()});
+        byId("member-alias-name").value = "";
+        byId("member-alias-form").hidden = true;
+        notice(alias + " is active. Sign to reload your aliases.");
+    });
+};
+byId("open-prior-member-order").onclick = () => run(async () => {
+    const operation = byId("prior-member-order").value;
+    if (operation) showMemberOrder(await memberRequest("status", "/order-status", {operation}));
+});
+byId("refresh-member-order").onclick = () => run(async () => {
+    if (memberOrder) showMemberOrder(await memberRequest("status", "/order-status", {operation: memberOrder}));
+});
+byId("close-member-order").onclick = () => {
+    memberOrder = null;
+    byId("member-checkout").hidden = true;
+    byId("member-invoice").textContent = "";
+    byId("member-wallet").removeAttribute("href");
+    byId("member-order-form").hidden = !memberCatalog?.accepting_orders;
+};
+copy("copy-member-invoice", () => byId("member-invoice").textContent);
+
+async function loadMemberCatalog(path) {
+    const response = await fetch(memberApi + "/catalog", {cache: "no-store", referrerPolicy: "no-referrer"});
+    if (!response.ok) return;
+    memberCatalog = await response.json();
+    byId("member-nav").hidden = false;
+    if (path === "/cas/member" && memberCatalog.accepting_orders) {
+        const duration = memberCatalog.term_seconds % 86400 === 0
+            ? (memberCatalog.term_seconds / 86400).toLocaleString() + " days"
+            : memberCatalog.term_seconds.toLocaleString() + " seconds";
+        byId("member-price").textContent = memberCatalog.amount_sat.toLocaleString() + " sats for " + duration + ".";
+        byId("member-order-form").hidden = false;
+    }
+}
+
 async function showPayment(name) {
     const response = await fetch("/api/v1/address/" + encodeURIComponent(name), {cache: "no-store"});
     const data = await result(response);
@@ -337,6 +445,8 @@ if (path.startsWith("/@")) {
     byId("payment").hidden = false;
     run(() => showPayment(decodeURIComponent(path.slice(2))));
 } else {
-    const section = path === "/cas/setup" ? "setup" : path === "/cas/inbox" ? "inbox" : "home";
+    const section = path === "/cas/setup" ? "setup" : path === "/cas/inbox" ? "inbox"
+        : path === "/cas/member" ? "member" : "home";
     byId(section).hidden = false;
+    loadMemberCatalog(path).catch(() => {});
 }

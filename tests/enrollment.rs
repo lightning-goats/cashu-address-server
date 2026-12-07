@@ -1412,3 +1412,448 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     assert_eq!(restored_receipt_relay.0.lock().unwrap()[0].id, receipt.id);
     restore_db.close().await;
 }
+
+#[sqlx::test]
+async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use bitcoin::{
+        hashes::{Hash, sha256},
+        secp256k1 as btc_secp,
+    };
+    use cashu_address_server::{
+        membership::{
+            self, Catalog, FinalPayment, MemberError, MemberService, Merchant, MerchantCheckout,
+            MerchantStatus, MerchantTerms, Rail, StartOrder,
+        },
+        quote::ProviderError,
+    };
+    use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
+    use secp256k1::PublicKey;
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    #[derive(Clone)]
+    struct Provider {
+        key: btc_secp::SecretKey,
+        status: Arc<Mutex<HashMap<Uuid, MerchantStatus>>>,
+    }
+
+    impl Merchant for Provider {
+        async fn checkout(&self, input: &MerchantTerms) -> Result<MerchantCheckout, ProviderError> {
+            let reference = sha256::Hash::hash(input.operation.as_bytes());
+            let created = now();
+            let pay = match input.rail {
+                Rail::Lightning => InvoiceBuilder::new(Currency::Bitcoin)
+                    .description_hash(sha256::Hash::hash(input.invoice_description().as_bytes()))
+                    .payment_hash(reference)
+                    .payment_secret(PaymentSecret([2; 32]))
+                    .duration_since_epoch(Duration::from_secs(created))
+                    .expiry_time(Duration::from_secs(input.expires_unix as u64 - created))
+                    .min_final_cltv_expiry_delta(18)
+                    .amount_milli_satoshis(input.amount_sat as u64 * 1000)
+                    .build_signed(|message| {
+                        btc_secp::Secp256k1::new().sign_ecdsa_recoverable(message, &self.key)
+                    })
+                    .unwrap()
+                    .to_string(),
+                Rail::Cashu => format!("https://checkout.example.com/checkout/{}", input.operation),
+            };
+            let mut status = self.status.lock().unwrap();
+            assert!(!status.contains_key(&input.operation));
+            status.insert(
+                input.operation,
+                MerchantStatus {
+                    operation: input.operation,
+                    rail: input.rail,
+                    amount_sat: input.amount_sat,
+                    checkout_ref: reference.to_string(),
+                    final_payment: None,
+                },
+            );
+            Ok(MerchantCheckout {
+                operation: input.operation,
+                rail: input.rail,
+                amount_sat: input.amount_sat,
+                checkout_ref: reference.to_string(),
+                payload: pay,
+            })
+        }
+
+        async fn status(&self, operation: Uuid) -> Result<MerchantStatus, ProviderError> {
+            let status = self.status.lock().unwrap();
+            let row = status.get(&operation).unwrap();
+            let evidence = match &row.final_payment {
+                Some(FinalPayment::LightningSettled {
+                    payment_hash,
+                    paid_unix,
+                }) => Some(FinalPayment::LightningSettled {
+                    payment_hash: payment_hash.clone(),
+                    paid_unix: *paid_unix,
+                }),
+                Some(FinalPayment::CashuRedeemed {
+                    redemption_id,
+                    paid_unix,
+                }) => Some(FinalPayment::CashuRedeemed {
+                    redemption_id: redemption_id.clone(),
+                    paid_unix: *paid_unix,
+                }),
+                None => None,
+            };
+            Ok(MerchantStatus {
+                operation,
+                rail: row.rail,
+                amount_sat: row.amount_sat,
+                checkout_ref: row.checkout_ref.clone(),
+                final_payment: evidence,
+            })
+        }
+    }
+
+    let account = signer(31);
+    let other = signer(32);
+    let mut free = String::new();
+    for user in [account, other] {
+        let enrollment = service(pool.clone());
+        let sign_url = enrollment.start_challenge().await.unwrap();
+        let body = form(0, true);
+        let auth = authorization(&user, &sign_url, "POST", &body, now(), false);
+        let addr = enrollment
+            .apply_route(&challenge(&sign_url), &auth, &body, now())
+            .await
+            .unwrap();
+        if user == account {
+            free = addr.name;
+        }
+    }
+
+    let provider = Provider {
+        key: btc_secp::SecretKey::from_slice(&[34; 32]).unwrap(),
+        status: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let owner = account.x_only_public_key().0.serialize();
+    let invoice_key = PublicKey::from_slice(
+        &provider
+            .key
+            .public_key(&btc_secp::Secp256k1::new())
+            .serialize(),
+    )
+    .unwrap();
+    let build = |admission_enabled| {
+        Arc::new(
+            MemberService::new(
+                pool.clone(),
+                "https://addresses.example.com/".parse().unwrap(),
+                provider.clone(),
+                Catalog {
+                    admission_enabled,
+                    amount_sat: 1_000,
+                    term_seconds: 86_400,
+                    grace_seconds: 3600,
+                    alias_limit: 2,
+                    checkout_seconds: 900,
+                },
+                "https://checkout.example.com/".parse().unwrap(),
+                invoice_key,
+                Currency::Bitcoin,
+            )
+            .unwrap(),
+        )
+    };
+    let app = build(true);
+    sqlx::query(
+        "INSERT INTO public_profile (owner, domain, visible, publish_nip05, display_name, about, website)
+         VALUES ($1,'addresses.example.com',false,true,'','','')",
+    ).bind(owner.as_slice()).execute(&pool).await.unwrap();
+    let profiles = cashu_address_server::profile::router(
+        pool.clone(),
+        "https://addresses.example.com/".parse().unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let alias_lookup = || {
+        let profiles = profiles.clone();
+        async move {
+            let response = profiles
+                .oneshot(
+                    Request::get("/.well-known/nostr.json?name=member-name")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let data: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            data["names"]["member-name"].clone()
+        }
+    };
+    assert!(matches!(
+        build(false)
+            .start(
+                owner,
+                StartOrder {
+                    operation: Uuid::new_v4(),
+                    rail: Rail::Lightning,
+                    alias: None,
+                },
+                now()
+            )
+            .await,
+        Err(MemberError::Merchant)
+    ));
+    let router = membership::http::router(app.clone());
+    let signed_call = |user: Keypair, action: &'static str, value: serde_json::Value| {
+        let router = router.clone();
+        async move {
+            let request = Request::post("/api/v1/membership/challenge")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"action": action}).to_string()))
+                .unwrap();
+            let reply = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(reply.status(), StatusCode::OK);
+            let reply: serde_json::Value =
+                serde_json::from_slice(&to_bytes(reply.into_body(), 2048).await.unwrap()).unwrap();
+            let url: Url = reply["sign_url"].as_str().unwrap().parse().unwrap();
+            let target = format!("{}?{}", url.path(), url.query().unwrap());
+            let bytes = value.to_string();
+            let auth = authorization(&user, &url, "POST", bytes.as_bytes(), now(), false);
+            let request = || {
+                Request::post(&target)
+                    .header("authorization", &auth)
+                    .body(Body::from(bytes.clone()))
+                    .unwrap()
+            };
+            let response = router.clone().oneshot(request()).await.unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                router.oneshot(request()).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let status = response.status();
+            let body = serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), 16384).await.unwrap(),
+            )
+            .unwrap();
+            (status, body)
+        }
+    };
+
+    let order = Uuid::new_v4();
+    let request = json!({"operation":order,"rail":"lightning","alias":"member-name"});
+    let (status, lightning) = signed_call(account, "open", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{lightning}");
+    assert_eq!(lightning["amount_sat"], 1000);
+    assert!(lightning["checkout"].as_str().unwrap().starts_with("lnbc"));
+    let (_, same) = signed_call(account, "open", request).await;
+    assert_eq!(same, lightning);
+    let (status, _) = signed_call(
+        other,
+        "open",
+        json!({
+            "operation":Uuid::new_v4(),"rail":"cashu","alias":"member-name"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = signed_call(other, "status", json!({"operation":order})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let payable = |name: &'static str| {
+        let db = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM payable_address WHERE name=$1)",
+            )
+            .bind(name)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert!(!payable("member-name").await);
+    assert!(alias_lookup().await.is_null());
+    assert!(app.poll_one(now()).await.unwrap());
+    let (_, before) = signed_call(account, "entitlement", json!({})).await;
+    assert!(before["member"].is_null());
+    let due = |id| {
+        let db = pool.clone();
+        async move {
+            sqlx::query("UPDATE membership_order SET next_check_at=statement_timestamp() WHERE operation=$1")
+            .bind(id).execute(&db).await.unwrap();
+        }
+    };
+    let set_payment = |id, evidence| {
+        provider
+            .status
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .final_payment = Some(evidence);
+    };
+    set_payment(
+        order,
+        FinalPayment::LightningSettled {
+            payment_hash: sha256::Hash::hash(order.as_bytes()).to_string(),
+            paid_unix: now() as i64,
+        },
+    );
+    due(order).await;
+    assert!(build(false).poll_one(now()).await.unwrap());
+    assert!(payable("member-name").await);
+    assert_eq!(alias_lookup().await, hex::encode(owner));
+    let (_, active) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(active["member"]["state"], "active");
+    assert_eq!(active["aliases"], json!(["member-name"]));
+    let credited = active["member"]["active_until_unix"].as_i64().unwrap();
+    due(order).await;
+    assert!(!app.poll_one(now()).await.unwrap());
+
+    let renewal = Uuid::new_v4();
+    let (status, cashu) = signed_call(
+        account,
+        "open",
+        json!({
+            "operation":renewal,"rail":"cashu","alias":null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cashu}");
+    assert_eq!(
+        cashu["checkout"],
+        format!("https://checkout.example.com/checkout/{renewal}")
+    );
+    set_payment(
+        renewal,
+        FinalPayment::LightningSettled {
+            payment_hash: sha256::Hash::hash(renewal.as_bytes()).to_string(),
+            paid_unix: now() as i64,
+        },
+    );
+    assert_eq!(app.poll_one(now()).await, Err(MemberError::Merchant));
+    assert!(
+        serde_json::to_value(app.status(&owner, renewal).await.unwrap()).unwrap()["settled_unix"]
+            .is_null()
+    );
+    sqlx::query("UPDATE membership_order SET expires_unix = extract(epoch FROM clock_timestamp()-interval '1 minute')::bigint WHERE operation=$1")
+        .bind(renewal).execute(&pool).await.unwrap();
+    set_payment(
+        renewal,
+        FinalPayment::CashuRedeemed {
+            redemption_id: "d6".repeat(32),
+            paid_unix: now() as i64,
+        },
+    );
+    due(renewal).await;
+    assert!(app.poll_one(now()).await.unwrap());
+    let (_, extended) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(extended["member"]["active_until_unix"], credited + 86_400);
+    let duplicate = Uuid::new_v4();
+    assert_eq!(
+        signed_call(
+            account,
+            "open",
+            json!({
+                "operation":duplicate,"rail":"cashu","alias":null
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    set_payment(
+        duplicate,
+        FinalPayment::CashuRedeemed {
+            redemption_id: "d6".repeat(32),
+            paid_unix: now() as i64,
+        },
+    );
+    assert_eq!(app.poll_one(now()).await, Err(MemberError::Conflict));
+    let (_, same) = signed_call(account, "entitlement", json!({})).await;
+    assert_eq!(same["member"], extended["member"]);
+
+    assert_eq!(
+        signed_call(account, "alias", json!({"alias":"member-second"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        signed_call(account, "alias", json!({"alias":"member-third"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        signed_call(account, "alias", json!({"alias":"npub1reserved"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    sqlx::query("UPDATE membership_term SET active_until = clock_timestamp()-interval '2 hours'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(payable("member-name").await);
+    sqlx::query("UPDATE membership_term SET grace_until = clock_timestamp()-interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!payable("member-name").await);
+    assert!(alias_lookup().await.is_null());
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM payable_address WHERE name=$1)")
+            .bind(free)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        signed_call(
+            other,
+            "open",
+            json!({
+                "operation":Uuid::new_v4(),"rail":"cashu","alias":"member-name"
+            })
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    let reinstatement = Uuid::new_v4();
+    assert_eq!(
+        signed_call(
+            account,
+            "open",
+            json!({
+                "operation":reinstatement,"rail":"lightning","alias":"member-name"
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    set_payment(
+        reinstatement,
+        FinalPayment::LightningSettled {
+            payment_hash: sha256::Hash::hash(reinstatement.as_bytes()).to_string(),
+            paid_unix: now() as i64,
+        },
+    );
+    assert!(app.poll_one(now()).await.unwrap());
+    assert!(payable("member-name").await);
+}

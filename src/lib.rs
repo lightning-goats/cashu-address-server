@@ -25,5 +25,6 @@ pub mod proof_state;
 
 pub mod inbox;
 
+pub mod membership;
 pub mod profile;
 pub mod site;

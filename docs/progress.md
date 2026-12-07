@@ -31,7 +31,8 @@
 - [x] Lost-host replay reproduced the original unspent proofs and zap receipt ID against a disposable PostgreSQL restore and simulated providers. [Disaster recovery runbook](disaster-recovery.md)
 - [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
 - [ ] Native release bundle, isolated staging and operator-authorized pilot.
-- [ ] Free and Member, then Creator and Organization.
+- [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
+- [ ] Verify the provisioned merchant and add opt-in renewal reminders. Complete Creator and Organization.
 
 ## Reuse decisions
 
