@@ -24,7 +24,12 @@ The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wal
 
 The application fixture uses the pinned Nutshell and Lightning Goats revisions
 above, native CAS HTTP routers and workers, a disposable PostgreSQL cluster,
-and Nginx with the shipped CAS route include on loopback. Two independent Nostr
+and Nginx with the shipped CAS route include on loopback. The web, claimant,
+inbox, delivery and signer connect using their own packaged PostgreSQL roles.
+The fixture checks that web cannot read encrypted wallet routes, the claimant
+cannot read publication inputs, the inbox cannot read raw invoices, delivery
+cannot read encrypted payment capsules, and the signer cannot read delivery
+observations. Two independent Nostr
 owners sign enrollment requests. Both generated addresses resolve through
 Nginx. One ordinary 2-sat invoice goes to a paid alias during membership
 grace, and a 50-sat invoice goes to the other owner's free address. They
