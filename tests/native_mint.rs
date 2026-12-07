@@ -23,6 +23,7 @@ use cashu_address_server::{
     quote::{ProviderError, QuoteError, QuoteService, recover_record},
     recovery::{self, RecoveryReceiver},
     relay::RelaySink,
+    request::LockedRequest,
     web,
 };
 use lightning_invoice::{Bolt11Invoice, Currency};
@@ -407,7 +408,20 @@ async fn native_application_against_disposable_mint() {
     let pool = PgPool::connect(&database).await.unwrap();
     let worker_pool = PgPool::connect(&database).await.unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
-    let configured_relays = vec![RELAY.parse().unwrap()];
+    let stock_request = std::env::var_os("CAS_TEST_STOCK_WALLET_REQUEST_FILE")
+        .filter(|path| !path.is_empty())
+        .map(|path| fs::read_to_string(path).expect("stock wallet request file"));
+    let mut configured_relays = vec![RELAY.parse().unwrap()];
+    if stock_request.is_some() {
+        configured_relays.extend(
+            [
+                "wss://relay.damus.io",
+                "wss://nos.lol",
+                "wss://relay.primal.net",
+            ]
+            .map(|relay| relay.parse::<Url>().unwrap()),
+        );
+    }
     let enrollment = Arc::new(
         Enrollment::new(
             pool.clone(),
@@ -491,7 +505,7 @@ async fn native_application_against_disposable_mint() {
         MAX_MSAT,
         Some(ZapPolicy {
             receipt_key,
-            receipt_relays: configured_relays.clone(),
+            receipt_relays: vec![RELAY.parse().unwrap()],
         }),
     )
     .unwrap();
@@ -1231,7 +1245,7 @@ async fn native_application_against_disposable_mint() {
         "addresses.example.com".into(),
         PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
         receipt_signer.clone(),
-        configured_relays,
+        configured_relays.clone(),
         restored_events.clone(),
     )
     .unwrap();
@@ -1428,6 +1442,97 @@ async fn native_application_against_disposable_mint() {
     println!(
         "The owner recovered the original proofs from the 50-sat invoice, redeemed 31 and 17 sats after two swap fees, and received no proofs after both spends."
     );
+    if let Some(encoded) = stock_request {
+        let stock_client = fixture_client("127.0.0.6");
+        fs::remove_file(&pause).unwrap();
+        let request =
+            LockedRequest::parse(encoded.trim(), &MINT.parse().unwrap(), &configured_relays)
+                .unwrap();
+        let owner = Keys::generate();
+        let enrollment = signed_post(
+            &stock_client,
+            &edge,
+            &owner,
+            stock_client.post(format!("{edge}/api/v1/account/challenge")),
+            json!({"wallet_request": encoded.trim(), "expected_version": 0,
+                   "disclose_direct_request": false})
+            .to_string(),
+        )
+        .await;
+        let (name, _) = enrollment["address"]
+            .as_str()
+            .unwrap()
+            .split_once('@')
+            .unwrap();
+        let callback = format!("{edge}/lnurlp/{name}/callback");
+        let first = payment_invoice(stock_client.get(&callback), ZAP_MSAT, None).await;
+        let second = payment_invoice(stock_client.get(&callback), ZAP_MSAT, None).await;
+        assert_ne!(first.1, second.1);
+        assert!(!routes.claimant.issue_one().await.unwrap());
+        fs::write(
+            root.join("stock-settlement"),
+            format!("{}\n{}\n", first.1, second.1),
+        )
+        .unwrap();
+        let mut settled = 0;
+        for _ in 0..10 {
+            settled += routes.claimant.poll(8).await.unwrap().0;
+            if settled == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert_eq!(settled, 2);
+        for _ in 0..2 {
+            assert!(routes.claimant.issue_one().await.unwrap());
+        }
+        assert!(!routes.claimant.issue_one().await.unwrap());
+        let previously_delivered = delivered.received.lock().unwrap().len();
+        for _ in 0..2 {
+            assert!(delivery.run_one().await.unwrap());
+        }
+        assert!(!delivery.run_one().await.unwrap());
+        {
+            let received = delivered.received.lock().unwrap();
+            let gifts = &received[previously_delivered..];
+            assert_eq!(gifts.len(), request.relays().len() * 2);
+            let ids: BTreeSet<_> = gifts.iter().map(|gift| gift.id).collect();
+            assert_eq!(ids.len(), 2);
+            let transport = request.transport_key().to_string();
+            assert!(gifts.iter().all(|gift| {
+                gift.kind == Kind::GiftWrap
+                    && gift
+                        .tags
+                        .iter()
+                        .any(|tag| tag.as_slice() == ["p", &transport])
+            }));
+        }
+        let mut secrets = BTreeSet::new();
+        let expected_key = request.spending_key().to_string();
+        for hash in [first.1, second.1] {
+            let operation: uuid::Uuid = sqlx::query_scalar(
+                "SELECT p.operation FROM personal_payment p JOIN personal_issuance i USING (operation)
+                 WHERE p.paid_at IS NOT NULL AND p.payment_hash = $1",
+            )
+            .bind(hex::decode(hash).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let export = export_payment(&stock_client, &edge, &owner, &json!(operation)).await;
+            assert_eq!(export.status(), reqwest::StatusCode::OK);
+            let proofs = exported_proofs(&export.json().await.unwrap(), ZAP_MSAT / 1000);
+            for proof in proofs {
+                let secret = proof["secret"].as_str().unwrap();
+                assert!(secrets.insert(secret.to_owned()));
+                let lock: Value = serde_json::from_str(secret).unwrap();
+                assert_eq!(lock[0], "P2PK");
+                assert_eq!(lock[1]["data"], expected_key);
+            }
+        }
+        println!(
+            "CAS issued two distinct 15-sat payments with the wallet request's original P2PK key and signed gifts for its original transport."
+        );
+    }
     fs::write(
         root.join("wallets.json"),
         serde_json::to_vec(&proofs_for_redemption).unwrap(),

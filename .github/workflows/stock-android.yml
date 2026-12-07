@@ -1,0 +1,103 @@
+name: Stock Android request
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stock-android.yml
+      - tools/wallet-fixtures/stock-android.py
+      - examples/issuance_fixture.rs
+      - tests/enrollment.rs
+      - tests/native_mint.rs
+      - src/enrollment.rs
+      - src/web.rs
+      - src/request.rs
+      - src/request/**
+      - tools/protocol-harness/**
+
+permissions:
+  contents: read
+
+jobs:
+  stock-locked-qr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          repository: lightning-goats/lightning-goats
+          ref: 4c49683ca6365410a7d060e4f54a809577d525c3
+          path: fixture/lightning-goats
+          persist-credentials: false
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          repository: cashubtc/nutshell
+          ref: 3ab0137b0c6b214cecc2f883be606a668ae74e60
+          path: fixture/nutshell
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.11.14'
+      - name: Prepare request check and APK
+        run: |
+          cargo build --locked --example issuance_fixture
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zbar-tools nginx postgresql-16
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/cashubtc/wallet/releases/download/v1.0.2/cashu-wallet-android-v1.0.2.apk \
+            -o "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+          (cd "$RUNNER_TEMP" && sha256sum --strict --check <<'EOF'
+          5ec4055506f0d58a9964b4d31efe769945ca52a68de1e0ca6b244ff70dce9d66  cashu-wallet-android-v1.0.2.apk
+          EOF
+          )
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$build_tools/apksigner" verify --print-certs "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+      - name: Prepare the pinned disposable mint
+        run: |
+          python -m pip install --disable-pip-version-check 'poetry==2.3.2'
+          mint_patches="$GITHUB_WORKSPACE/fixture/lightning-goats/deploy/breez-reserve/mint"
+          git -C fixture/nutshell apply "$mint_patches/nutshell.patch" "$mint_patches/runtime-deps.patch"
+          cd fixture/nutshell
+          export POETRY_VIRTUALENVS_IN_PROJECT=true POETRY_INSTALLER_RE_RESOLVE=false
+          poetry env use "$(command -v python)"
+          poetry install --only main --no-root --no-interaction
+      - name: Enable emulator acceleration
+        run: |
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Create and parse a stock wallet request
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: python3 tools/wallet-fixtures/stock-android.py "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk" target/debug/examples/issuance_fixture "$RUNNER_TEMP/stock-locked-request"
+      - name: Enroll the stock wallet request in disposable PostgreSQL
+        run: |
+          pg=/usr/lib/postgresql/16/bin
+          root=$(mktemp -d)
+          cleanup() {
+            "$pg/pg_ctl" -D "$root/db" -m immediate -w stop >/dev/null 2>&1 || true
+            rm -rf -- "$root"
+          }
+          trap cleanup EXIT
+          "$pg/initdb" -D "$root/db" -U cas_test --no-locale --encoding=UTF8 --auth-local=trust > "$root/initdb.log"
+          "$pg/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
+            -o "-c listen_addresses='' -c unix_socket_directories='$root'" -w start >/dev/null
+          export DATABASE_URL="postgresql://cas_test@localhost/postgres?host=$root"
+          export CAS_TEST_STOCK_WALLET_REQUEST_FILE="$RUNNER_TEMP/stock-locked-request"
+          test -s "$CAS_TEST_STOCK_WALLET_REQUEST_FILE"
+          cargo test --locked --test enrollment http_accepts_the_signed_body_on_the_canonical_post_url -- --exact --nocapture
+      - name: Issue two payments to the offline stock wallet route
+        run: |
+          export CAS_TEST_STOCK_WALLET_REQUEST_FILE="$RUNNER_TEMP/stock-locked-request"
+          trap 'rm -f -- "$CAS_TEST_STOCK_WALLET_REQUEST_FILE"' EXIT
+          test -s "$CAS_TEST_STOCK_WALLET_REQUEST_FILE"
+          tools/protocol-harness/run.sh fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin

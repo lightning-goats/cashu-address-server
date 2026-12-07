@@ -39,8 +39,14 @@ fn run(input: Value) -> Option<Value> {
     match command {
         "direct_request" => {
             let mint = input["mint"].as_str()?.parse().ok()?;
-            let relay = input["relay"].as_str()?.parse().ok()?;
-            let request = LockedRequest::parse(input["request"].as_str()?, &mint, &[relay]).ok()?;
+            let relays = match input["relays"].as_array() {
+                Some(relays) => relays
+                    .iter()
+                    .map(|relay| relay.as_str()?.parse().ok())
+                    .collect::<Option<Vec<_>>>()?,
+                None => vec![input["relay"].as_str()?.parse().ok()?],
+            };
+            let request = LockedRequest::parse(input["request"].as_str()?, &mint, &relays).ok()?;
             Some(json!(request.direct_request()))
         }
         "prepare" => {

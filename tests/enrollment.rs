@@ -227,11 +227,38 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use cashu_address_server::web::router;
+    use cashu_address_server::{request::LockedRequest, web::router};
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    let app = router(Some(Arc::new(service(pool))));
+    let stock_request = std::env::var_os("CAS_TEST_STOCK_WALLET_REQUEST_FILE");
+    let mut relays = vec!["wss://relay.example.com".parse().unwrap()];
+    let encoded_request = match &stock_request {
+        Some(path) => {
+            relays.extend(
+                [
+                    "wss://relay.damus.io",
+                    "wss://nos.lol",
+                    "wss://relay.primal.net",
+                ]
+                .map(|relay| relay.parse::<Url>().unwrap()),
+            );
+            std::fs::read_to_string(path).expect("stock wallet request file")
+        }
+        None => LOCKED.to_owned(),
+    };
+    let mint = "https://mint.example.com".parse().unwrap();
+    let locked = LockedRequest::parse(encoded_request.trim(), &mint, &relays).unwrap();
+    let service = Enrollment::new(
+        pool.clone(),
+        "https://addresses.example.com".parse().unwrap(),
+        mint,
+        relays,
+        "fixture-key".into(),
+        &[42; 32],
+    )
+    .unwrap();
+    let app = router(Some(Arc::new(service)));
     let challenge_endpoint = "/api/v1/account/challenge";
     let route_endpoint = "/api/v1/account/route";
     let disabled = router(None)
@@ -243,6 +270,30 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+    let preview = |request: &str| {
+        Request::post("/api/v1/account/preview")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"wallet_request": request.trim()}).to_string(),
+            ))
+            .unwrap()
+    };
+    let unlocked = app
+        .clone()
+        .oneshot(preview(include_str!("fixtures/android-unlocked.txt")))
+        .await
+        .unwrap();
+    assert_eq!(unlocked.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let previewed = app
+        .clone()
+        .oneshot(preview(&encoded_request))
+        .await
+        .unwrap();
+    assert_eq!(previewed.status(), StatusCode::OK);
+    let preview_body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(previewed.into_body(), 1024).await.unwrap()).unwrap();
+    let fingerprint = Sha256::digest(locked.spending_key().serialize());
+    assert_eq!(preview_body["fingerprint"], hex::encode(&fingerprint[..8]));
     let response = app
         .clone()
         .oneshot(
@@ -258,8 +309,14 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
     let target: Url = json["sign_url"].as_str().unwrap().parse().unwrap();
     assert_eq!(target.host_str(), Some("addresses.example.com"));
 
-    let content = form(0, false);
-    let authorization = authorization(&signer(23), &target, "POST", &content, now(), false);
+    let content = serde_json::to_vec(&json!({
+        "wallet_request": encoded_request.trim(),
+        "expected_version": 0,
+        "disclose_direct_request": true,
+    }))
+    .unwrap();
+    let owner = signer(23);
+    let authorization = authorization(&owner, &target, "POST", &content, now(), false);
     let uri = format!("{route_endpoint}?{}", target.query().unwrap());
     let encoded = uri.replacen("challenge=", "%63hallenge=", 1);
     let request = |uri: &str| {
@@ -273,8 +330,31 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
     let response = app.clone().oneshot(request(&uri)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(body["route_version"], 1);
+    let address = body["address"].as_str().unwrap();
+    let (version, public_request, ciphertext): (i64, String, Vec<u8>) = sqlx::query_as(
+        "SELECT r.version, r.public_request, r.encrypted_request
+         FROM payable_address a JOIN wallet_route r USING (owner, domain)
+         WHERE a.name || '@' || a.domain = $1 AND a.owner = $2",
+    )
+    .bind(address)
+    .bind(owner.x_only_public_key().0.serialize().as_slice())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(version, 1);
+    assert!(public_request == locked.direct_request(), "route changed");
+    assert!(ciphertext.as_slice() != public_request.as_bytes());
+    assert_eq!(ciphertext.len(), public_request.len() + 16);
     let response = app.oneshot(request(&uri)).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    if stock_request.is_some() {
+        println!(
+            "CAS previewed and enrolled the released APK's exact locked request through a signed HTTP action and PostgreSQL."
+        );
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
