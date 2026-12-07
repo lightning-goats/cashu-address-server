@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import ssl
 import subprocess
@@ -107,10 +108,16 @@ class Adapter(BaseHTTPRequestHandler):
 
     def dispatch(self):
         try:
-            if self.connection.getpeercert()["subject"] != ((("commonName", "cas-fixture-claimant"),),):
+            lookup = (self.command == "GET" and self.path.startswith(PRIVATE + "quotes/")
+                      and self.path.endswith("/recovery"))
+            role = "recovery" if lookup else "claimant"
+            if self.connection.getpeercert()["subject"] != ((("commonName", f"cas-fixture-{role}"),),):
                 return self.reply({}, 403)
-            expected = (self.server.journal_authorization if self.path.startswith(PRIVATE + "recovery/")
-                        else self.server.authorization)
+            expected = self.server.authorization
+            if lookup:
+                expected = self.server.lookup_authorization
+            elif self.path.startswith(PRIVATE + "recovery/"):
+                expected = self.server.journal_authorization
             if self.headers.get("Authorization") != expected:
                 return self.reply({}, 401)
             if not self.path.startswith(PRIVATE + "recovery/"):
@@ -159,6 +166,10 @@ class Adapter(BaseHTTPRequestHandler):
         if self.command == "PUT" and not action:
             return self.create_quote(operation, raw)
         original, quote = server.quotes[operation]
+        if self.command == "GET" and action == "recovery":
+            status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
+            return {"quote": quote, "settled_at": server.settled_at.get(quote["payment_hash"]),
+                    "issued": status["state"].upper() == "ISSUED"}, 200
         if self.command == "GET" and not action:
             payment_hash = quote["payment_hash"]
             status = expect(mint.get(f"/v1/mint/quote/bolt11/{quote['quote']}"))
@@ -379,6 +390,7 @@ def run(support, test_binary, pg_bin):
         (root / "journal").mkdir(mode=0o700)
         (root / "mint-seed").write_text(Mnemonic("english").generate(strength=128))
         (root / "project-quote-token").write_text(PROJECT_TOKEN)
+        (root / "mint-lookup-token").write_text(secrets.token_hex(24))
         subprocess.run([PROJECT / "tools/private-tls/credentials.sh", root], check=True)
         stack.enter_context(short_first_payment_invoice())
         reserve = stack.enter_context(Fixture(root / "reserve.sock"))
@@ -400,6 +412,7 @@ def run(support, test_binary, pg_bin):
             server.root, server.mint, server.reserve = root, mint, reserve
             server.authorization = "Bearer " + (root / "token").read_text().strip()
             server.journal_authorization = "Bearer " + (root / "recovery-token").read_text().strip()
+            server.lookup_authorization = "Bearer " + (root / "mint-lookup-token").read_text().strip()
             server.keyset, server.keys = current["id"], current["keys"]
             server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
             server.lost_issuance_reply = None
@@ -416,6 +429,7 @@ def run(support, test_binary, pg_bin):
                     "CAS_TEST_NATIVE_EDGE": edge, "CAS_TEST_MINT_ORIGIN": f"https://127.0.0.1:{server.server_port}/",
                     "CAS_TEST_INVOICE_KEY": PrivateKey(bytes.fromhex(TEST_SIGNER)).public_key.format().hex(),
                     "CAS_TEST_PYTHON": sys.executable,
+                    "CAS_TEST_PG_BIN": str(pg_bin),
                 })
                 if server.errors:
                     raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
