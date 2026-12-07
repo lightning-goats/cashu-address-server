@@ -785,6 +785,7 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
         }
     };
     let first = enroll(0).await;
+    let former_signer = signer(26).x_only_public_key().0;
     let store = PaymentStore::new(
         pool.clone(),
         enrollment.clone(),
@@ -796,7 +797,7 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
         PublicationKey::new(PublicationKind::Delivery, &[18; 32]).unwrap(),
         Some((
             PublicationKey::new(PublicationKind::Receipt, &[19; 32]).unwrap(),
-            signer(26).x_only_public_key().0,
+            former_signer,
         )),
     )
     .unwrap();
@@ -823,6 +824,9 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
     );
     let mut left = left.unwrap();
     let right = right.unwrap();
+    let pending = store.receipt_key_status(former_signer).await.unwrap();
+    assert_eq!(pending.pending_quotes, 1);
+    assert!(!pending.safe_to_retire);
     assert_eq!(left.operation(), right.operation());
     assert_eq!(
         left.journal_record().digest(),
@@ -913,6 +917,10 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
         .await
         .unwrap();
     assert_eq!(accepted.payment_hash, hash.to_byte_array());
+    let expired = store.receipt_key_status(former_signer).await.unwrap();
+    assert_eq!(expired.unpaid_expired, 1);
+    assert_eq!(expired.paid_unfinished, 0);
+    assert!(!expired.safe_to_retire);
 
     let operation = left.operation();
     let (first_result, second_result) = tokio::join!(
@@ -921,6 +929,25 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
     );
     first_result.unwrap();
     second_result.unwrap();
+    let settled = store.receipt_key_status(former_signer).await.unwrap();
+    assert_eq!(settled.unpaid_expired, 0);
+    assert_eq!(settled.paid_unfinished, 1);
+    assert!(!settled.safe_to_retire);
+    let unreadable = PaymentStore::new(pool.clone(), enrollment, "other-journal".into(), &[17; 32])
+        .unwrap()
+        .with_publication(
+            PublicationKey::new(PublicationKind::Delivery, &[18; 32]).unwrap(),
+            Some((
+                PublicationKey::new(PublicationKind::Receipt, &[19; 32]).unwrap(),
+                former_signer,
+            )),
+        )
+        .unwrap()
+        .receipt_key_status(former_signer)
+        .await
+        .unwrap();
+    assert_eq!(unreadable.unknown_signer, 1);
+    assert!(!unreadable.safe_to_retire);
     let jobs: Vec<String> = sqlx::query_scalar(
         "SELECT kind FROM personal_payment_job WHERE operation = $1 ORDER BY kind",
     )

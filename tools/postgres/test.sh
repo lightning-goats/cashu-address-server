@@ -93,3 +93,22 @@ server_pid=
 
 tools/ingress/test-reservations.sh
 tools/ingress/test-roles.sh "$binary"
+
+(
+    umask 077
+    openssl rand 32 > "$root/creds/payment-key"
+    openssl rand 32 > "$root/creds/delivery-handoff-key"
+    openssl rand 32 > "$root/creds/receipt-handoff-key"
+)
+CAS_DB_USER=cas_claimant CREDENTIALS_DIRECTORY="$root/creds" CAS_ROUTE_KEY_ID=fixture \
+    CAS_PAYMENT_KEY_ID=fixture CAS_ORIGIN=https://addresses.example.com \
+    CAS_MINT_URL=https://mint.example.com CAS_APPROVED_RELAYS=wss://relay.example.com \
+    "$binary" receipt-key-status 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798 \
+    | python3 -c '
+import json
+import sys
+
+assert json.load(sys.stdin) == {"pending_quotes":0, "unpaid_current":0, "unpaid_expired":0,
+    "paid_unfinished":0, "unknown_signer":0, "conflicting_handoff":0,
+    "unreadable_handoff":0, "safe_to_retire":True}
+'

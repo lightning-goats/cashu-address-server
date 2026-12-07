@@ -68,6 +68,7 @@ async fn run() -> Result<(), &'static str> {
         Some("inbox") => inbox_service().await,
         Some("deliver") => publish(PublicationKind::Delivery, "delivery").await,
         Some("sign-receipts") => publish(PublicationKind::Receipt, "receipt").await,
+        Some("receipt-key-status") => receipt_key_status().await,
         Some("report") => operator_report().await,
         Some("prune-expired-challenges") => prune_expired_challenges().await,
         Some("recover-record") => recovery_import().await,
@@ -94,7 +95,7 @@ async fn run() -> Result<(), &'static str> {
             Ok(())
         }
         _ => Err(
-            "use the version, serve, profile-relay, claimant, journal, inbox, deliver, sign-receipts, migrate, report, prune-expired-challenges, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
+            "use the version, serve, profile-relay, claimant, journal, inbox, deliver, sign-receipts, receipt-key-status, migrate, report, prune-expired-challenges, recover-record, membership, organization, organization-automation, organization-manifest, webhook or webhook-public-key command",
         ),
     }
 }
@@ -166,6 +167,22 @@ async fn operator_report() -> Result<(), &'static str> {
         .await
         .map_err(|_| "report unavailable")?;
     println!("{report}");
+    Ok(())
+}
+
+async fn receipt_key_status() -> Result<(), &'static str> {
+    let key = env::args()
+        .nth(2)
+        .and_then(|arg| arg.parse().ok())
+        .ok_or("receipt-key-status requires the former signer's public hex key")?;
+    let handoff = publication_key(PublicationKind::Receipt, "receipt-handoff-key")?;
+    let store = payment_store(database().await?, Some((handoff, key)))?;
+    let status = store
+        .receipt_key_status(key)
+        .await
+        .map_err(|_| "zap receipt key status unavailable")?;
+    let json = serde_json::to_string(&status).map_err(|_| "invalid zap receipt key status")?;
+    println!("{json}");
     Ok(())
 }
 

@@ -114,7 +114,44 @@ signer rotation, provision the trusted former signing key as the
 `receipt-previous-signing-key` credential on the signer unit and set
 `CAS_RECEIPT_PREVIOUS_SIGNER_ENABLED=yes` there. The signer selects the key
 frozen for each invoice. Keep the request's allowed receipt relays reachable.
-Remove the former credential after verifying that its obligations have drained.
+Before removing the former credential, pause new zap admission and allow
+in-flight callbacks and recovery imports to finish. Run the aggregate
+retirement check on every CAS domain that used the former key, using the
+claimant's existing environment and journal and receipt handoff credentials. The
+following command applies to the default native claimant configuration.
+
+```sh
+sudo systemd-run --wait --pipe --collect \
+  -p User=cas_claimant -p Group=cas_claimant \
+  -p EnvironmentFile=/etc/cashu-address/claimant.env \
+  -p LoadCredential=route-key:/etc/cashu-address/credentials/claimant/route-key \
+  -p LoadCredential=payment-key:/etc/cashu-address/credentials/claimant/payment-key \
+  -p LoadCredential=delivery-handoff-key:/etc/cashu-address/credentials/claimant/delivery-handoff-key \
+  -p LoadCredential=receipt-handoff-key:/etc/cashu-address/credentials/claimant/receipt-handoff-key \
+  /opt/cashu-address/current/cashu-address-server receipt-key-status "$FORMER_RECEIPT_PUBLIC_KEY"
+```
+
+Use the former signer's verified public hex key. Require `safe_to_retire: true`
+in every domain. The check counts pending quotes, unpaid current and expired
+invoices, unfinished paid receipts, and obligations whose original signer
+cannot be determined. It checks a persisted receipt handoff against its
+journal evidence. An unreadable or conflicting handoff blocks retirement.
+Keep the affected credentials available while reconciling the handoff.
+An expired invoice can still settle. An empty paid
+receipt queue alone does not clear the key. Repeat the check immediately
+before removing the credential. Preserve a recoverable copy of the former
+key through the accepted journal and backup retention period.
+
+The signer supports one previous key at a time. Keep the current rotation
+open while obligations require the previous key. Before planning successive
+rotations, agree on authoritative mint evidence for terminal unpaid invoices,
+their retention policy, and additional historical signer slots if required.
+
+In isolated staging, admit a zap under the former key and let its BOLT11
+expire. Rotate the active signer while retaining the former key, verify the
+retirement check still lists the expired invoice, then simulate its late
+settlement. Verify the resulting receipt under the former key and repeat the
+retirement check after the receipt relay acknowledges publication.
 
 The claimant periodically reconciles paid receipt jobs without a handoff.
 For legacy records that lack a frozen signer and a signed signer tag,
@@ -225,6 +262,17 @@ curl -sS --unix-socket /run/cas-claimant-ops/http.sock -w '\n%{http_code}\n' htt
 The recovery ingress owner must allow the exact `GET /private/cas/v1/recovery/ready` route under the same mTLS and claimant application credential controls used for recovery appends. This read-only probe checks that the configured directory exists with mode `0700`. Confirm free space and successful fsync separately during the journal drill. The mint probe verifies the configured private keyset contract and identity. Lightning settlement and reserve liquidity require separate evidence.
 
 Run `cashu-address-server report` as `cas_metrics` against the local database socket. The report includes oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. Version 3 adds `pending_issuance_by_keyset`. Version 4 adds `invoice_poll_oldest_due_seconds` for current and expired invoices and `paid_zaps_missing_handoff`. Current and expired polls use independent capacity. After expiry, repeat checks back off from one minute up to one hour. The claimant logs poll failures by queue. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
+
+The one-hour cap limits retry scheduling for an individual expired invoice.
+Queue position and mint latency add to the actual detection delay. The
+published rehearsal binary detected a simulated late settlement after
+62.82 seconds and issued it after 64.70 seconds with 80 due expired invoices
+ahead of it on disposable PostgreSQL 18.6. The expired worker checks four
+invoices serially per three-second cycle. A pass through 10,000 simultaneously
+due invoices therefore requires about 125 minutes even before mint latency.
+During staging, alert when `invoice_poll_oldest_due_seconds.expired` exceeds
+300 seconds in two consecutive one-minute samples. Measure the actual
+late-settlement tail on lg1 and approve a delay budget before live activation.
 
 Initial staging thresholds assume a small pilot. Evaluate queue alarms over two consecutive one-minute summaries, and adjust thresholds after measuring the staged load and recovery drills.
 

@@ -216,6 +216,18 @@ psql "${psql_args[@]}" -c "
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_signer; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_claimant; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
 deny 'SET ROLE cas_claimant; SELECT ciphertext FROM personal_publication_input'
+deny 'SET ROLE cas_web; SELECT ciphertext FROM cas_open_receipt_handoffs'
+deny 'SET ROLE cas_metrics; SELECT ciphertext FROM cas_open_receipt_handoffs'
+[[ "$(psql "${psql_args[@]}" -qAtc "SELECT has_column_privilege('cas_claimant', 'cas_open_receipt_handoffs', 'ciphertext', 'UPDATE')")" == f ]]
+[[ "$(psql "${psql_args[@]}" -qAt <<'SQL'
+BEGIN;
+UPDATE personal_payment SET zap_event = decode(repeat('33',32),'hex')
+  WHERE operation = '00000000-0000-4000-8000-000000000001';
+SET LOCAL ROLE cas_claimant;
+SELECT count(*) FROM cas_open_receipt_handoffs;
+ROLLBACK;
+SQL
+)" == 1 ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_inbox; SELECT kind FROM personal_publication_input')" == private_delivery ]]
 CAS_DB_USER=cas_metrics "$binary" report | python3 -c '
 import json

@@ -8,6 +8,7 @@ GRANT SELECT ON cas_operator_summary TO cas_metrics;
 GRANT SELECT ON cas_keyset_issuance_backlog TO cas_metrics;
 GRANT SELECT ON cas_invoice_poll_lag TO cas_metrics;
 GRANT SELECT ON cas_receipt_handoff_health TO cas_metrics;
+GRANT SELECT ON cas_open_receipt_handoffs TO cas_claimant;
 GRANT USAGE ON SCHEMA public TO cas_cleanup;
 GRANT EXECUTE ON FUNCTION public.cas_prune_expired_challenges() TO cas_cleanup;
 GRANT SELECT ON payable_address TO cas_web, cas_claimant;
