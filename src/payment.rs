@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures_util::TryStreamExt;
 use lightning_invoice::Currency;
 use ring::aead::{self, Aad, LessSafeKey, Nonce};
 use secp256k1::PublicKey;
@@ -35,7 +36,7 @@ pub struct PaymentStore {
     key: LessSafeKey,
     delivery: Option<PublicationKey>,
     receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
-    legacy_receipt_signer: Option<String>,
+    legacy_receipt_signer: Option<secp256k1::XOnlyPublicKey>,
 }
 
 impl PaymentStore {
@@ -86,6 +87,16 @@ struct JournalCapsule {
     #[serde(default)]
     receipt_signer: Option<String>,
     plan: ClaimPlan,
+}
+
+#[derive(Default, Serialize)]
+pub struct ReceiptKeyStatus {
+    pub pending_quotes: u64,
+    pub unpaid_current: u64,
+    pub unpaid_expired: u64,
+    pub paid_unfinished: u64,
+    pub unknown_signer: u64,
+    pub safe_to_retire: bool,
 }
 
 pub struct MintInvoicePolicy {
@@ -182,7 +193,7 @@ impl PaymentStore {
     }
 
     pub fn with_legacy_receipt_signer(mut self, signer: Option<secp256k1::XOnlyPublicKey>) -> Self {
-        self.legacy_receipt_signer = signer.map(|key| key.to_string());
+        self.legacy_receipt_signer = signer;
         self
     }
 
@@ -694,28 +705,7 @@ impl PaymentStore {
         let (Some(zap_id), Some((key, _))) = (capsule.zap_event, self.receipt.as_ref()) else {
             return Ok(false);
         };
-        let legacy_tag = || {
-            let (event, _) = crate::nostr::Event::verify(capsule.exact_description.as_bytes())?;
-            event.tags.into_iter().find_map(|tag| {
-                let [name, value, ..] = tag.as_slice() else {
-                    return None;
-                };
-                if name == "P" {
-                    value
-                        .parse::<secp256k1::XOnlyPublicKey>()
-                        .ok()
-                        .map(|key| key.to_string())
-                } else {
-                    None
-                }
-            })
-        };
-        let Some(receipt_key) = capsule
-            .receipt_signer
-            .clone()
-            .or_else(legacy_tag)
-            .or_else(|| self.legacy_receipt_signer.clone())
-        else {
+        let Some(receipt_key) = self.frozen_receipt_signer(capsule) else {
             return Ok(false);
         };
         key.enqueue(
@@ -726,12 +716,76 @@ impl PaymentStore {
                 invoice: invoice.to_owned(),
                 ts: None,
                 zap_id,
-                receipt_key,
+                receipt_key: receipt_key.to_string(),
             },
         )
         .await
         .map_err(|_| PaymentError::Storage)?;
         Ok(true)
+    }
+
+    fn frozen_receipt_signer(&self, capsule: &JournalCapsule) -> Option<secp256k1::XOnlyPublicKey> {
+        if let Some(key) = &capsule.receipt_signer {
+            return key.parse().ok();
+        }
+        let (event, _) = crate::nostr::Event::verify(capsule.exact_description.as_bytes())?;
+        let legacy_tag = event
+            .tags
+            .iter()
+            .find(|tag| tag.first().is_some_and(|name| name == "P"));
+        match legacy_tag {
+            Some(tag) => tag.get(1)?.parse().ok(),
+            None => self.legacy_receipt_signer,
+        }
+    }
+
+    pub async fn receipt_key_status(
+        &self,
+        signer: secp256k1::XOnlyPublicKey,
+    ) -> Result<ReceiptKeyStatus, PaymentError> {
+        #[derive(sqlx::FromRow)]
+        struct Obligation {
+            #[sqlx(flatten)]
+            payment: PaymentRow,
+            has_invoice: bool,
+            expired: bool,
+            paid: bool,
+        }
+        let mut obligations = sqlx::query_as::<_, Obligation>(
+            "SELECT p.operation, p.name, p.amount_msat, p.description_hash, p.zap_event, p.journal_key_id,
+                    p.journal_nonce, p.encrypted_capsule, p.journal_digest,
+                    p.journal_confirmed_at IS NOT NULL AS journaled, p.restore_only,
+                    p.invoice IS NOT NULL AS has_invoice, p.paid_at IS NOT NULL AS paid,
+                    coalesce(p.invoice_expires_at <= extract(epoch FROM statement_timestamp()), false) AS expired
+             FROM personal_payment p
+             LEFT JOIN personal_payment_job j ON j.operation = p.operation AND j.kind = 'zap_receipt'
+             WHERE p.domain = $1 AND p.zap_event IS NOT NULL
+               AND (p.paid_at IS NULL OR j.finished_at IS NULL)",
+        ).bind(self.enrollment.domain()).fetch(&self.db);
+        let mut status = ReceiptKeyStatus {
+            safe_to_retire: true,
+            ..ReceiptKeyStatus::default()
+        };
+        while let Some(row) = obligations
+            .try_next()
+            .await
+            .map_err(|_| PaymentError::Storage)?
+        {
+            let expected = self
+                .open(row.payment)
+                .ok()
+                .and_then(|payment| self.frozen_receipt_signer(&payment.capsule));
+            match expected {
+                None => status.unknown_signer += 1,
+                Some(key) if key != signer => continue,
+                Some(_) if row.paid => status.paid_unfinished += 1,
+                Some(_) if !row.has_invoice => status.pending_quotes += 1,
+                Some(_) if row.expired => status.unpaid_expired += 1,
+                Some(_) => status.unpaid_current += 1,
+            }
+            status.safe_to_retire = false;
+        }
+        Ok(status)
     }
 
     pub async fn reconcile_receipt(&self) -> Result<Option<bool>, PaymentError> {

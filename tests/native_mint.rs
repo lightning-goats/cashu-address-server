@@ -916,6 +916,10 @@ async fn native_application_against_disposable_mint() {
         .unwrap()
     };
     let first_expiry = first_invoice.expires_at().unwrap().as_secs();
+    let key_audit = payment_store(role_pool(&pool, "cas_claimant").await);
+    let open_zaps = key_audit.receipt_key_status(receipt_key).await.unwrap();
+    assert_eq!(open_zaps.unpaid_current, 2);
+    assert!(!open_zaps.safe_to_retire);
     let unpaid_zap_jobs: i64 =
         sqlx::query_scalar("SELECT count(*) FROM personal_payment_job WHERE kind = 'zap_receipt'")
             .fetch_one(&pool)
@@ -1310,6 +1314,13 @@ async fn native_application_against_disposable_mint() {
         assert!(signer.run_one().await.unwrap());
     }
     assert!(!signer.run_one().await.unwrap());
+    assert!(
+        key_audit
+            .receipt_key_status(receipt_key)
+            .await
+            .unwrap()
+            .safe_to_retire
+    );
     let acknowledged: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM personal_publication_relay r
          JOIN personal_payment_job j USING (operation, kind)
