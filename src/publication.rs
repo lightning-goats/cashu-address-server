@@ -117,9 +117,11 @@ impl PublicationKey {
             return Err(PublicationError::Configuration);
         }
         let (nonce, bytes) = self.seal(b"cas-publication-input-v1", operation, input)?;
+        // The primary key is the only unique constraint. Targetless DO NOTHING
+        // lets the claimant retry without SELECT on the publication inputs.
         sqlx::query(
             "INSERT INTO personal_publication_input (operation, kind, nonce, ciphertext)
-             VALUES ($1, $2, $3, $4) ON CONFLICT (operation, kind) DO NOTHING",
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
         )
         .bind(operation)
         .bind(self.kind.as_str())

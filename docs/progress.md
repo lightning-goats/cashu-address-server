@@ -10,7 +10,7 @@
 
 - [x] Public organization repository, default branch main, Issues enabled and a dedicated sibling checkout. [Deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1)
 - [x] Lightning Goats main pinned to `4c49683ca6365410a7d060e4f54a809577d525c3`. This matches the earlier review. HOME's older dirty checkout was inspected separately. Its HEAD is not a deployment pin.
-- [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. Android locked request builder, settings, listener and separate iOS builders and listeners reviewed at source level. Device behavior still requires a real wallet run.
+- [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. The stock Android APK in an emulator generated the reusable locked request. CAS enrolled it and issued two same-amount payments while the emulator was stopped. Automatic wallet receipt and balance credit remain open. [Protocol test evidence](protocol-tests.md)
 - [x] Reference HOME build script pins Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` with a separate Lightning Goats patch. Live release parity awaits the HOME mint owner.
 - [ ] lg1 owner acknowledgment, target information and baseline.
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
@@ -39,6 +39,7 @@
 - [x] Optional bounded relay profile lookup and signer-approved kind 0 update export with explicit Lightning address replacement. [Browser evidence](browser.md#profile-lookup-and-signed-update)
 - [x] Optional signed profile relay publication rechecks active ownership and current metadata before forwarding to configured write relays. [Browser evidence](browser.md#profile-lookup-and-signed-update)
 - [x] Native service templates, scoped role checks, disabled-by-default ingress wiring, legacy preservation and admission pause verified in disposable fixtures. [Staging runbook](native-staging.md)
+- [x] Native payment and journal replay fixture passes with the packaged PostgreSQL grants for web, claimant, inbox, delivery and signer. The fixture also verifies that those roles are denied reads outside their assigned duties. [Native CAS protocol evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
 - [x] Native edge starts and recreates its restricted socket under a disposable service identity. The proxy group connects and an unrelated identity is denied. [Native socket evidence](native-staging.md#evidence-and-remaining-gates)
 - [x] Per-source and per-destination invoice limits verified in the disposable primary and Organization ingress, with separate recovery and legacy routes. [Ingress runbook](native-staging.md#preserve-existing-ingress)
 - [x] New invoice requests stop reaching a failing dependency after the admission breaker opens. Existing zap invoices and settlement reconciliation remain available. [Outage evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)

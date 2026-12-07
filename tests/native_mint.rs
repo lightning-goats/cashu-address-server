@@ -43,7 +43,7 @@ const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
 
-async fn receipt_signer_pool(admin: &PgPool) -> PgPool {
+fn apply_role_grants(admin: &PgPool) {
     let options = admin.connect_options();
     let psql = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap()).join("psql");
     assert!(
@@ -65,18 +65,20 @@ async fn receipt_signer_pool(admin: &PgPool) -> PgPool {
             .unwrap()
             .success()
     );
-    let pool = PgPool::connect_with(options.as_ref().clone().username("cas_signer"))
+}
+
+async fn role_pool(admin: &PgPool, role: &str) -> PgPool {
+    PgPool::connect_with(admin.connect_options().as_ref().clone().username(role))
         .await
-        .unwrap();
-    let blocked = sqlx::query("SELECT operation FROM personal_delivery_observation LIMIT 1")
-        .fetch_optional(&pool)
-        .await
-        .unwrap_err();
+        .unwrap()
+}
+
+async fn assert_denied(pool: &PgPool, query: &str) {
+    let blocked = sqlx::query(query).fetch_optional(pool).await.unwrap_err();
     assert_eq!(
         blocked.as_database_error().unwrap().code().as_deref(),
         Some("42501")
     );
-    pool
 }
 
 async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
@@ -406,8 +408,31 @@ async fn native_application_against_disposable_mint() {
     let root = Path::new(&root_buf);
     let database = std::env::var("CAS_TEST_NATIVE_DATABASE").unwrap();
     let pool = PgPool::connect(&database).await.unwrap();
-    let worker_pool = PgPool::connect(&database).await.unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
+    apply_role_grants(&pool);
+    let web_db = role_pool(&pool, "cas_web").await;
+    let claimant_db = role_pool(&pool, "cas_claimant").await;
+    let worker_pool = role_pool(&pool, "cas_claimant").await;
+    let inbox_db = role_pool(&pool, "cas_inbox").await;
+    let delivery_db = role_pool(&pool, "cas_delivery").await;
+    let signer_db = role_pool(&pool, "cas_signer").await;
+    assert_denied(&web_db, "SELECT encrypted_request FROM wallet_route").await;
+    assert_denied(
+        &claimant_db,
+        "SELECT ciphertext FROM personal_publication_input",
+    )
+    .await;
+    assert_denied(&inbox_db, "SELECT invoice FROM personal_payment").await;
+    assert_denied(
+        &delivery_db,
+        "SELECT encrypted_capsule FROM personal_payment",
+    )
+    .await;
+    assert_denied(
+        &signer_db,
+        "SELECT operation FROM personal_delivery_observation",
+    )
+    .await;
     let stock_request = std::env::var_os("CAS_TEST_STOCK_WALLET_REQUEST_FILE")
         .filter(|path| !path.is_empty())
         .map(|path| fs::read_to_string(path).expect("stock wallet request file"));
@@ -422,17 +447,19 @@ async fn native_application_against_disposable_mint() {
             .map(|relay| relay.parse::<Url>().unwrap()),
         );
     }
-    let enrollment = Arc::new(
-        Enrollment::new(
-            pool.clone(),
-            ORIGIN.parse().unwrap(),
-            MINT.parse().unwrap(),
-            configured_relays.clone(),
-            "fixture".into(),
-            &[42; 32],
+    let enrollment = |db| {
+        Arc::new(
+            Enrollment::new(
+                db,
+                ORIGIN.parse().unwrap(),
+                MINT.parse().unwrap(),
+                configured_relays.clone(),
+                "fixture".into(),
+                &[42; 32],
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    );
+    };
     let mint_origin: Url = std::env::var("CAS_TEST_MINT_ORIGIN")
         .unwrap()
         .parse()
@@ -458,8 +485,8 @@ async fn native_application_against_disposable_mint() {
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
     let delivery_key = PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap();
     let receipt_key_material = PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap();
-    let payment_store = |pool| {
-        PaymentStore::new(pool, enrollment.clone(), "fixture".into(), &[23; 32])
+    let payment_store = |pool: PgPool| {
+        PaymentStore::new(pool.clone(), enrollment(pool), "fixture".into(), &[23; 32])
             .unwrap()
             .with_publication(
                 PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
@@ -470,7 +497,7 @@ async fn native_application_against_disposable_mint() {
             )
             .unwrap()
     };
-    let store = payment_store(pool.clone());
+    let store = payment_store(claimant_db);
     let interrupted_worker = payment_store(worker_pool.clone());
     let retry_store = payment_store(worker_pool);
     let journal_listener = UnixListener::bind(root.join("journal.sock")).unwrap();
@@ -535,7 +562,7 @@ async fn native_application_against_disposable_mint() {
             .unwrap(),
     );
     let inbox = Inbox::router_with_retarget(
-        pool.clone(),
+        inbox_db,
         ORIGIN.parse().unwrap(),
         PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
         proof_status.clone(),
@@ -543,16 +570,11 @@ async fn native_application_against_disposable_mint() {
     )
     .unwrap();
     let inbox_task = tokio::spawn(async move { axum::serve(inbox_listener, inbox).await.unwrap() });
-    let edge_router = web::router(Some(enrollment))
+    let edge_router = web::router(Some(enrollment(web_db.clone())))
         .merge(lnurl::edge_router(&claimant_path).unwrap())
         .merge(inbox::edge_router(&inbox_path).unwrap())
         .merge(
-            profile::router(
-                pool.clone(),
-                ORIGIN.parse().unwrap(),
-                LegacyDirectory::default(),
-            )
-            .unwrap(),
+            profile::router(web_db, ORIGIN.parse().unwrap(), LegacyDirectory::default()).unwrap(),
         );
     let edge_task =
         tokio::spawn(async move { axum::serve(edge_listener, edge_router).await.unwrap() });
@@ -1035,7 +1057,7 @@ async fn native_application_against_disposable_mint() {
     };
     let receipts = FixtureRelay::default();
     let delivery = Publisher::new(
-        pool.clone(),
+        delivery_db,
         "addresses.example.com".into(),
         delivery_key,
         delivery_signer.clone(),
@@ -1043,7 +1065,6 @@ async fn native_application_against_disposable_mint() {
         delivered.clone(),
     )
     .unwrap();
-    let signer_db = receipt_signer_pool(&pool).await;
     let signer = Publisher::new(
         signer_db.clone(),
         "addresses.example.com".into(),
@@ -1159,31 +1180,8 @@ async fn native_application_against_disposable_mint() {
     .await
     .unwrap();
 
-    let restored_store = PaymentStore::new(
-        restored_db.clone(),
-        Arc::new(
-            Enrollment::new(
-                restored_db.clone(),
-                ORIGIN.parse().unwrap(),
-                MINT.parse().unwrap(),
-                configured_relays.clone(),
-                "fixture".into(),
-                &[42; 32],
-            )
-            .unwrap(),
-        ),
-        "fixture".into(),
-        &[23; 32],
-    )
-    .unwrap()
-    .with_publication(
-        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
-        Some((
-            PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
-            receipt_key,
-        )),
-    )
-    .unwrap();
+    apply_role_grants(&restored_db);
+    let restored_store = payment_store(role_pool(&restored_db, "cas_claimant").await);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")
             .fetch_one(&restored_db)
@@ -1232,7 +1230,7 @@ async fn native_application_against_disposable_mint() {
     assert!(!restored_claimant.issue_one().await.unwrap());
     let restored_events = FixtureRelay::default();
     let restored_delivery = Publisher::new(
-        restored_db.clone(),
+        role_pool(&restored_db, "cas_delivery").await,
         "addresses.example.com".into(),
         PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
         delivery_signer.clone(),
@@ -1241,7 +1239,7 @@ async fn native_application_against_disposable_mint() {
     )
     .unwrap();
     let restored_receipts = Publisher::new(
-        receipt_signer_pool(&restored_db).await,
+        role_pool(&restored_db, "cas_signer").await,
         "addresses.example.com".into(),
         PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
         receipt_signer.clone(),
