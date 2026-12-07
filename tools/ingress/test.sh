@@ -79,5 +79,5 @@ cas_pid=
 check '/.well-known/nostr.json?name=fixture-identity' legacy
 check '/lnurlp/fixture-herd/callback?amount=9000' legacy
 [[ "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$base/lnurlp/unknown-name/callback?amount=1000&nostr=sentinel")" == 502 ]]
-! rg -q 'sentinel' "$root/nginx.log"
+! grep -Fq 'sentinel' "$root/nginx.log"
 echo 'Ingress fixture preserved legacy paths and raw queries, declined HEAD issuance, and ran legacy routes during CAS outage.'

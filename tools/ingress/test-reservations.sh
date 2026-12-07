@@ -20,6 +20,6 @@ python3 "$project/deploy/ingress/render.py" "$root/collision.json" "$root/confli
 if psql "${psql_args[@]}" -f "$root/conflict/reserve-legacy.sql" >"$root/conflict.log" 2>&1; then
     exit 1
 fi
-rg -q 'CAS address conflicts with reviewed legacy manifest' "$root/conflict.log"
+grep -Fq 'CAS address conflicts with reviewed legacy manifest' "$root/conflict.log"
 [[ "$(psql "${psql_args[@]}" -Atc "SELECT count(*) FROM address WHERE name='must-rollback'")" == 0 ]]
 echo 'Legacy SQL reserved allocatable names, preserved existing rows and rejected a collision atomically.'
