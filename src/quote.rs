@@ -1,5 +1,7 @@
 //! Persistent quote orchestration shared by the claimant's IPC and worker.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use lightning_invoice::Currency;
 use secp256k1::PublicKey;
 use sha2::{Digest, Sha256};
@@ -9,9 +11,11 @@ use crate::{
     issuance::{BlindedOutput, Keyset},
     payment::{
         JournalRecord, MintInvoicePolicy, PaymentError, PaymentIntent, PaymentJobKind,
-        PaymentLease, PaymentStore,
+        PaymentLease, PaymentStore, PreparedPayment,
     },
-    provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
+    provider::{
+        ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, RecoveryQuoteReply, StatusReply,
+    },
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +39,12 @@ pub trait Mint {
         &self,
         operation: Uuid,
     ) -> impl Future<Output = Result<StatusReply, ProviderError>> + Send;
+    fn lookup_recovery(
+        &self,
+        _operation: Uuid,
+    ) -> impl Future<Output = Result<RecoveryQuoteReply, ProviderError>> + Send {
+        std::future::ready(Err(ProviderError::Unavailable))
+    }
     fn restore(
         &self,
         operation: Uuid,
@@ -119,31 +129,9 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
             let digest = self.journal.persist(payment.journal_record()).await?;
             self.store.confirm_journal(&mut payment, digest).await?;
         }
-        let plan = payment.claim_plan()?;
-        let outputs: Vec<_> = plan.outputs().cloned().collect();
-        let claim_pubkey = plan
-            .claim_pubkey()
-            .map_err(|_| ProviderError::Malformed)?
-            .to_string();
-        let keyset_id = outputs.first().ok_or(ProviderError::Malformed)?.id.clone();
-        let input = QuoteRequest {
-            operation: payment.operation(),
-            amount_sat: payment.amount_msat() / 1000,
-            unit: "sat",
-            description_hash: hex::encode(payment.description_hash()),
-            claim_pubkey,
-            keyset_id,
-            outputs,
-        };
-        let expected = quote_commitment(&input)?;
+        let input = frozen_quote(&payment)?;
         let response = self.mint.create(&input).await?;
-        if response.operation != input.operation
-            || response.quote != format!("cas-{}", input.operation)
-            || response.claim_pubkey != input.claim_pubkey
-            || response.commitment != expected
-        {
-            return Err(ProviderError::Malformed.into());
-        }
+        check_quote_binding(&input, &response)?;
         let invoice: lightning_invoice::Bolt11Invoice = response
             .request
             .parse()
@@ -172,16 +160,29 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
         let quotes = self.store.due_quotes(limit).await?;
         let mut settled = 0;
         let mut failures = 0;
+        let latest = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(now) => now.as_secs().saturating_add(15),
+            Err(_) => return Err(ProviderError::Unavailable.into()),
+        };
         for quote in quotes {
             match self.mint.status(quote.operation).await {
                 Ok(reply)
                     if reply.operation == quote.operation
                         && reply.quote == quote.quote
-                        && reply.payment_hash == hex::encode(quote.payment_hash) =>
+                        && reply.payment_hash == hex::encode(quote.payment_hash)
+                        && reply.settled == reply.settled_at.is_some()
+                        && reply
+                            .settled_at
+                            .is_none_or(|time| (1..=latest).contains(&time)) =>
                 {
-                    if reply.settled {
+                    if let Some(time) = reply.settled_at {
                         self.store
-                            .record_paid(quote.operation, &quote.quote, quote.payment_hash)
+                            .record_paid_at(
+                                quote.operation,
+                                &quote.quote,
+                                quote.payment_hash,
+                                Some(time as i64),
+                            )
                             .await?;
                         settled += 1;
                     }
@@ -216,6 +217,9 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
         // original blinded outputs before considering an issuance call.
         let restored = self.mint.restore(operation, &outputs).await?;
         let response = if restored.outputs.is_empty() && restored.signatures.is_empty() {
+            if payment.restore_only() {
+                return Err(PaymentError::Durability.into());
+            }
             let signature = plan
                 .sign_quote(&format!("cas-{operation}"))
                 .map_err(|_| ProviderError::Malformed)?
@@ -240,6 +244,57 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
             .await?;
         Ok(())
     }
+}
+
+/// Import a record from an independent recovery export into a fenced database.
+/// This read-only mint lookup cannot create a quote.
+pub async fn recover_record(
+    store: &PaymentStore,
+    mint: &impl Mint,
+    record: JournalRecord,
+    policy: MintInvoicePolicy,
+) -> Result<(), QuoteError> {
+    let payment = store.open_recovery_record(record)?;
+    let input = frozen_quote(&payment)?;
+    let recovered = mint.lookup_recovery(input.operation).await?;
+    check_quote_binding(&input, &recovered.quote)?;
+    if recovered.issued && recovered.settled_at.is_none() {
+        return Err(ProviderError::Malformed.into());
+    }
+    store
+        .import_recovery_invoice(&payment, &recovered, policy)
+        .await?;
+    Ok(())
+}
+
+fn frozen_quote(payment: &PreparedPayment) -> Result<QuoteRequest, QuoteError> {
+    let plan = payment.claim_plan()?;
+    let outputs: Vec<_> = plan.outputs().cloned().collect();
+    let keyset_id = outputs.first().ok_or(ProviderError::Malformed)?.id.clone();
+    let claim_pubkey = plan
+        .claim_pubkey()
+        .map_err(|_| ProviderError::Malformed)?
+        .to_string();
+    Ok(QuoteRequest {
+        operation: payment.operation(),
+        amount_sat: payment.amount_msat() / 1000,
+        unit: "sat",
+        description_hash: hex::encode(payment.description_hash()),
+        claim_pubkey,
+        keyset_id,
+        outputs,
+    })
+}
+
+fn check_quote_binding(input: &QuoteRequest, reply: &QuoteReply) -> Result<(), ProviderError> {
+    if reply.operation != input.operation
+        || reply.quote != format!("cas-{}", input.operation)
+        || reply.claim_pubkey != input.claim_pubkey
+        || reply.commitment != quote_commitment(input)?
+    {
+        return Err(ProviderError::Malformed);
+    }
+    Ok(())
 }
 
 pub fn quote_commitment(input: &QuoteRequest) -> Result<String, ProviderError> {

@@ -49,6 +49,36 @@ pub(crate) fn valid_journal_key_id(key_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+pub fn read_exported_record(path: &Path) -> io::Result<JournalRecord> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid recovery record");
+    let parent = path
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(invalid)?;
+    let directory = fs::symlink_metadata(parent)?;
+    let entry = fs::symlink_metadata(path)?;
+    if !directory.is_dir()
+        || directory.permissions().mode() & 0o077 != 0
+        || !entry.is_file()
+        || entry.permissions().mode() & 0o077 != 0
+    {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((MAX_RECORD + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RECORD {
+        return Err(invalid());
+    }
+    let record: JournalRecord = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let canonical = format!("{}.json", record.operation);
+    if path.file_name().and_then(|name| name.to_str()) != Some(canonical.as_str()) {
+        return Err(invalid());
+    }
+    Ok(record)
+}
+
 impl RecoveryReceiver {
     pub fn new(directory: PathBuf, bearer: &str) -> io::Result<Self> {
         let info = fs::symlink_metadata(&directory)?;

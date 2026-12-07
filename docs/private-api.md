@@ -23,7 +23,8 @@ ordinary public or feeder route cannot fulfill them.
 | `GET /private/cas/v1/keysets/active` | Return `id`, `unit` set to `sat`, `input_fee_ppk`, and `keys` from denomination to compressed public key. |
 | `GET /private/cas/v1/keysets/{id}` | Return the requested original keyset, including inactive keys needed for verification. |
 | `PUT /private/cas/v1/quotes/{operation}` | Create a quote idempotently or return the original invoice for exact terms. Conflicting terms return 409. |
-| `GET /private/cas/v1/quotes/{operation}` | Return `operation`, `quote`, `payment_hash` and boolean `settled` from authenticated mint state. |
+| `GET /private/cas/v1/quotes/{operation}` | Return `operation`, `quote`, `payment_hash`, boolean `settled` and `settled_at` from authenticated mint state. The timestamp is the original Unix time in seconds for a settled quote and null otherwise. |
+| `GET /private/cas/v1/quotes/{operation}/recovery` | Under a separate read-only identity, return the original quote reply nested under `quote`, the same `settled_at`, and boolean `issued`. Preserve the original invoice and commitment after expiry. Return authoritative quote, settlement, and issuance state from one consistent mint read. |
 | `POST /private/cas/v1/quotes/{operation}/restore` | Accept the array of original blinded outputs and return `outputs` and `signatures`. Empty arrays indicate no recovered promises. Preserve original order. |
 | `PUT /private/cas/v1/quotes/{operation}/issuance` | Require the exact ordered outputs frozen by quote creation and a valid NUT-20 `signature`. For an identical retry return the original promises. |
 
@@ -35,6 +36,12 @@ contains `amount`, `id` and `B_` in that order. Hash ASCII
 returns `operation`, `quote` set to `cas-{operation}`, `request`,
 `payment_hash`, `claim_pubkey`, and the hex `commitment`. Operation IDs
 use canonical lowercase UUIDs. Keys and hashes use lowercase hex.
+
+The recovery identity can use only the recovery lookup. Missing quotes and
+outages leave the encrypted record on hold, with no fallback to quote creation.
+If the lookup says `issued`, CAS requires the original promises from restore
+even if the normal issuance endpoint would accept a retry. The immutable
+settlement timestamp makes rebuilt zap receipts retain their original event ID.
 
 The mint must enforce the original outputs on every endpoint that can issue
 CAS quotes. The authenticated client alone cannot enforce HOME's write policy.

@@ -122,6 +122,7 @@ impl Mint for FixtureMint {
             quote: format!("cas-{operation}"),
             payment_hash: sha256::Hash::hash(operation.as_bytes()).to_string(),
             settled,
+            settled_at: settled.then(clock),
         })
     }
 

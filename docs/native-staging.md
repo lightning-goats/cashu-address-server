@@ -1,5 +1,8 @@
 # Native staging and rollback
 
+Use the [disaster recovery runbook](disaster-recovery.md) for a lost host or
+stale database. Keep any restore-only operations on a compatible binary.
+
 ## Read-only operator report
 
 After applying the migrations and grants, run the aggregate report through the

@@ -158,7 +158,7 @@ pub struct QuoteRequest {
     pub outputs: Vec<BlindedOutput>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuoteReply {
     pub operation: Uuid,
@@ -176,6 +176,15 @@ pub struct StatusReply {
     pub quote: String,
     pub payment_hash: String,
     pub settled: bool,
+    pub settled_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryQuoteReply {
+    pub quote: QuoteReply,
+    pub settled_at: Option<u64>,
+    pub issued: bool,
 }
 
 #[derive(Serialize)]
@@ -234,6 +243,11 @@ impl Mint for PrivateHttp {
 
     async fn status(&self, operation: Uuid) -> Result<StatusReply, ProviderError> {
         self.get(&format!("/private/cas/v1/quotes/{operation}"))
+            .await
+    }
+
+    async fn lookup_recovery(&self, operation: Uuid) -> Result<RecoveryQuoteReply, ProviderError> {
+        self.get(&format!("/private/cas/v1/quotes/{operation}/recovery"))
             .await
     }
 

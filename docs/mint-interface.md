@@ -19,6 +19,12 @@ as evidence that the patched mint accepts direct issuance into locked outputs.
   amount, claim secret and blinded output material before creating an invoice.
   Resume the same quote and outputs after timeouts. Do lookup by operation
   identity and reconcile late settlement.
+- Retain the original BOLT11, its output commitment, stable settlement
+  timestamp and issuance state for the lifetime of recoverable payments.
+  A separate recovery identity needs read-only lookup by operation after
+  expiry. Refuse this identity on creation and issuance routes. Use the
+  same settlement timestamp for live polling and recovery so recreated zap
+  receipts retain the original event ID.
 - The adapter must enforce exact outputs on all claim paths, including the
   existing public issuance endpoint, or prevent those paths from claiming CAS
   quotes. Test an authenticated claim to altered outputs before the first

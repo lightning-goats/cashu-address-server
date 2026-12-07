@@ -66,6 +66,17 @@ deny 'SET ROLE cas_metrics; SELECT operation FROM personal_payment'
 deny 'SET ROLE cas_metrics; SELECT ciphertext FROM personal_publication_input'
 deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'
 deny 'SET ROLE cas_web; SELECT summary FROM cas_operator_summary'
+deny 'SET ROLE cas_claimant; UPDATE personal_delivery_observation SET state = NULL'
+psql "${psql_args[@]}" -c "
+    BEGIN;
+    SET LOCAL ROLE cas_claimant;
+    INSERT INTO personal_delivery_observation (operation, refresh_after)
+    VALUES ('00000000-0000-4000-8000-000000000001', clock_timestamp())
+    ON CONFLICT (operation) DO UPDATE SET refresh_after = EXCLUDED.refresh_after,
+        next_observation_at = EXCLUDED.next_observation_at
+    WHERE personal_delivery_observation.state <> 'spent';
+    ROLLBACK;
+" >/dev/null
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_delivery; SELECT kind FROM personal_payment_job')" == private_delivery ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_signer; SELECT kind FROM personal_publication_input')" == zap_receipt ]]
 [[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_inbox; SELECT kind FROM personal_publication_input')" == private_delivery ]]

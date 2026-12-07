@@ -596,11 +596,16 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         inbox::{self, Inbox},
         issuance::{BlindSignature, BlindedOutput, Keyset},
         lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
-        payment::{JournalRecord, PaymentStore},
+        payment::{JournalRecord, MintInvoicePolicy, PaymentError, PaymentStore},
         proof_state::{ObservingError, ProofStatus, SpendState},
-        provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
+        provider::{
+            ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, RecoveryQuoteReply, StatusReply,
+        },
         publication::{PublicationKey, PublicationKind, Publisher},
-        quote::{Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment},
+        quote::{
+            Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment,
+            recover_record,
+        },
         recovery::{self, RecoveryReceiver},
         relay::RelaySink,
     };
@@ -673,10 +678,14 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     struct Observations {
         commitment: Option<String>,
         quote_attempts: usize,
+        original_quote: Option<QuoteReply>,
+        lookup_attempts: usize,
         accepted: Vec<BlindSignature>,
         issuance_attempts: usize,
+        withhold_promises: bool,
     }
 
+    #[derive(Clone)]
     struct MintFixture {
         seen: Arc<Mutex<Observations>>,
         signer: bitcoin_secp::SecretKey,
@@ -718,14 +727,16 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
                 .build_signed(|msg| context.sign_ecdsa_recoverable(msg, &self.signer))
                 .unwrap()
                 .to_string();
-            Ok(QuoteReply {
+            let reply = QuoteReply {
                 operation: input.operation,
                 quote: format!("cas-{}", input.operation),
                 request: invoice,
                 payment_hash: self.hash.to_string(),
                 claim_pubkey: input.claim_pubkey.clone(),
                 commitment: quote_commitment(input)?,
-            })
+            };
+            seen.original_quote = Some(reply.clone());
+            Ok(reply)
         }
 
         async fn status(&self, operation: Uuid) -> Result<StatusReply, ProviderError> {
@@ -734,6 +745,25 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
                 quote: format!("cas-{operation}"),
                 payment_hash: self.hash.to_string(),
                 settled: true,
+                settled_at: Some(self.time),
+            })
+        }
+
+        async fn lookup_recovery(
+            &self,
+            operation: Uuid,
+        ) -> Result<RecoveryQuoteReply, ProviderError> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.lookup_attempts += 1;
+            let quote = seen
+                .original_quote
+                .clone()
+                .filter(|reply| reply.operation == operation)
+                .ok_or(ProviderError::Unavailable)?;
+            Ok(RecoveryQuoteReply {
+                quote,
+                settled_at: Some(self.time),
+                issued: !seen.accepted.is_empty(),
             })
         }
 
@@ -743,6 +773,12 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             outputs: &[BlindedOutput],
         ) -> Result<ClaimReply, ProviderError> {
             let seen = self.seen.lock().unwrap();
+            if seen.withhold_promises {
+                return Ok(ClaimReply {
+                    outputs: Vec::new(),
+                    signatures: Vec::new(),
+                });
+            }
             Ok(ClaimReply {
                 outputs: if seen.accepted.is_empty() {
                     Vec::new()
@@ -827,7 +863,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     let permit = Arc::new(AtomicBool::new(false));
     let claimant = QuoteService::new(
         store,
-        mint,
+        mint.clone(),
         Journal {
             permit: permit.clone(),
             token,
@@ -1217,4 +1253,162 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     assert!(!delivery.observe_one(&spent).await.unwrap());
     assert!(!delivery.run_one().await.unwrap());
     server.abort();
+
+    // Restore the enrollment snapshot into an isolated database namespace
+    // without any payment, outbox, or proof rows from the original lineage.
+    const SCHEMA: &str = "stale_cas_backup";
+    sqlx::query("CREATE SCHEMA stale_cas_backup")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let restore_db = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(
+            pool.connect_options()
+                .as_ref()
+                .clone()
+                .options([("search_path", SCHEMA)]),
+        )
+        .await
+        .unwrap();
+    sqlx::migrate!().run(&restore_db).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO account SELECT * FROM public.account;
+         INSERT INTO address SELECT * FROM public.address;
+         INSERT INTO wallet_route SELECT * FROM public.wallet_route",
+    )
+    .execute(&restore_db)
+    .await
+    .unwrap();
+    let restored_store = || {
+        PaymentStore::new(
+            restore_db.clone(),
+            Arc::new(service(restore_db.clone())),
+            "claimant-journal".into(),
+            &[23; 32],
+        )
+        .unwrap()
+        .with_publication(
+            PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
+            Some((
+                PublicationKey::new(PublicationKind::Receipt, &receipt_handoff).unwrap(),
+                receipt_key,
+            )),
+        )
+        .unwrap()
+    };
+    let path = directory.0.join(format!("{operation}.json"));
+    let read_record = || recovery::read_exported_record(&path).unwrap();
+    let policy = || MintInvoicePolicy {
+        signer: invoice_key,
+        currency: Currency::Bitcoin,
+        now: time + 3_600,
+        max_lifetime: 90,
+    };
+    let mut tampered = read_record();
+    tampered.ciphertext[0] ^= 1;
+    assert_eq!(
+        recover_record(&restored_store(), &mint, tampered, policy()).await,
+        Err(QuoteError::Payment(PaymentError::Durability))
+    );
+    assert_eq!(seen.lock().unwrap().lookup_attempts, 0);
+    let original = seen.lock().unwrap().original_quote.clone().unwrap();
+    seen.lock()
+        .unwrap()
+        .original_quote
+        .as_mut()
+        .unwrap()
+        .commitment = "different".into();
+    assert_eq!(
+        recover_record(&restored_store(), &mint, read_record(), policy()).await,
+        Err(QuoteError::Provider(ProviderError::Malformed))
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")
+            .fetch_one(&restore_db)
+            .await
+            .unwrap(),
+        0
+    );
+    seen.lock().unwrap().original_quote = Some(original);
+    recover_record(&restored_store(), &mint, read_record(), policy())
+        .await
+        .unwrap();
+    recover_record(&restored_store(), &mint, read_record(), policy())
+        .await
+        .unwrap();
+    assert_eq!(seen.lock().unwrap().lookup_attempts, 3);
+    let restored_claimant = QuoteService::new(
+        restored_store(),
+        mint,
+        Journal {
+            permit: Arc::new(AtomicBool::new(false)),
+            endpoint: axum::Router::new(),
+            token: String::new(),
+        },
+        Currency::Bitcoin,
+        invoice_key,
+        90,
+    );
+    seen.lock().unwrap().withhold_promises = true;
+    assert_eq!(
+        restored_claimant.issue_one().await,
+        Err(QuoteError::Payment(PaymentError::Durability))
+    );
+    assert_eq!(seen.lock().unwrap().issuance_attempts, 1);
+    seen.lock().unwrap().withhold_promises = false;
+    sqlx::query(
+        "UPDATE personal_payment_job SET next_attempt_at = clock_timestamp() WHERE kind = 'issue'",
+    )
+    .execute(&restore_db)
+    .await
+    .unwrap();
+    assert!(restored_claimant.issue_one().await.unwrap());
+    assert!(!restored_claimant.issue_one().await.unwrap());
+    assert_eq!(seen.lock().unwrap().issuance_attempts, 1);
+    assert_eq!(seen.lock().unwrap().quote_attempts, 2);
+    let restored_relay = Relay::default();
+    let restored_delivery = Publisher::new(
+        restore_db.clone(),
+        "addresses.example.com".into(),
+        PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
+        delivery_signer,
+        vec!["wss://relay.example.com".parse().unwrap()],
+        restored_relay.clone(),
+    )
+    .unwrap();
+    assert!(!restored_delivery.run_one().await.unwrap());
+    assert!(
+        restored_delivery
+            .observe_one(&StatusFixture { result: None })
+            .await
+            .is_err()
+    );
+    assert!(!restored_delivery.run_one().await.unwrap());
+    sqlx::query("UPDATE personal_delivery_observation SET next_observation_at = clock_timestamp()")
+        .execute(&restore_db)
+        .await
+        .unwrap();
+    assert!(restored_delivery.observe_one(&snapshot).await.unwrap());
+    assert!(restored_delivery.run_one().await.unwrap());
+    let recovered_event = restored_relay.0.lock().unwrap()[0].clone();
+    let recovered_message = nostr::nips::nip59::extract_rumor(&wallet_transport, &recovered_event)
+        .await
+        .unwrap();
+    let recovered_payload: serde_json::Value =
+        serde_json::from_str(&recovered_message.rumor.content).unwrap();
+    assert_eq!(recovered_payload["id"], decoded["id"]);
+    assert_eq!(recovered_payload["proofs"], refreshed["proofs"]);
+    let restored_receipt_relay = Relay::default();
+    let restored_receipts = Publisher::new(
+        restore_db.clone(),
+        "addresses.example.com".into(),
+        PublicationKey::new(PublicationKind::Receipt, &receipt_handoff).unwrap(),
+        receipt_signer,
+        vec!["wss://relay.example.com".parse().unwrap()],
+        restored_receipt_relay.clone(),
+    )
+    .unwrap();
+    assert!(restored_receipts.run_one().await.unwrap());
+    assert_eq!(restored_receipt_relay.0.lock().unwrap()[0].id, receipt.id);
+    restore_db.close().await;
 }
