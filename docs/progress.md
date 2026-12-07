@@ -15,7 +15,8 @@
 - [ ] lg1 owner acknowledgment, target information and baseline.
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
 - [x] Rust claim preparation, NUT-20 signing, BOLT11 validation and recovery proof verification exercised against disposable patched Nutshell.
-- [ ] CAS-specific adapter agreement. [Proposed contract](mint-interface.md)
+- [x] LNURL socket routing, authenticated claimant client and lost-response recovery verified with disposable adapters. [Private interface](private-api.md)
+- [ ] CAS-specific HOME adapter agreement and staging. [Proposed contract](mint-interface.md)
 - [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.
 - [x] Payment journal, route freezing, late settlement, issuance leases and encrypted proof outbox verified against disposable PostgreSQL. [Payment state](payment-state.md)

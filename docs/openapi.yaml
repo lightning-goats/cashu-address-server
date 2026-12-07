@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cashu Address Server
   version: 0.1.0
-  description: Enrollment interface for an isolated environment. Enrollment is disabled by default.
+  description: Enrollment and LNURL-pay interfaces. Payment forwarding and enrollment are disabled by default.
 paths:
   /healthz:
     get:
@@ -10,6 +10,42 @@ paths:
       responses:
         "204":
           description: The HTTP process responds
+  /.well-known/lnurlp/{name}:
+    get:
+      summary: Discover a personal payment address
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+      responses:
+        "200":
+          description: LUD-06 payRequest metadata or an LNURL error for an unknown address
+        "404":
+          description: Payment routes disabled
+  /lnurlp/{name}/callback:
+    get:
+      summary: Request an invoice for a personal payment
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+        - in: query
+          name: amount
+          required: true
+          schema:
+            type: integer
+            minimum: 1000
+            multipleOf: 1000
+        - in: query
+          name: nostr
+          schema:
+            type: string
+            maxLength: 8192
+        - in: query
+          name: lnurl
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verified invoice with pr and routes, or an LNURL error
+        "404":
+          description: Payment routes disabled
   /api/v1/account/challenge:
     post:
       summary: Allocate a short-lived enrollment challenge
@@ -89,6 +125,15 @@ paths:
         "503":
           description: Enrollment unavailable
 components:
+  parameters:
+    AddressName:
+      in: path
+      name: name
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$'
+        maxLength: 63
   securitySchemes:
     Nostr:
       type: apiKey
