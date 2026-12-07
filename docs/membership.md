@@ -56,8 +56,11 @@ this service's own operation namespace.
 
 The catalog uses fixed sats. Fiat pricing and exchange-rate quotes are outside
 this catalog. Before activation, verify terms, public availability and merchant
-settlement end to end for both rails. The application fixture uses a synthetic
-merchant. The operator must provision and verify the actual adapter separately.
+settlement end to end for both rails. The disposable PostgreSQL suite runs the
+signed checkout with `cas_member` and checks that this role cannot read personal
+invoices or issued proofs. Synthetic merchant responses exercise Lightning
+settlement, Cashu redemption, duplicate rejection and renewal. Provision and
+verify the actual adapter before activation.
 
 ## Stage and pause
 

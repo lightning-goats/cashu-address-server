@@ -8,6 +8,7 @@ on:
       - examples/issuance_fixture.rs
       - tests/enrollment.rs
       - tests/native_mint.rs
+      - tests/support/roles.rs
       - src/enrollment.rs
       - src/web.rs
       - src/request.rs

@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use url::Url;
 
+#[path = "support/roles.rs"]
+mod roles;
+
 const LOCKED: &str = include_str!("fixtures/android-locked.txt");
 
 fn now() -> u64 {
@@ -2097,11 +2100,22 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
         }
     }
 
+    let packaged_roles = roles::apply_role_grants(&pool);
+    let merchant_db = roles::role_pool(&pool, "cas_member").await;
+    let web_db = roles::role_pool(&pool, "cas_web").await;
+    if packaged_roles {
+        roles::assert_denied(&merchant_db, "SELECT invoice FROM personal_payment").await;
+        roles::assert_denied(
+            &merchant_db,
+            "SELECT encrypted_proofs FROM personal_issuance",
+        )
+        .await;
+    }
     let account = signer(31);
     let other = signer(32);
     let mut free = String::new();
     for user in [account, other] {
-        let enrollment = service(pool.clone());
+        let enrollment = service(web_db.clone());
         let sign_url = enrollment.start_challenge().await.unwrap();
         let body = form(0, true);
         let auth = authorization(&user, &sign_url, "POST", &body, now(), false);
@@ -2129,7 +2143,7 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
     let build = |admission_enabled| {
         Arc::new(
             MemberService::new(
-                pool.clone(),
+                merchant_db.clone(),
                 "https://addresses.example.com/".parse().unwrap(),
                 provider.clone(),
                 Catalog {
@@ -2171,7 +2185,7 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
          VALUES ($1,'addresses.example.com',false,true,'','','')",
     ).bind(owner.as_slice()).execute(&pool).await.unwrap();
     let profiles = cashu_address_server::profile::router(
-        pool.clone(),
+        web_db,
         "https://addresses.example.com/".parse().unwrap(),
         Default::default(),
     )
@@ -2729,13 +2743,31 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     }
 
     const DOMAIN: &str = "campaign.example.net";
+    let packaged_roles = roles::apply_role_grants(&pool);
+    let web_db = roles::role_pool(&pool, "cas_web").await;
+    let organization_db = roles::role_pool(&pool, "cas_organization").await;
+    let automation_db = roles::role_pool(&pool, "cas_organization_automation").await;
+    let claimant_db = roles::role_pool(&pool, "cas_claimant").await;
+    if packaged_roles {
+        roles::assert_denied(
+            &organization_db,
+            "SELECT encrypted_request FROM wallet_route",
+        )
+        .await;
+        roles::assert_denied(&automation_db, "SELECT invoice FROM personal_payment").await;
+        roles::assert_denied(
+            &automation_db,
+            "UPDATE organization_settlement_event SET amount_sat = 0",
+        )
+        .await;
+    }
     let owner = signer(41);
     let admin = signer(42);
     let recipient = signer(43);
     let second = signer(44);
     let hostname = |key: Keypair| key.x_only_public_key().0.to_string();
     for account in [owner, admin, recipient, second] {
-        let e = service(pool.clone());
+        let e = service(web_db.clone());
         let url = e.start_challenge().await.unwrap();
         let body = form(0, false);
         let signed = authorization(&account, &url, "POST", &body, now(), false);
@@ -2746,7 +2778,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     let dns = Dns::default();
     let org = Arc::new(
         Organization::new(
-            pool.clone(),
+            organization_db,
             "https://addresses.example.com/".parse().unwrap(),
             dns.clone(),
         )
@@ -2917,27 +2949,30 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         StatusCode::OK
     );
 
-    let custom = Arc::new(
-        Enrollment::new(
-            pool.clone(),
-            format!("https://{DOMAIN}/").parse().unwrap(),
-            "https://mint.example.com/".parse().unwrap(),
-            vec!["wss://relay.example.com".parse().unwrap()],
-            "fixture-organization".into(),
-            &[17; 32],
+    let custom = |db| {
+        Arc::new(
+            Enrollment::new(
+                db,
+                format!("https://{DOMAIN}/").parse().unwrap(),
+                "https://mint.example.com/".parse().unwrap(),
+                vec!["wss://relay.example.com".parse().unwrap()],
+                "fixture-organization".into(),
+                &[17; 32],
+            )
+            .unwrap()
+            .for_organization(),
         )
-        .unwrap()
-        .for_organization(),
-    );
+    };
+    let custom_web = custom(web_db);
     for (actor, expected) in [
         (admin, None),
         (recipient, Some("alice")),
         (second, Some("bob")),
     ] {
-        let target = custom.start_challenge().await.unwrap();
+        let target = custom_web.start_challenge().await.unwrap();
         let body = form(0, false);
         let signed = authorization(&actor, &target, "POST", &body, now(), false);
-        let result = custom
+        let result = custom_web
             .apply_route(&challenge(&target), &signed, &body, now())
             .await;
         match expected {
@@ -2951,8 +2986,8 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     }
 
     let store = PaymentStore::new(
-        pool.clone(),
-        custom,
+        claimant_db.clone(),
+        custom(claimant_db),
         "organization-fixture".into(),
         &[19; 32],
     )
@@ -3041,7 +3076,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     assert!(listed["tokens"][0].get("token").is_none());
     let automation = organization::automation::router(Arc::new(
         Automation::new(
-            pool.clone(),
+            automation_db,
             &"https://addresses.example.com/".parse().unwrap(),
         )
         .unwrap(),
