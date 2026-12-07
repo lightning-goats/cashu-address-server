@@ -42,6 +42,7 @@ const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
 
+#[derive(Clone)]
 struct FixtureProofStatus(reqwest::Client);
 
 impl ProofStatus for FixtureProofStatus {
@@ -139,7 +140,7 @@ async fn signed_post(
     challenge: reqwest::RequestBuilder,
     body: String,
 ) -> Value {
-    let response = signed_post_response(client, edge, owner, challenge, body).await;
+    let response = signed_post_response(client, edge, owner, challenge, body, None).await;
     let status = response.status();
     let body = response.json::<Value>().await.unwrap();
     assert!(status.is_success(), "{status}: {body}");
@@ -152,34 +153,39 @@ async fn signed_post_response(
     owner: &Keys,
     challenge: reqwest::RequestBuilder,
     body: String,
+    transport: Option<&Keys>,
 ) -> reqwest::Response {
     let challenge = json_response(challenge).await;
     let signed_url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
     assert_eq!(signed_url.host_str(), Some("addresses.example.com"));
     let digest = hex::encode(Sha256::digest(body.as_bytes()));
-    let auth = event(
-        owner,
-        Kind::HttpAuth,
-        &[
-            &["u", signed_url.as_str()],
-            &["method", "POST"],
-            &["payload", &digest],
-        ],
-    );
+    let authorization = |keys| {
+        let auth = event(
+            keys,
+            Kind::HttpAuth,
+            &[
+                &["u", signed_url.as_str()],
+                &["method", "POST"],
+                &["payload", &digest],
+            ],
+        );
+        format!(
+            "Nostr {}",
+            STANDARD.encode(serde_json::to_vec(&auth).unwrap())
+        )
+    };
     let endpoint = format!(
         "{edge}{}?{}",
         signed_url.path(),
         signed_url.query().unwrap()
     );
-    client
+    let mut request = client
         .post(endpoint)
-        .header(
-            "Authorization",
-            format!(
-                "Nostr {}",
-                STANDARD.encode(serde_json::to_vec(&auth).unwrap())
-            ),
-        )
+        .header("Authorization", authorization(owner));
+    if let Some(transport) = transport {
+        request = request.header("x-cas-transport-authorization", authorization(transport));
+    }
+    request
         .header("Content-Type", "application/json")
         .body(body)
         .send()
@@ -187,15 +193,7 @@ async fn signed_post_response(
         .unwrap()
 }
 
-async fn set_wallet_route(
-    client: &reqwest::Client,
-    edge: &str,
-    owner: &Keys,
-    transport: &Keys,
-    spending: &SecretKey,
-    request_id: &str,
-    expected_version: i64,
-) -> String {
+fn wallet_request(transport: &Keys, spending: &SecretKey, request_id: &str) -> String {
     let mut profile = vec![0, 32];
     profile.extend(hex::decode(transport.public_key().to_hex()).unwrap());
     profile.extend([1, u8::try_from(RELAY.len()).unwrap()]);
@@ -213,8 +211,20 @@ async fn set_wallet_route(
         &mut request,
     )
     .unwrap();
+    format!("creqA{}", URL_SAFE_NO_PAD.encode(request))
+}
+
+async fn set_wallet_route(
+    client: &reqwest::Client,
+    edge: &str,
+    owner: &Keys,
+    transport: &Keys,
+    spending: &SecretKey,
+    request_id: &str,
+    expected_version: i64,
+) -> String {
     let body = json!({
-        "wallet_request":format!("creqA{}", URL_SAFE_NO_PAD.encode(request)),
+        "wallet_request":wallet_request(transport, spending, request_id),
         "expected_version":expected_version, "disclose_direct_request":false,
         "profile":{"visible":true,"publish_nip05":false,"display_name":"Fixture recipient","about":"","website":""},
     })
@@ -262,6 +272,7 @@ async fn export_payment(
             .post(format!("{edge}/api/v1/inbox/challenge"))
             .json(&json!({"action":"export"})),
         json!({"operation":operation}).to_string(),
+        None,
     )
     .await
 }
@@ -414,18 +425,20 @@ async fn native_application_against_disposable_mint() {
     let edge_listener = UnixListener::bind(root.join("edge.sock")).unwrap();
     let inbox_path = root.join("inbox.sock");
     let inbox_listener = UnixListener::bind(&inbox_path).unwrap();
-    let inbox = Inbox::router(
+    let proof_status = FixtureProofStatus(
+        reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(root.join("mint.sock"))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap(),
+    );
+    let inbox = Inbox::router_with_retarget(
         pool.clone(),
         ORIGIN.parse().unwrap(),
         PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
-        FixtureProofStatus(
-            reqwest::Client::builder()
-                .no_proxy()
-                .unix_socket(root.join("mint.sock"))
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
-        ),
+        proof_status.clone(),
+        configured_relays.clone(),
     )
     .unwrap();
     let inbox_task = tokio::spawn(async move { axum::serve(inbox_listener, inbox).await.unwrap() });
@@ -1046,7 +1059,62 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(partial_export.status(), reqwest::StatusCode::OK);
     let remaining_export = exported_proofs(&partial_export.json().await.unwrap(), 18);
     assert_eq!(remaining_export, remaining);
-    redeem_export(root, &remaining_export, &spending[1], &spending[0], 17);
+    let recovered_transport = Keys::generate();
+    let existing_gifts = delivered.received.lock().unwrap().clone();
+    for gift in existing_gifts {
+        assert!(
+            nip59::extract_rumor(&recovered_transport, &gift)
+                .await
+                .is_err()
+        );
+    }
+    let retarget_client = fixture_client("127.0.0.7");
+    let retarget = signed_post_response(
+        &retarget_client,
+        &edge,
+        &owners[1],
+        retarget_client
+            .post(format!("{edge}/api/v1/inbox/challenge"))
+            .json(&json!({"action":"retarget"})),
+        json!({"operation":operation,
+            "wallet_request":wallet_request(&recovered_transport, &spending[1], "new-device")})
+        .to_string(),
+        Some(&recovered_transport),
+    )
+    .await;
+    assert_eq!(retarget.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        retarget.json::<Value>().await.unwrap()["refresh_scheduled"],
+        true
+    );
+    assert!(!delivery.run_one().await.unwrap());
+    for _ in &invoices {
+        if !delivery.observe_one(&proof_status).await.unwrap() {
+            break;
+        }
+    }
+    assert!(delivery.run_one().await.unwrap());
+    assert!(!delivery.run_one().await.unwrap());
+    let recovered = delivered.received.lock().unwrap().last().unwrap().clone();
+    assert!(received_ids.insert(recovered.id));
+    assert!(
+        nip59::extract_rumor(&transports[1], &recovered)
+            .await
+            .is_err()
+    );
+    let gift = nip59::extract_rumor(&recovered_transport, &recovered)
+        .await
+        .unwrap();
+    assert_eq!(gift.sender, delivery_signer.public_key());
+    let payload: Value = serde_json::from_str(&gift.rumor.content).unwrap();
+    assert_eq!(payload["id"], ids[1]);
+    assert_eq!(payload["mint"], MINT);
+    let retargeted = payload["proofs"].as_array().unwrap();
+    assert_eq!(*retargeted, remaining_export);
+    redeem_export(root, retargeted, &spending[1], &spending[0], 17);
+    println!(
+        "The owner and replacement transport signed a recovery request. The new inbox received only the mint-confirmed unspent proofs with their original spending lock and request ID."
+    );
     assert_eq!(
         export_payment(&recovery_client, &edge, &owners[1], operation)
             .await
