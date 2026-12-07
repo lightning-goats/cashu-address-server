@@ -19,12 +19,19 @@ use serde::{Deserialize, Serialize};
 use crate::enrollment::{Enrollment, EnrollmentError, RegisteredAddress};
 
 pub fn router(enrollment: Option<Arc<Enrollment>>) -> Router {
-    let root = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT }));
+    let root = crate::site::router().route("/healthz", get(|| async { StatusCode::NO_CONTENT }));
     if let Some(enrollment) = enrollment {
         let routes = Router::new()
             .route("/api/v1/account/challenge", post(start))
             .route("/api/v1/account/route", post(apply))
-            .layer(DefaultBodyLimit::max(10_240))
+            .route("/api/v1/account/preview", post(preview))
+            .route("/api/v1/account/profile-suggestion", post(suggest))
+            .route(
+                "/api/v1/account/settings/challenge",
+                post(settings_challenge),
+            )
+            .route(crate::enrollment::SETTINGS_PATH, post(settings))
+            .layer(DefaultBodyLimit::max(16_384))
             .layer(middleware::map_response(private))
             .with_state(enrollment);
         root.merge(routes)
@@ -57,6 +64,74 @@ async fn start(State(enrollment): State<Arc<Enrollment>>) -> Response {
     result_response(result)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WalletPreview {
+    wallet_request: String,
+}
+
+async fn preview(
+    State(enrollment): State<Arc<Enrollment>>,
+    Json(input): Json<WalletPreview>,
+) -> Response {
+    result_response(
+        enrollment
+            .preview_wallet(&input.wallet_request)
+            .map(|fingerprint| serde_json::json!({"fingerprint": fingerprint})),
+    )
+}
+
+async fn suggest(body: Bytes) -> Response {
+    result_response(crate::profile::suggest(&body).map_err(|_| EnrollmentError::Request))
+}
+
+async fn settings_challenge(State(enrollment): State<Arc<Enrollment>>) -> Response {
+    result_response(enrollment.settings_challenge().await.map(|url| Challenge {
+        sign_url: url.into(),
+    }))
+}
+
+async fn settings(
+    State(enrollment): State<Arc<Enrollment>>,
+    OriginalUri(uri): OriginalUri,
+    Query(query): Query<ChallengeQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let auth = signed_headers(&uri, &query, &headers);
+    result_response(match auth {
+        Ok((header, now)) => {
+            enrollment
+                .current_settings(&query.challenge, header, &body, now)
+                .await
+        }
+        Err(error) => Err(error),
+    })
+}
+
+fn signed_headers<'a>(
+    uri: &axum::http::Uri,
+    query: &ChallengeQuery,
+    headers: &'a HeaderMap,
+) -> Result<(&'a str, u64), EnrollmentError> {
+    if uri.query() != Some(format!("challenge={}", query.challenge).as_str()) {
+        return Err(EnrollmentError::Authorization);
+    }
+    let mut credentials = headers.get_all(header::AUTHORIZATION).iter();
+    let authorization = credentials
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .ok_or(EnrollmentError::Authorization)?;
+    if credentials.next().is_some() {
+        return Err(EnrollmentError::Authorization);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| EnrollmentError::Storage)?
+        .as_secs();
+    Ok((authorization, now))
+}
+
 async fn apply(
     State(enrollment): State<Arc<Enrollment>>,
     OriginalUri(uri): OriginalUri,
@@ -64,21 +139,12 @@ async fn apply(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    if uri.query() != Some(format!("challenge={}", query.challenge).as_str()) {
-        return error(EnrollmentError::Authorization);
-    }
-    let mut credentials = headers.get_all(header::AUTHORIZATION).iter();
-    let Some(authorization) = credentials.next().and_then(|value| value.to_str().ok()) else {
-        return error(EnrollmentError::Authorization);
-    };
-    if credentials.next().is_some() {
-        return error(EnrollmentError::Authorization);
-    }
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return error(EnrollmentError::Storage);
+    let (authorization, now) = match signed_headers(&uri, &query, &headers) {
+        Ok(auth) => auth,
+        Err(reason) => return error(reason),
     };
     let result = enrollment
-        .apply_route(&query.challenge, authorization, &bytes, now.as_secs())
+        .apply_route(&query.challenge, authorization, &bytes, now)
         .await
         .map(
             |RegisteredAddress {

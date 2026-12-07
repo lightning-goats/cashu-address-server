@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cashu Address</title>
+  <link rel="stylesheet" href="/cas/assets/site.css">
+  <script defer src="/cas/assets/qrcode.js"></script>
+  <script defer src="/cas/assets/jsQR.js"></script>
+  <script defer src="/cas/assets/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/cas">Cashu Address</a>
+    <nav aria-label="Main">
+      <a href="/cas/setup">Set up</a>
+      <a href="/cas/inbox">Inbox</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="home" hidden>
+      <h1>One address for incoming payments</h1>
+      <p class="lead">Share a Lightning address and receive locked ecash in your Cashu wallet, even when your phone is offline.</p>
+      <div class="actions"><a class="button primary" href="/cas/setup">Set up my address</a><a class="button" href="/cas/inbox">Open inbox</a></div>
+    </section>
+
+    <section id="setup" hidden>
+      <h1>Set up your address</h1>
+      <p class="lead">Add the payment mint in Cashu Wallet and enable automatic receipt. In <strong>Settings → Locked Ecash → Receive Locked Ecash</strong>, create an amountless request.</p>
+      <form id="route-form">
+        <label for="wallet-request">Locked wallet request</label>
+        <textarea id="wallet-request" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off" placeholder="creqA…"></textarea>
+        <div class="actions">
+          <label class="button file" for="qr-file">Scan or open QR image</label>
+          <input id="qr-file" class="file-input" type="file" accept="image/*" capture="environment">
+          <button id="read-settings" type="button">Load existing settings</button>
+          <button id="preview-route" type="button">Preview wallet</button>
+        </div>
+        <section id="fingerprint" class="callout" hidden>
+          <p>Spending key fingerprint <strong id="fingerprint-value"></strong></p>
+          <p class="muted">Signing authorizes this route. Check receipt in your wallet before sharing the address. A new route applies to future invoices.</p>
+        </section>
+
+        <fieldset>
+          <legend>Public profile</legend>
+          <label class="checkbox"><input type="checkbox" id="show-page"> Publish a payment page</label>
+          <label class="checkbox"><input type="checkbox" id="direct-request"> Include my direct Cashu request and its receiving details</label>
+          <label class="checkbox"><input type="checkbox" id="publish-nip05"> Publish a Nostr address lookup</label>
+          <details>
+            <summary>Profile details</summary>
+            <label for="display-name">Display name</label>
+            <input id="display-name" maxlength="120" autocomplete="off">
+            <label for="about">About</label>
+            <textarea id="about" rows="2" maxlength="1000"></textarea>
+            <label for="website">Website (HTTPS)</label>
+            <input id="website" type="url" maxlength="512" inputmode="url">
+            <label for="kind0">Import from a signed Nostr profile event</label>
+            <textarea id="kind0" rows="2" maxlength="16384" spellcheck="false" placeholder="Optional kind 0 event JSON"></textarea>
+            <button id="import-profile" type="button">Preview profile details</button>
+          </details>
+        </fieldset>
+        <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
+      </form>
+      <section id="route-result" class="callout" hidden>
+        <h2>Your Lightning address</h2>
+        <p id="saved-address" class="code"></p>
+        <div class="actions"><button id="copy-address" type="button">Copy address</button><a id="open-payment" class="button" hidden>Open payment page</a></div>
+      </section>
+    </section>
+
+    <section id="inbox" hidden>
+      <h1>Payment inbox</h1>
+      <p class="lead">Sign in with the Nostr key you used to set up the address. Exported ecash requires the original wallet spending key.</p>
+      <div class="actions"><button id="load-inbox" class="primary" type="button">Sign to view payments</button><button id="next-page" type="button" hidden>Next page</button></div>
+      <ul id="payment-list" aria-label="Incoming payments"></ul>
+      <section id="export-result" class="callout" hidden>
+        <h2>Wallet recovery token</h2>
+        <p>Only proofs confirmed unspent at export are included. Import with the original wallet key.</p>
+        <textarea id="export-token" aria-label="Cashu recovery token" readonly rows="4" spellcheck="false"></textarea>
+        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="hide-token" type="button">Clear token</button></div>
+        <canvas id="token-qr" role="img" aria-label="Cashu recovery token QR" hidden></canvas>
+      </section>
+    </section>
+
+    <section id="payment" hidden>
+      <h1 id="payment-name">Payment page</h1>
+      <p id="payment-about" class="lead"></p>
+      <a id="payment-website" rel="noopener noreferrer" hidden>Recipient website</a>
+      <div id="payment-options" hidden>
+        <section class="callout">
+          <h2>Lightning</h2>
+          <p id="payment-address" class="code"></p>
+          <canvas id="lightning-qr" role="img" aria-label="LNURL-pay QR"></canvas>
+          <div class="actions"><a id="lightning-link" class="button primary">Open Lightning wallet</a><button id="copy-lightning">Copy address</button><button id="copy-lnurl">Copy LNURL</button></div>
+        </section>
+        <section id="cashu-option" class="callout" hidden>
+          <h2>Direct Cashu</h2>
+          <p>Pay the wallet directly with compatible Cashu ecash. These payments may bypass this site's inbox.</p>
+          <canvas id="cashu-qr" role="img" aria-label="Direct locked Cashu request QR"></canvas>
+          <button id="copy-cashu">Copy wallet request</button>
+        </section>
+      </div>
+    </section>
+
+    <section id="signer-panel" class="callout" hidden>
+      <h2>Approve in your Android signer</h2>
+      <p>Open your signer, approve the event, then paste the signed event JSON returned to your clipboard. Keep this tab open.</p>
+      <a id="mobile-signer" class="button">Open Android signer</a>
+      <label for="signed-result">Signed event JSON</label>
+      <textarea id="signed-result" rows="2" spellcheck="false" autocomplete="off"></textarea>
+      <div class="actions"><button id="submit-signed" class="primary" type="button">Continue</button><button id="cancel-sign" type="button">Cancel</button></div>
+    </section>
+    <p id="status" role="status" aria-live="polite" tabindex="-1"></p>
+  </main>
+</body>
+</html>

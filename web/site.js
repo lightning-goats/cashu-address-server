@@ -1,0 +1,342 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+let routeVersion = 0;
+let routePreview = "";
+let nextBefore = null;
+let pendingSigner = null;
+let busy = false;
+
+function notice(text, error = false) {
+    byId("status").textContent = text;
+    byId("status").dataset.error = String(error);
+}
+
+async function run(action) {
+    if (busy) return;
+    busy = true;
+    notice("");
+    try {
+        await action();
+    } catch (error) {
+        notice(error.message || "The request could not be completed.", true);
+        byId("status").focus();
+    } finally {
+        busy = false;
+    }
+}
+
+async function result(response) {
+    if (!response.ok) {
+        let message = "Service unavailable. Try again shortly.";
+        if (response.status === 404) message = "This service or address is unavailable.";
+        try {
+            const body = await response.json();
+            if (typeof body.error === "string") message = body.error;
+        } catch (_) {}
+        throw new Error(message);
+    }
+    return response.json();
+}
+
+function post(path, body) {
+    return fetch(path, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body,
+        cache: "no-store", referrerPolicy: "no-referrer",
+    }).then(result);
+}
+
+async function sign(path, challengePath, challengeInput, payload) {
+    const {sign_url: challenge} = await post(challengePath, JSON.stringify(challengeInput));
+    const url = new URL(challenge);
+    if (url.origin !== window.location.origin || url.pathname !== path || !url.searchParams.has("challenge")) {
+        throw new Error("The server returned an invalid signing challenge.");
+    }
+    const body = JSON.stringify(payload);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+    const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const unsigned = {
+        created_at: Math.floor(Date.now() / 1000), kind: 27235, content: "",
+        tags: [["u", url.href], ["method", "POST"], ["payload", hex]],
+    };
+    const signed = window.nostr?.signEvent
+        ? await window.nostr.signEvent(unsigned) : await mobileSign(unsigned);
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(signed))));
+    return fetch(url.href, {
+        method: "POST", body, cache: "no-store", referrerPolicy: "no-referrer",
+        headers: {"Content-Type": "application/json", "Authorization": "Nostr " + encoded},
+    }).then(result);
+}
+
+function mobileSign(unsigned) {
+    return new Promise((resolve, reject) => {
+        const uri = "nostrsigner:" + encodeURIComponent(JSON.stringify(unsigned))
+            + "?type=sign_event&returnType=event&compressionType=none";
+        byId("mobile-signer").href = uri;
+        byId("signer-panel").hidden = false;
+        byId("mobile-signer").focus();
+        const timer = setTimeout(() => {
+            clearSigner();
+            reject(new Error("The signing challenge expired. Start again."));
+        }, 100000);
+        pendingSigner = {resolve, reject, timer};
+    });
+}
+
+function clearSigner() {
+    if (pendingSigner) clearTimeout(pendingSigner.timer);
+    pendingSigner = null;
+    byId("signed-result").value = "";
+    byId("signer-panel").hidden = true;
+    byId("mobile-signer").removeAttribute("href");
+}
+
+byId("submit-signed").addEventListener("click", () => {
+    if (!pendingSigner) return;
+    try {
+        const input = JSON.parse(byId("signed-result").value);
+        const signed = typeof input.event === "string" ? JSON.parse(input.event) : input.event || input;
+        if (signed.kind !== 27235 || typeof signed.sig !== "string") throw new Error();
+        const {resolve} = pendingSigner;
+        clearSigner();
+        resolve(signed);
+    } catch (_) {
+        notice("Paste the complete signed event JSON.", true);
+    }
+});
+
+byId("cancel-sign").addEventListener("click", () => {
+    if (!pendingSigner) return;
+    const {reject} = pendingSigner;
+    clearSigner();
+    reject(new Error("Signing canceled."));
+});
+
+function showAddress(address, visible) {
+    if (!address) return;
+    byId("route-result").hidden = false;
+    byId("saved-address").textContent = address;
+    byId("open-payment").href = "/@" + encodeURIComponent(address.split("@")[0]);
+    byId("open-payment").hidden = !visible;
+}
+
+byId("read-settings").addEventListener("click", () => run(async () => {
+    const saved = await sign("/api/v1/account/settings", "/api/v1/account/settings/challenge", {}, {});
+    routeVersion = saved.route_version;
+    byId("show-page").checked = saved.profile.visible;
+    byId("direct-request").checked = saved.disclose_direct_request;
+    byId("publish-nip05").checked = saved.profile.publish_nip05;
+    byId("display-name").value = saved.profile.display_name;
+    byId("about").value = saved.profile.about;
+    byId("website").value = saved.profile.website;
+    showAddress(saved.address, saved.profile.visible);
+    notice(saved.address ? "Settings loaded. Paste or scan the locked wallet request to confirm changes." : "No address yet. Preview your wallet to begin.");
+}));
+
+function invalidatePreview() {
+    routePreview = "";
+    byId("fingerprint").hidden = true;
+    byId("save-route").disabled = true;
+}
+byId("wallet-request").addEventListener("input", invalidatePreview);
+
+byId("qr-file").addEventListener("change", () => run(async () => {
+    const file = byId("qr-file").files[0];
+    byId("qr-file").value = "";
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) throw new Error("Choose an image under 12 MB.");
+    const image = await createImageBitmap(file);
+    try {
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, 1200 / Math.max(image.width, image.height));
+        canvas.width = Math.max(1, Math.floor(image.width * scale));
+        canvas.height = Math.max(1, Math.floor(image.height * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const scan = window.jsQR(pixels.data, pixels.width, pixels.height);
+        if (!scan || !/^(creqA|creqb)/i.test(scan.data) || scan.data.length > 8192) {
+            throw new Error("No locked Cashu request found. Try a sharper image or paste the request.");
+        }
+        invalidatePreview();
+        byId("wallet-request").value = scan.data;
+        notice("Wallet request scanned. Preview it to check the spending key.");
+    } finally {
+        image.close();
+    }
+}));
+
+byId("preview-route").addEventListener("click", () => run(async () => {
+    const request = byId("wallet-request").value.trim();
+    if (!/^(creqA|creqb)/i.test(request)) throw new Error("Paste an amountless Receive Locked Ecash request.");
+    const preview = await post("/api/v1/account/preview", JSON.stringify({wallet_request: request}));
+    if (request !== byId("wallet-request").value.trim()) return;
+    routePreview = request;
+    byId("fingerprint-value").textContent = preview.fingerprint;
+    byId("fingerprint").hidden = false;
+    byId("save-route").disabled = false;
+}));
+
+byId("import-profile").addEventListener("click", () => run(async () => {
+    const suggestion = await post("/api/v1/account/profile-suggestion", byId("kind0").value.trim());
+    byId("display-name").value = suggestion.display_name || suggestion.name || "";
+    byId("about").value = suggestion.about || "";
+    byId("website").value = suggestion.website || "";
+    notice("Profile fields loaded for review. Existing wallet and Nostr address settings were left as entered.");
+}));
+
+byId("route-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(async () => {
+        if (!routePreview || routePreview !== byId("wallet-request").value.trim()) {
+            throw new Error("Preview the wallet request before signing.");
+        }
+        const visible = byId("show-page").checked;
+        const data = {
+            wallet_request: routePreview, expected_version: routeVersion,
+            disclose_direct_request: visible && byId("direct-request").checked,
+            profile: {
+                visible, publish_nip05: byId("publish-nip05").checked,
+                display_name: byId("display-name").value, about: byId("about").value,
+                website: byId("website").value,
+            },
+        };
+        const saved = await sign("/api/v1/account/route", "/api/v1/account/challenge", {}, data);
+        routeVersion = saved.route_version;
+        showAddress(saved.address, visible);
+        invalidatePreview();
+        byId("wallet-request").value = "";
+        notice("Address saved.");
+    });
+});
+
+function qr(canvas, text) {
+    const encoded = window.qrcode(0, "M");
+    encoded.addData(text);
+    encoded.make();
+    const dots = encoded.getModuleCount();
+    const scale = 5;
+    canvas.width = canvas.height = (dots + 8) * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000";
+    for (let row = 0; row < dots; row++) {
+        for (let column = 0; column < dots; column++) {
+            if (encoded.isDark(row, column)) ctx.fillRect((column + 4) * scale, (row + 4) * scale, scale, scale);
+        }
+    }
+}
+function clearExport() {
+    byId("export-result").hidden = true;
+    byId("export-token").value = "";
+    const canvas = byId("token-qr");
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+    canvas.hidden = true;
+}
+byId("hide-token").addEventListener("click", clearExport);
+window.addEventListener("pagehide", clearExport);
+byId("show-token-qr").addEventListener("click", () => run(async () => {
+    try {
+        qr(byId("token-qr"), byId("export-token").value);
+        byId("token-qr").hidden = false;
+    } catch (_) {
+        throw new Error("The token is too large for one QR code. Copy the token text instead.");
+    }
+}));
+
+function inboxRequest(action, body) {
+    const suffix = action === "list" ? "" : "/" + action;
+    return sign("/api/v1/inbox" + suffix, "/api/v1/inbox/challenge", {action}, body);
+}
+
+async function showInbox(before) {
+    clearExport();
+    const data = await inboxRequest("list", before ? {before} : {});
+    const list = byId("payment-list");
+    list.replaceChildren();
+    nextBefore = data.next_before;
+    byId("next-page").hidden = !nextBefore;
+    if (!data.payments.length) notice("No incoming payments.");
+    for (const payment of data.payments) {
+        const item = document.createElement("li");
+        const amount = document.createElement("strong");
+        amount.textContent = `${payment.amount_msat / 1000} sats`;
+        const status = document.createElement("p");
+        const received = payment.issued ? "Ecash issued" : payment.paid ? "Lightning payment received" : "Awaiting Lightning payment";
+        status.textContent = received + " · " + new Date(payment.created_unix * 1000).toLocaleString();
+        item.append(amount, status);
+        if (payment.issued) {
+            const delivery = document.createElement("p");
+            const last = payment.last_sent_unix ? new Date(payment.last_sent_unix * 1000).toLocaleString() : "No relay attempts yet";
+            delivery.textContent = `${(payment.proof_state || "unknown").replaceAll("_", " ")} · ${payment.relay_acknowledgments} relay ACKs · ${last}`;
+            item.append(delivery);
+            const actions = document.createElement("div");
+            actions.className = "actions";
+            const recover = document.createElement("button");
+            recover.textContent = "Export unspent ecash";
+            recover.onclick = () => run(async () => {
+                clearExport();
+                const data = await inboxRequest("export", {operation: payment.operation});
+                byId("export-token").value = data.token;
+                byId("export-result").hidden = false;
+                byId("export-token").focus();
+            });
+            const retry = document.createElement("button");
+            retry.textContent = "Retry wallet delivery";
+            retry.onclick = () => run(async () => {
+                const data = await inboxRequest("retry", {operation: payment.operation});
+                notice(data.refresh_scheduled ? "Delivery retry scheduled." : "No additional retry was scheduled.");
+            });
+            actions.append(recover, retry);
+            item.append(actions);
+        }
+        list.append(item);
+    }
+}
+byId("load-inbox").onclick = () => run(() => showInbox(null));
+byId("next-page").onclick = () => run(() => showInbox(nextBefore));
+
+function copy(id, text) {
+    byId(id).onclick = () => run(async () => {
+        await navigator.clipboard.writeText(text());
+        notice("Copied.");
+    });
+}
+copy("copy-address", () => byId("saved-address").textContent);
+copy("copy-token", () => byId("export-token").value);
+
+async function showPayment(name) {
+    const response = await fetch("/api/v1/address/" + encodeURIComponent(name), {cache: "no-store"});
+    const data = await result(response);
+    byId("payment-name").textContent = data.display_name || data.address;
+    byId("payment-about").textContent = data.about;
+    if (data.website && new URL(data.website).protocol === "https:") {
+        byId("payment-website").href = data.website;
+        byId("payment-website").hidden = false;
+    }
+    byId("payment-address").textContent = data.address;
+    byId("lightning-link").href = "lightning:" + data.lnurl;
+    qr(byId("lightning-qr"), data.lnurl);
+    copy("copy-lightning", () => data.address);
+    copy("copy-lnurl", () => data.lnurl);
+    byId("payment-options").hidden = false;
+    if (data.direct_request) {
+        try {
+            qr(byId("cashu-qr"), data.direct_request);
+        } catch (_) {
+            byId("cashu-qr").hidden = true;
+        }
+        copy("copy-cashu", () => data.direct_request);
+        byId("cashu-option").hidden = false;
+    }
+}
+
+const path = window.location.pathname;
+if (path.startsWith("/@")) {
+    byId("payment").hidden = false;
+    run(() => showPayment(decodeURIComponent(path.slice(2))));
+} else {
+    const section = path === "/cas/setup" ? "setup" : path === "/cas/inbox" ? "inbox" : "home";
+    byId(section).hidden = false;
+}
