@@ -3,7 +3,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member;
+GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member, cas_webhook;
 GRANT SELECT ON cas_operator_summary TO cas_metrics;
 GRANT SELECT ON payable_address TO cas_web, cas_claimant;
 GRANT SELECT (pubkey, suspended_at) ON account TO cas_member;
@@ -14,6 +14,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON membership_name_hold TO cas_member;
 GRANT SELECT, INSERT, UPDATE ON membership_preferences, creator_overlay TO cas_member;
 GRANT SELECT, INSERT ON creator_campaign TO cas_member;
 GRANT SELECT ON creator_daily_totals TO cas_member;
+GRANT SELECT (id, domain, campaign, owner, destination, share_amount, revoked_at, overflow_count),
+    INSERT (id, domain, campaign, owner, destination, share_amount), UPDATE (revoked_at)
+    ON creator_webhook_subscription TO cas_member;
+GRANT SELECT ON creator_webhook_queue_summary TO cas_member;
+GRANT SELECT ON creator_webhook_worker_targets TO cas_webhook;
+GRANT SELECT ON creator_webhook_delivery TO cas_webhook;
+GRANT UPDATE (attempts, next_attempt_at, lease_token, lease_until, outcome, finished_at)
+    ON creator_webhook_delivery TO cas_webhook;
 
 GRANT INSERT ON account TO cas_web;
 GRANT SELECT (pubkey, suspended_at), UPDATE (created_at) ON account TO cas_web, cas_claimant;

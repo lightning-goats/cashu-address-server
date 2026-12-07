@@ -13,7 +13,7 @@ use cashu_address_server::{
     quote::{QuoteService, recover_record},
     recovery,
     relay::DirectRelay,
-    web,
+    web, webhook,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::UnixListener;
@@ -55,8 +55,15 @@ async fn run() -> Result<(), &'static str> {
         Some("report") => operator_report().await,
         Some("recover-record") => recovery_import().await,
         Some("membership") => membership_service().await,
+        Some("webhook") => webhook_sender().await,
+        Some("webhook-public-key") => {
+            let info = serde_json::to_string(&webhook_key()?.public_key())
+                .map_err(|_| "webhook public key unavailable")?;
+            println!("{info}");
+            Ok(())
+        }
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record or membership command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, webhook or webhook-public-key command",
         ),
     }
 }
@@ -290,6 +297,11 @@ async fn membership_service() -> Result<(), &'static str> {
     } else {
         service
     };
+    let service = if matches!(env::var("CAS_WEBHOOKS_ENABLED").as_deref(), Ok("yes")) {
+        service.with_webhooks(webhook_policy()?)
+    } else {
+        service
+    };
     let service = Arc::new(service);
     let listener = bind("CAS_MEMBERSHIP_ENDPOINT")?;
     let worker = service.clone();
@@ -311,6 +323,43 @@ async fn membership_service() -> Result<(), &'static str> {
         .map_err(|_| "membership HTTP listener failed");
     polling.abort();
     result
+}
+
+fn webhook_policy() -> Result<webhook::DestinationPolicy, &'static str> {
+    let hosts = env::var("CAS_WEBHOOK_ALLOWED_HOSTS")
+        .map_err(|_| "CAS_WEBHOOK_ALLOWED_HOSTS is required")?;
+    webhook::DestinationPolicy::new(&hosts).map_err(|_| "invalid webhook destination policy")
+}
+
+fn webhook_key() -> Result<webhook::SigningKey, &'static str> {
+    webhook::SigningKey::load_der(&credential("webhook-signing-key")?)
+        .map_err(|_| "invalid webhook signing credential")
+}
+
+async fn webhook_sender() -> Result<(), &'static str> {
+    if !matches!(env::var("CAS_WEBHOOKS_ENABLED").as_deref(), Ok("yes")) {
+        return Err("webhook sender disabled");
+    }
+    let sender = webhook::Sender::new(
+        database().await?,
+        webhook_policy()?,
+        webhook_key()?,
+        webhook::PublicHttps,
+    );
+    loop {
+        for _ in 0..4 {
+            let now = membership::unix_now().map_err(|_| "invalid webhook clock")?;
+            match sender.run_one(now).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    eprintln!("Webhook queue unavailable.");
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 fn membership_catalog(plan: membership::Plan) -> Result<membership::Catalog, &'static str> {

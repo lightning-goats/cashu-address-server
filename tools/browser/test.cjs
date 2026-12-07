@@ -102,9 +102,12 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.deepEqual(after.names, {"synthetic-legacy": directory.names["synthetic-legacy"]});
 
         let order;
+        let webhookScenario = false;
+        let webhookSubscription;
         const overlayToken = "ab".repeat(32);
         const fixtureActions = {
             open: "orders", status: "order-status", entitlement: "entitlement", alias: "alias",
+            webhooks: "webhooks", webhook: "webhook", webhook_revoke: "webhook-revoke",
         };
         await page.route(origin + "/api/v1/membership/**", async (route) => {
             const request = route.request();
@@ -130,7 +133,11 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
             }
             assert.match(request.headers().authorization, /^Nostr /);
             if (action === "entitlement") {
-                await route.fulfill({json: {member: null, aliases: [], recent_orders: []}});
+                const creator = webhookScenario ? {
+                    term: {active_until_unix: Math.floor(Date.now() / 1000) + 86400},
+                    creator_alias_limit: 2, campaigns: ["fixture-drive"], webhooks_enabled: true,
+                } : undefined;
+                await route.fulfill({json: {member: null, aliases: [], recent_orders: [], creator}});
             } else if (action === "orders") {
                 assert.equal(payload.rail, "cashu");
                 assert.equal(payload.alias, "fixture-member");
@@ -145,6 +152,19 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 assert.equal(payload.operation, order.operation);
                 await route.fulfill({json: {...order, checkout: null, alias_activated: true,
                     settled_unix: order.expires_unix - 60, granted_until_unix: order.expires_unix + 86400}});
+            } else if (action === "webhook") {
+                assert.deepEqual(payload, {
+                    campaign: "fixture-drive", destination: "https://events.example.com/settlements", share_amount: false,
+                });
+                webhookSubscription = {id: "00000000-0000-4000-8000-000000000001", ...payload,
+                    pending: 1, delivered: 2, exhausted: 0, overflow_count: 0};
+                await route.fulfill({json: {id: webhookSubscription.id}});
+            } else if (action === "webhooks") {
+                await route.fulfill({json: {enabled: true, subscriptions: webhookSubscription ? [webhookSubscription] : []}});
+            } else if (action === "webhook-revoke") {
+                assert.equal(payload.id, webhookSubscription.id);
+                webhookSubscription = undefined;
+                await route.fulfill({json: {revoked: true}});
             } else {
                 await route.abort();
             }
@@ -162,12 +182,22 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Sign to check status"}).click();
         await page.getByText(/Payment confirmed/).waitFor();
         assert.ok(await walletLink.isHidden());
+        webhookScenario = true;
+        await page.getByRole("button", {name: "Sign to view membership"}).click();
+        await page.getByRole("heading", {name: "Settlement webhooks"}).waitFor();
+        await page.getByLabel("HTTPS destination").fill("https://events.example.com/settlements");
+        await page.getByRole("button", {name: "Sign to save webhook"}).click();
+        await page.getByRole("status").filter({hasText: "Webhook saved"}).waitFor();
+        await page.getByRole("button", {name: "Sign to view deliveries"}).click();
+        await page.getByText(/1 pending · 2 delivered/).waitFor();
+        await page.getByRole("button", {name: "Revoke webhook"}).click();
+        await page.getByRole("status").filter({hasText: "Webhook revoked"}).waitFor();
         await page.goto(origin + "/cas/overlay#" + overlayToken);
         await page.getByText("45 / 200 sats", {exact: true}).waitFor();
         assert.equal(await page.locator("#overlay-progress").evaluate((progress) => progress.value), 45);
         assert.equal(new URL(page.url()).hash, "");
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox, Member checkout and the Creator overlay UI with synthetic responses.");
+        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox, Member checkout, Creator overlay and webhook settings with synthetic responses.");
     } finally {
         await browser.close();
     }

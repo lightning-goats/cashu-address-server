@@ -364,6 +364,9 @@ function showCreator(data) {
         return item;
     }));
     byId("creator-overlay-campaign").replaceChildren(...campaigns.map((name) => new Option(name, name)));
+    byId("creator-webhooks").hidden = campaigns.length === 0;
+    byId("webhook-form").hidden = !active || !data.webhooks_enabled || campaigns.length === 0;
+    byId("webhook-campaign").replaceChildren(...campaigns.map((name) => new Option(name, name)));
     byId("creator-overlay-links").replaceChildren(...(data.overlays || []).map((entry) => {
         const item = document.createElement("li");
         item.textContent = entry.campaign + " until " + memberDate(entry.expires_unix) + " ";
@@ -379,6 +382,46 @@ function showCreator(data) {
         return item;
     }));
 }
+
+async function showWebhooks() {
+    const {subscriptions} = await memberRequest("webhooks", "/webhooks", {});
+    const entries = subscriptions.map((subscription) => {
+        const item = document.createElement("li");
+        const description = document.createElement("p");
+        description.textContent = subscription.campaign + " · " + subscription.destination;
+        const counts = document.createElement("p");
+        counts.textContent = subscription.pending.toLocaleString() + " pending · "
+            + subscription.delivered.toLocaleString() + " delivered · " + subscription.exhausted.toLocaleString()
+            + " exhausted · " + subscription.overflow_count.toLocaleString() + " skipped at queue capacity";
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.textContent = "Revoke webhook";
+        revoke.onclick = () => run(async () => {
+            await memberRequest("webhook_revoke", "/webhook-revoke", {id: subscription.id});
+            item.remove();
+            notice("Webhook revoked.");
+        });
+        item.append(description, counts, revoke);
+        return item;
+    });
+    byId("webhook-subscriptions").replaceChildren(...entries);
+    if (entries.length === 0) notice("No active webhook subscriptions.");
+}
+
+byId("load-webhooks").onclick = () => run(showWebhooks);
+byId("webhook-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        await memberRequest("webhook", "/webhook", {
+            campaign: byId("webhook-campaign").value,
+            destination: byId("webhook-destination").value.trim(),
+            share_amount: byId("webhook-amount").checked,
+        });
+        byId("webhook-destination").value = "";
+        byId("webhook-amount").checked = false;
+        notice("Webhook saved. Sign to view its delivery status.");
+    });
+};
 
 function hideOverlayLink() {
     byId("creator-overlay-link").value = "";

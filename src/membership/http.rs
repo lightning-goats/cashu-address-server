@@ -32,6 +32,9 @@ const REPORT_CSV: &str = "/api/v1/membership/report-csv";
 const OVERLAY_CREATE: &str = "/api/v1/membership/overlay-create";
 const OVERLAY_REVOKE: &str = "/api/v1/membership/overlay-revoke";
 const OVERLAY: &str = "/api/v1/membership/overlay";
+const WEBHOOK_LIST: &str = "/api/v1/membership/webhooks";
+const WEBHOOK_SET: &str = "/api/v1/membership/webhook";
+const WEBHOOK_REVOKE: &str = "/api/v1/membership/webhook-revoke";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +49,9 @@ enum Action {
     ReportCsv,
     OverlayCreate,
     OverlayRevoke,
+    Webhooks,
+    Webhook,
+    WebhookRevoke,
 }
 
 impl Action {
@@ -61,6 +67,9 @@ impl Action {
             REPORT_CSV => Some(Self::ReportCsv),
             OVERLAY_CREATE => Some(Self::OverlayCreate),
             OVERLAY_REVOKE => Some(Self::OverlayRevoke),
+            WEBHOOK_LIST => Some(Self::Webhooks),
+            WEBHOOK_SET => Some(Self::Webhook),
+            WEBHOOK_REVOKE => Some(Self::WebhookRevoke),
             _ => None,
         }
     }
@@ -77,6 +86,9 @@ impl Action {
             Self::ReportCsv => REPORT_CSV,
             Self::OverlayCreate => OVERLAY_CREATE,
             Self::OverlayRevoke => OVERLAY_REVOKE,
+            Self::Webhooks => WEBHOOK_LIST,
+            Self::Webhook => WEBHOOK_SET,
+            Self::WebhookRevoke => WEBHOOK_REVOKE,
         }
     }
 }
@@ -115,7 +127,7 @@ struct OverlayForm {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OverlayRevokeForm {
+struct RevokeForm {
     id: Uuid,
 }
 
@@ -134,6 +146,9 @@ pub fn router<M: Merchant + 'static>(service: Arc<MemberService<M>>) -> Router {
         .route(OVERLAY_CREATE, post(signed::<M>))
         .route(OVERLAY_REVOKE, post(signed::<M>))
         .route(OVERLAY, get(overlay::<M>))
+        .route(WEBHOOK_LIST, post(signed::<M>))
+        .route(WEBHOOK_SET, post(signed::<M>))
+        .route(WEBHOOK_REVOKE, post(signed::<M>))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::map_response(private))
         .with_state(service)
@@ -288,8 +303,21 @@ async fn signed<M: Merchant>(
                 Ok(json!({"id":id, "token":token}))
             }
             Action::OverlayRevoke => {
-                let form: OverlayRevokeForm = parse(body)?;
+                let form: RevokeForm = parse(body)?;
                 service.revoke_overlay(&owner, form.id).await?;
+                Ok(json!({"revoked":true}))
+            }
+            Action::Webhooks if body == b"{}" => Ok(json!({
+                "enabled": service.webhook_policy.is_some(),
+                "subscriptions": service.webhook_status(&owner).await?,
+            })),
+            Action::Webhooks => Err(MemberError::Request),
+            Action::Webhook => {
+                Ok(json!({"id": service.subscribe_webhook(&owner, parse(body)?).await?}))
+            }
+            Action::WebhookRevoke => {
+                let form: RevokeForm = parse(body)?;
+                service.revoke_webhook(&owner, form.id).await?;
                 Ok(json!({"revoked":true}))
             }
         }
@@ -384,6 +412,9 @@ pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
         .route(OVERLAY_CREATE, post(forward))
         .route(OVERLAY_REVOKE, post(forward))
         .route(OVERLAY, get(forward))
+        .route(WEBHOOK_LIST, post(forward))
+        .route(WEBHOOK_SET, post(forward))
+        .route(WEBHOOK_REVOKE, post(forward))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::map_response(private))
         .with_state(client))
