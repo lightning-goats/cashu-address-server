@@ -27,6 +27,7 @@ pub mod proof_state;
 pub mod inbox;
 
 pub mod membership;
+pub mod operations;
 pub mod organization;
 pub mod profile;
 pub mod profile_relay;

@@ -295,6 +295,9 @@ pub struct PayRoutes<M, J> {
     pub claimant: QuoteService<M, J>,
     admission: tokio::sync::Semaphore,
     pause: Option<std::path::PathBuf>,
+    returned_invoice: std::sync::atomic::AtomicU64,
+    unavailable_invoice: std::sync::atomic::AtomicU64,
+    rejected_invoice: std::sync::atomic::AtomicU64,
 }
 
 impl<M, J> PayRoutes<M, J> {
@@ -304,6 +307,18 @@ impl<M, J> PayRoutes<M, J> {
             claimant,
             admission: tokio::sync::Semaphore::new(8),
             pause: None,
+            returned_invoice: 0.into(),
+            unavailable_invoice: 0.into(),
+            rejected_invoice: 0.into(),
+        }
+    }
+
+    pub fn invoice_callbacks(&self) -> crate::operations::InvoiceCallbacks {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::operations::InvoiceCallbacks {
+            returned_invoice: self.returned_invoice.load(Relaxed),
+            unavailable: self.unavailable_invoice.load(Relaxed),
+            rejected: self.rejected_invoice.load(Relaxed),
         }
     }
 
@@ -318,7 +333,7 @@ impl<M, J> PayRoutes<M, J> {
         Ok(self)
     }
 
-    fn admission_paused(&self) -> bool {
+    pub fn admission_paused(&self) -> bool {
         self.pause.as_ref().is_some_and(|path| {
             !matches!(
                 std::fs::symlink_metadata(path),
@@ -365,7 +380,14 @@ async fn callback<M: Mint, J: RecoveryJournal>(
     Path(name): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    response(callback_inner(&routes, &name, query.as_deref().unwrap_or_default()).await)
+    let result = callback_inner(&routes, &name, query.as_deref().unwrap_or_default()).await;
+    let counter = match &result {
+        Ok(_) => &routes.returned_invoice,
+        Err(LnurlError::Unavailable) => &routes.unavailable_invoice,
+        Err(_) => &routes.rejected_invoice,
+    };
+    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    response(result)
 }
 
 async fn callback_inner<M: Mint, J: RecoveryJournal>(

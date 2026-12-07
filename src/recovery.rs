@@ -12,7 +12,8 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as OperationPath, State},
     http::{HeaderMap, StatusCode, header},
-    routing::put,
+    response::IntoResponse,
+    routing::{get, put},
 };
 use serde::Serialize;
 use subtle::ConstantTimeEq;
@@ -180,9 +181,38 @@ impl Drop for Pending {
 
 pub fn router(storage: Arc<RecoveryReceiver>) -> Router {
     Router::new()
+        .route("/private/cas/v1/recovery/ready", get(ready))
         .route("/private/cas/v1/recovery/{operation}", put(append))
         .layer(DefaultBodyLimit::max(MAX_RECORD))
         .with_state(storage)
+}
+
+fn authenticate(storage: &RecoveryReceiver, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let mut tokens = headers.get_all(header::AUTHORIZATION).iter();
+    let token = tokens.next().ok_or(StatusCode::UNAUTHORIZED)?;
+    if tokens.next().is_some()
+        || !bool::from(token.as_bytes().ct_eq(&storage.expected_authorization))
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+async fn ready(
+    State(storage): State<Arc<RecoveryReceiver>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, StatusCode> {
+    authenticate(&storage, &headers)?;
+    let ready = tokio::fs::symlink_metadata(&storage.directory)
+        .await
+        .is_ok_and(|info| info.is_dir() && info.permissions().mode() & 0o777 == 0o700);
+    if !ready {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"directory_ready":true})),
+    ))
 }
 
 async fn append(
@@ -191,13 +221,7 @@ async fn append(
     headers: HeaderMap,
     Json(record): Json<JournalRecord>,
 ) -> Result<Json<Ack>, StatusCode> {
-    let mut tokens = headers.get_all(header::AUTHORIZATION).iter();
-    let token = tokens.next().ok_or(StatusCode::UNAUTHORIZED)?;
-    if tokens.next().is_some()
-        || !bool::from(token.as_bytes().ct_eq(&storage.expected_authorization))
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    authenticate(&storage, &headers)?;
     if record.operation != operation {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
