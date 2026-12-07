@@ -597,8 +597,10 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
         payment::{JournalRecord, PaymentStore},
         provider::{ClaimReply, ClaimRequest, QuoteReply, QuoteRequest, StatusReply},
+        publication::{PublicationKey, PublicationKind, Publisher},
         quote::{Mint, ProviderError, QuoteError, QuoteService, RecoveryJournal, quote_commitment},
         recovery::{self, RecoveryReceiver},
+        relay::RelaySink,
     };
     use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
     use tower::ServiceExt;
@@ -634,6 +636,17 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             let mut digest = [0; 32];
             hex::decode_to_slice(ack["digest"].as_str().unwrap(), &mut digest).unwrap();
             Ok(digest)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Relay(Arc<Mutex<Vec<nostr::Event>>>);
+
+    impl RelaySink for Relay {
+        async fn publish(&self, _relay: &Url, event: &nostr::Event) -> bool {
+            let mut seen = self.0.lock().unwrap();
+            seen.push(event.clone());
+            seen.len() >= 2
         }
     }
 
@@ -743,11 +756,24 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         .apply_route(&challenge(&url), &auth, &body, time)
         .await
         .unwrap();
+    let delivery_signer = nostr::Keys::generate();
+    let receipt_signer = nostr::Keys::generate();
+    let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
+    let delivery_handoff = [40; 32];
+    let receipt_handoff = [41; 32];
     let store = PaymentStore::new(
         pool.clone(),
         enrollment,
         "claimant-journal".into(),
         &[23; 32],
+    )
+    .unwrap()
+    .with_publication(
+        PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
+        Some((
+            PublicationKey::new(PublicationKind::Receipt, &receipt_handoff).unwrap(),
+            receipt_key,
+        )),
     )
     .unwrap();
     let seen = Arc::new(Mutex::new(Observations::default()));
@@ -820,9 +846,30 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         2_000,
         50_000,
         Some(ZapPolicy {
-            receipt_key: signer(29).x_only_public_key().0,
+            receipt_key,
             receipt_relays: vec!["wss://relay.example.com".parse().unwrap()],
         }),
+    )
+    .unwrap();
+    let sender_allowlist = vec!["wss://relay.example.com".parse().unwrap()];
+    let delivered = Relay::default();
+    let receipted = Relay::default();
+    let delivery = Publisher::new(
+        pool.clone(),
+        "addresses.example.com".to_owned(),
+        PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
+        delivery_signer.clone(),
+        sender_allowlist.clone(),
+        delivered.clone(),
+    )
+    .unwrap();
+    let receipts = Publisher::new(
+        pool.clone(),
+        "addresses.example.com".to_owned(),
+        PublicationKey::new(PublicationKind::Receipt, &receipt_handoff).unwrap(),
+        receipt_signer.clone(),
+        sender_allowlist,
+        receipted.clone(),
     )
     .unwrap();
     let routes = Arc::new(PayRoutes::new(policy, claimant));
@@ -878,6 +925,8 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     );
     assert_eq!(seen.lock().unwrap().quote_attempts, 2);
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+    assert!(!receipts.run_one().await.unwrap());
+    assert!(!delivery.run_one().await.unwrap());
     assert_eq!(routes.claimant.poll(4).await.unwrap(), (1, 0));
     assert_eq!(routes.claimant.poll(4).await.unwrap(), (0, 0));
     let operation: Uuid =
@@ -916,5 +965,77 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(proofs, 1);
+    for publisher in [&delivery, &receipts] {
+        assert!(publisher.run_one().await.unwrap());
+        assert!(!publisher.run_one().await.unwrap());
+    }
+    sqlx::query(
+        "UPDATE personal_payment_job SET next_attempt_at = clock_timestamp() WHERE operation = $1",
+    )
+    .bind(operation)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE personal_publication_relay SET next_attempt_at = clock_timestamp() WHERE operation = $1")
+        .bind(operation).execute(&pool).await.unwrap();
+    for publisher in [&delivery, &receipts] {
+        assert!(publisher.run_one().await.unwrap());
+        assert!(!publisher.run_one().await.unwrap());
+    }
+
+    let private_events = delivered.0.lock().unwrap().clone();
+    let receipt_events = receipted.0.lock().unwrap().clone();
+    assert_eq!(private_events.len(), 2);
+    assert_eq!(receipt_events.len(), 2);
+    assert_eq!(private_events[0], private_events[1]);
+    assert_eq!(receipt_events[0], receipt_events[1]);
+    let wrap = &private_events[0];
+    assert_eq!(wrap.kind, nostr::Kind::GiftWrap);
+    wrap.verify().unwrap();
+    let wallet_transport = nostr::Keys::parse(&format!("{:064x}", 2)).unwrap();
+    assert!(
+        nostr::nips::nip59::extract_rumor(&receipt_signer, wrap)
+            .await
+            .is_err()
+    );
+    let opened = nostr::nips::nip59::extract_rumor(&wallet_transport, wrap)
+        .await
+        .unwrap();
+    assert_eq!(opened.sender, delivery_signer.public_key());
+    assert_eq!(opened.rumor.kind, nostr::Kind::PrivateDirectMessage);
+    let decoded: serde_json::Value = serde_json::from_str(&opened.rumor.content).unwrap();
+    assert_eq!(decoded["id"], "synthetic-wallet");
+    assert_eq!(decoded["unit"], "sat");
+    assert_eq!(decoded["mint"], "https://mint.example.com/");
+    let proof_amount: u64 = decoded["proofs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["amount"].as_u64().unwrap())
+        .sum();
+    assert_eq!(proof_amount, 15);
+
+    let receipt = &receipt_events[0];
+    receipt.verify().unwrap();
+    assert_eq!(receipt.kind, nostr::Kind::ZapReceipt);
+    assert_eq!(receipt.pubkey, receipt_signer.public_key());
+    let details = serde_json::to_value(receipt).unwrap();
+    for (name, expected) in [
+        ("description", exact.as_str()),
+        ("bolt11", paid["pr"].as_str().unwrap()),
+        ("P", payer_key.as_str()),
+    ] {
+        assert!(
+            details["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag[0] == name && tag[1] == expected)
+        );
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM personal_publication_relay WHERE operation = $1 AND attempts = 2 AND acknowledged_at IS NOT NULL"
+    ).bind(operation).fetch_one(&pool).await.unwrap();
+    assert_eq!(total, 2);
     server.abort();
 }

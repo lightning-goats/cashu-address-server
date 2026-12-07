@@ -77,8 +77,8 @@ Configure `CAS_MINT_PRIVATE_ORIGIN`, `CAS_JOURNAL_ORIGIN`,
 `CAS_MIN_MSAT`, `CAS_MAX_MSAT`, the established enrollment and
 database settings, and `CAS_PAYMENT_KEY_ID`.
 
-The native command leaves zaps disabled until a receipt signer and publisher
-are deployed. A disposable fixture opts in and verifies the exact zap
-description commitment, then queues the signed-receipt work. Public mint and
-journal integration, private delivery, signer commissioning, and ingress
-deployment are pending.
+The native command leaves zaps disabled unless the operator configures
+`CAS_RECEIPT_PUBLIC_KEY` and `CAS_RECEIPT_RELAYS`. The separate
+[publication workers](publication.md) must be ready before advertising receipt
+support. Public mint and journal integration, stock wallet acceptance and
+ingress deployment are pending.
