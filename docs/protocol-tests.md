@@ -26,8 +26,11 @@ The application fixture uses the pinned Nutshell and Lightning Goats revisions
 above, native CAS HTTP routers and workers, a disposable PostgreSQL cluster,
 and Nginx with the shipped CAS route include on loopback. Two independent Nostr
 owners sign enrollment requests. Both generated addresses resolve through
-Nginx. One ordinary 15-sat invoice goes to a paid alias during membership
-grace, and another goes to the other owner's free address. The first owner
+Nginx. One ordinary 2-sat invoice goes to a paid alias during membership
+grace, and a 50-sat invoice goes to the other owner's free address. They
+exercise the fixture's advertised minimum and maximum. The callback
+rejects values below and above that range, a fractional-sat amount, and
+an integer that would overflow its millisatoshi parser. The first owner
 also receives two distinct 15-sat signed zaps. Two copies of one signed event and a second
 event are submitted concurrently. Copies return the same signed BOLT11.
 The two distinct events return independently committed invoices, settle
@@ -46,10 +49,10 @@ contract, including mint-side enforcement on every claim path.
 The Rust workers publish into a local event sink. Each gift opens only with
 the intended transport key and retains its reusable request ID. Python
 independently checks each receipt's Nostr event ID and Schnorr signature,
-BOLT11 commitment, and settlement. Nutshell accepts redemption with each
-correct wallet spending key for 14 sats per 15-sat payment redeemed in a
-single swap. It rejects the other wallet's key and fresh attempts to spend
-the same proofs. The synthetic
+BOLT11 commitment, and settlement. In single swaps the mint pays 1 sat
+from the 2-sat invoice and 14 sats from each 15-sat zap after the input
+fee. It rejects the other wallet's key and fresh attempts to spend the
+same proofs. The synthetic
 reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
@@ -84,9 +87,10 @@ suspends the other recipient in PostgreSQL before settlement.
 After reconnecting, the callback refuses new invoices for that account and
 its signed inbox reports the original payment as paid and issued. A fresh
 owner signature can export the same proofs as the gift, while the other
-account's signed export receives HTTP 404. The owner redeems the 8-sat
-proof, exports only the remaining 7 sats after a real Nutshell NUT-07
-query, then redeems that remainder. Two swaps return 7 and 6 sats after
+account's signed export receives HTTP 404. The owner redeems the 32-sat
+proof from the 50-sat invoice, exports only the remaining 18 sats after
+a real Nutshell NUT-07 query, then redeems that remainder. Two swaps
+return 31 and 17 sats after
 fees. After both spends, export returns HTTP 409 with no proofs to recover.
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend

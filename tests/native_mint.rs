@@ -38,6 +38,9 @@ const ORIGIN: &str = "https://addresses.example.com/";
 const MINT: &str = "https://mint.example.com/";
 const RELAY: &str = "wss://relay.example.com";
 const PAID_ALIAS: &str = "fixture-member";
+const MIN_MSAT: u64 = 2_000;
+const MAX_MSAT: u64 = 50_000;
+const ZAP_MSAT: u64 = 15_000;
 
 struct FixtureProofStatus(reqwest::Client);
 
@@ -91,9 +94,10 @@ async fn json_response(request: reqwest::RequestBuilder) -> Value {
 
 async fn payment_invoice(
     mut request: reqwest::RequestBuilder,
+    amount_msat: u64,
     zap: Option<&str>,
 ) -> (String, String) {
-    request = request.query(&[("amount", "15000")]);
+    request = request.query(&[("amount", amount_msat)]);
     if let Some(raw) = zap {
         request = request.query(&[("nostr", raw)]);
     }
@@ -103,7 +107,7 @@ async fn payment_invoice(
         .unwrap_or_else(|| panic!("expected invoice for fixture recipient: {response}"))
         .to_owned();
     let parsed: Bolt11Invoice = invoice.parse().unwrap();
-    assert_eq!(parsed.amount_milli_satoshis(), Some(15_000));
+    assert_eq!(parsed.amount_milli_satoshis(), Some(amount_msat));
     if let Some(raw) = zap {
         assert_eq!(
             parsed.description().to_string(),
@@ -371,8 +375,8 @@ async fn native_application_against_disposable_mint() {
     );
     let policy = PayPolicy::new(
         ORIGIN.parse().unwrap(),
-        1_000,
-        50_000,
+        MIN_MSAT,
+        MAX_MSAT,
         Some(ZapPolicy {
             receipt_key,
             receipt_relays: configured_relays.clone(),
@@ -462,6 +466,8 @@ async fn native_application_against_disposable_mint() {
         let discovery =
             json_response(client.get(format!("{edge}/.well-known/lnurlp/{}", names[i]))).await;
         assert_eq!(discovery["tag"], "payRequest");
+        assert_eq!(discovery["minSendable"], MIN_MSAT);
+        assert_eq!(discovery["maxSendable"], MAX_MSAT);
         assert_eq!(
             discovery["callback"],
             format!("{ORIGIN}lnurlp/{}/callback", names[i])
@@ -497,27 +503,51 @@ async fn native_application_against_disposable_mint() {
         ))
         .unwrap()
     });
+    let limits_client = fixture_client("127.0.0.6");
+    let limits_callback = format!("{edge}/lnurlp/{}/callback", names[1]);
+    for invalid in ["1000", "2500", "51000", "18446744073709551616"] {
+        let response = json_response(
+            limits_client
+                .get(&limits_callback)
+                .query(&[("amount", invalid)]),
+        )
+        .await;
+        assert_eq!(
+            response,
+            json!({"status":"ERROR","reason":"Unsupported payment terms"})
+        );
+    }
     let mut invoices = Vec::new();
-    for name in [PAID_ALIAS, &names[1]] {
+    for (name, amount) in [(PAID_ALIAS, MIN_MSAT), (&names[1], MAX_MSAT)] {
         invoices.push(
-            payment_invoice(client.get(format!("{edge}/lnurlp/{name}/callback")), None).await,
+            payment_invoice(
+                client.get(format!("{edge}/lnurlp/{name}/callback")),
+                amount,
+                None,
+            )
+            .await,
         );
     }
     let callback = format!("{edge}/lnurlp/{}/callback", names[0]);
     let replay_client = fixture_client("127.0.0.4");
     let (first_zap, replayed_zap, second_zap) = tokio::join!(
-        payment_invoice(client.get(&callback), Some(&zaps[0])),
-        payment_invoice(replay_client.get(&callback), Some(&zaps[0])),
-        payment_invoice(client.get(&callback), Some(&zaps[1])),
+        payment_invoice(client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
+        payment_invoice(replay_client.get(&callback), ZAP_MSAT, Some(&zaps[0])),
+        payment_invoice(client.get(&callback), ZAP_MSAT, Some(&zaps[1])),
     );
     assert_eq!(first_zap, replayed_zap);
     invoices.extend([first_zap, second_zap]);
     let payment_count = invoices.len();
-    let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM personal_payment")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(recorded, i64::try_from(payment_count).unwrap());
+    let recorded: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT amount_msat, redemption_fee FROM personal_payment ORDER BY amount_msat",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        [(2_000, 1), (15_000, 1), (15_000, 1), (50_000, 1)]
+    );
     assert!(!routes.claimant.issue_one().await.unwrap());
     let hashes = invoices
         .iter()
@@ -542,7 +572,7 @@ async fn native_application_against_disposable_mint() {
         json_response(rollback_client.get(&callback).query(&[("amount", "15000")])).await,
         refused
     );
-    let prior = payment_invoice(rollback_client.get(&callback), Some(&zaps[0])).await;
+    let prior = payment_invoice(rollback_client.get(&callback), ZAP_MSAT, Some(&zaps[0])).await;
     assert_eq!(prior, invoices[2]);
     fs::remove_file(&pause).unwrap();
     assert!(!routes.admission_paused());
@@ -647,7 +677,7 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(settled, payment_count);
     assert!(routes.admission_paused());
     assert!(routes.claimant.mint_keyset_available().await);
-    let prior = payment_invoice(rollback_client.get(&callback), Some(&zaps[0])).await;
+    let prior = payment_invoice(rollback_client.get(&callback), ZAP_MSAT, Some(&zaps[0])).await;
     assert_eq!(prior, invoices[2]);
     for name in [PAID_ALIAS, &names[1]] {
         assert_eq!(
@@ -704,7 +734,7 @@ async fn native_application_against_disposable_mint() {
     let full_export = export_payment(&recovery_client, &edge, &owners[1], operation).await;
     assert_eq!(full_export.status(), reqwest::StatusCode::OK);
     assert_eq!(full_export.headers()["cache-control"], "no-store");
-    let full_proofs = exported_proofs(&full_export.json().await.unwrap(), 15);
+    let full_proofs = exported_proofs(&full_export.json().await.unwrap(), 50);
 
     let delivered = FixtureRelay::default();
     let receipts = FixtureRelay::default();
@@ -788,14 +818,14 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(counts, [3, 1]);
     let (spent, remaining): (Vec<_>, Vec<_>) = full_proofs
         .into_iter()
-        .partition(|proof| proof["amount"] == 8);
+        .partition(|proof| proof["amount"] == 32);
     assert_eq!(spent.len(), 1);
-    redeem_export(root, &spent, &spending[1], &spending[0], 7);
+    redeem_export(root, &spent, &spending[1], &spending[0], 31);
     let partial_export = export_payment(&recovery_client, &edge, &owners[1], operation).await;
     assert_eq!(partial_export.status(), reqwest::StatusCode::OK);
-    let remaining_export = exported_proofs(&partial_export.json().await.unwrap(), 7);
+    let remaining_export = exported_proofs(&partial_export.json().await.unwrap(), 18);
     assert_eq!(remaining_export, remaining);
-    redeem_export(root, &remaining_export, &spending[1], &spending[0], 6);
+    redeem_export(root, &remaining_export, &spending[1], &spending[0], 17);
     assert_eq!(
         export_payment(&recovery_client, &edge, &owners[1], operation)
             .await
@@ -807,7 +837,7 @@ async fn native_application_against_disposable_mint() {
         "The manual admission pause refused new invoices with a healthy mint. While paused, the original callback, settlement, issuance, delivery, and signed recovery all continued."
     );
     println!(
-        "The owner recovered the original proofs through signed inbox export, redeemed 7 and 6 sats after two swap fees, and received no proofs after both spends."
+        "The owner recovered the original proofs from the 50-sat invoice, redeemed 31 and 17 sats after two swap fees, and received no proofs after both spends."
     );
     fs::write(
         root.join("wallets.json"),
