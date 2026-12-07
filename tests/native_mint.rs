@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -15,12 +15,12 @@ use cashu_address_server::{
     enrollment::Enrollment,
     inbox::{self, Inbox},
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
-    payment::{PaymentError, PaymentJobKind, PaymentStore},
+    payment::{MintInvoicePolicy, PaymentError, PaymentJobKind, PaymentStore},
     profile::{self, LegacyDirectory},
     proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
-    quote::{ProviderError, QuoteError, QuoteService},
+    quote::{ProviderError, QuoteError, QuoteService, recover_record},
     recovery::{self, RecoveryReceiver},
     relay::RelaySink,
     web,
@@ -41,6 +41,48 @@ const PAID_ALIAS: &str = "fixture-member";
 const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
+
+async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
+    let binaries = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap());
+    let snapshot = root.join("before-payments.dump");
+    assert!(
+        Command::new(binaries.join("pg_dump"))
+            .args([
+                "--format=custom",
+                "--data-only",
+                "--strict-names",
+                "--dbname",
+                database
+            ])
+            .args([
+                "--table=public.account",
+                "--table=public.address",
+                "--table=public.wallet_route"
+            ])
+            .arg("--file")
+            .arg(&snapshot)
+            .status()
+            .unwrap()
+            .success()
+    );
+    sqlx::query("CREATE DATABASE restored")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut restored_url: Url = database.parse().unwrap();
+    restored_url.set_path("/restored");
+    let restored = PgPool::connect(restored_url.as_str()).await.unwrap();
+    sqlx::migrate!().run(&restored).await.unwrap();
+    assert!(
+        Command::new(binaries.join("pg_restore"))
+            .args(["--exit-on-error", "--dbname", restored_url.as_str()])
+            .arg(snapshot)
+            .status()
+            .unwrap()
+            .success()
+    );
+    restored
+}
 
 #[derive(Clone)]
 struct FixtureProofStatus(reqwest::Client);
@@ -350,6 +392,15 @@ async fn native_application_against_disposable_mint() {
     let mint_token = fs::read_to_string(root.join("token")).unwrap();
     let journal_token = fs::read_to_string(root.join("recovery-token")).unwrap();
     let mint = PrivateHttp::new(mint_origin.clone(), &ca, &identity, mint_token.trim()).unwrap();
+    let mint_lookup = PrivateHttp::new(
+        mint_origin.clone(),
+        &ca,
+        &fs::read(root.join("recovery.pem")).unwrap(),
+        fs::read_to_string(root.join("mint-lookup-token"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
     let journal_client =
         PrivateHttp::new(mint_origin, &ca, &identity, journal_token.trim()).unwrap();
     let delivery_signer = Keys::generate();
@@ -392,8 +443,8 @@ async fn native_application_against_disposable_mint() {
     );
     let retry_worker = QuoteService::new(
         retry_store,
-        mint,
-        journal_client,
+        mint.clone(),
+        journal_client.clone(),
         Currency::Bitcoin,
         invoice_key,
         1000,
@@ -501,6 +552,7 @@ async fn native_application_against_disposable_mint() {
         );
     }
     assert_ne!(names[0], names[1]);
+    let restored_db = restore_enrollment_snapshot(root, &database, &pool).await;
     let member = owners[0].public_key().to_bytes();
     sqlx::query(
         "INSERT INTO membership_term (owner, domain, plan, active_until, grace_until, alias_limit)
@@ -946,7 +998,7 @@ async fn native_application_against_disposable_mint() {
         "addresses.example.com".into(),
         receipt_key_material,
         receipt_signer.clone(),
-        configured_relays,
+        configured_relays.clone(),
         receipts.clone(),
     )
     .unwrap();
@@ -1014,6 +1066,154 @@ async fn native_application_against_disposable_mint() {
     let mut received_ids = BTreeSet::new();
     gifts.retain(|gift| received_ids.insert(gift.id));
     assert_eq!(gifts.len(), payment_count);
+    let (restored_operation, original_settlement): (uuid::Uuid, i64) = sqlx::query_as(
+        "SELECT operation, floor(extract(epoch FROM paid_at))::bigint
+         FROM personal_payment WHERE payment_hash = $1",
+    )
+    .bind(hex::decode(&invoices[2].1).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let original_gift_id: Vec<u8> = sqlx::query_scalar(
+        "SELECT event_id FROM personal_publication WHERE operation = $1 AND kind = 'private_delivery'",
+    )
+    .bind(restored_operation)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let original_gift = gifts
+        .iter()
+        .find(|gift| gift.id.as_bytes().as_slice() == original_gift_id)
+        .unwrap();
+    let original_wallet_payload = nip59::extract_rumor(&transports[0], original_gift)
+        .await
+        .unwrap()
+        .rumor
+        .content;
+    let original_receipt_id: Vec<u8> = sqlx::query_scalar(
+        "SELECT event_id FROM personal_publication WHERE operation = $1 AND kind = 'zap_receipt'",
+    )
+    .bind(restored_operation)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let restored_store = PaymentStore::new(
+        restored_db.clone(),
+        Arc::new(
+            Enrollment::new(
+                restored_db.clone(),
+                ORIGIN.parse().unwrap(),
+                MINT.parse().unwrap(),
+                configured_relays.clone(),
+                "fixture".into(),
+                &[42; 32],
+            )
+            .unwrap(),
+        ),
+        "fixture".into(),
+        &[23; 32],
+    )
+    .unwrap()
+    .with_publication(
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        Some((
+            PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
+            receipt_key,
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")
+            .fetch_one(&restored_db)
+            .await
+            .unwrap(),
+        0
+    );
+    let record = root
+        .join("journal")
+        .join(format!("{restored_operation}.json"));
+    for _ in 0..2 {
+        recover_record(
+            &restored_store,
+            &mint_lookup,
+            recovery::read_exported_record(&record).unwrap(),
+            MintInvoicePolicy {
+                signer: invoice_key,
+                currency: Currency::Bitcoin,
+                now: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+                max_lifetime: 1000,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let restored_payment: (String, i64, bool) = sqlx::query_as(
+        "SELECT invoice, floor(extract(epoch FROM paid_at))::bigint, restore_only FROM personal_payment",
+    )
+    .fetch_one(&restored_db).await.unwrap();
+    assert_eq!(
+        restored_payment,
+        (invoices[2].0.clone(), original_settlement, true)
+    );
+    let restored_claimant = QuoteService::new(
+        restored_store,
+        mint,
+        journal_client,
+        Currency::Bitcoin,
+        invoice_key,
+        1000,
+    );
+    assert!(restored_claimant.issue_one().await.unwrap());
+    assert!(!restored_claimant.issue_one().await.unwrap());
+    let restored_events = FixtureRelay::default();
+    let restored_delivery = Publisher::new(
+        restored_db.clone(),
+        "addresses.example.com".into(),
+        PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
+        delivery_signer.clone(),
+        configured_relays.clone(),
+        restored_events.clone(),
+    )
+    .unwrap();
+    let restored_receipts = Publisher::new(
+        restored_db.clone(),
+        "addresses.example.com".into(),
+        PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap(),
+        receipt_signer.clone(),
+        configured_relays,
+        restored_events.clone(),
+    )
+    .unwrap();
+    assert!(!restored_delivery.run_one().await.unwrap());
+    assert!(restored_delivery.observe_one(&proof_status).await.unwrap());
+    assert!(restored_delivery.run_one().await.unwrap());
+    assert!(restored_receipts.run_one().await.unwrap());
+    assert!(!restored_delivery.run_one().await.unwrap());
+    assert!(!restored_receipts.run_one().await.unwrap());
+    let fresh_events = restored_events.received.lock().unwrap().clone();
+    assert_eq!(fresh_events.len(), 2);
+    assert_ne!(fresh_events[0].id, original_gift.id);
+    let recovered_payload = nip59::extract_rumor(&transports[0], &fresh_events[0])
+        .await
+        .unwrap()
+        .rumor
+        .content;
+    assert_eq!(
+        serde_json::from_str::<Value>(&recovered_payload).unwrap(),
+        serde_json::from_str::<Value>(&original_wallet_payload).unwrap()
+    );
+    assert_eq!(
+        fresh_events[1].id.as_bytes().as_slice(),
+        original_receipt_id
+    );
+    println!(
+        "A separate database restored from before payment admission recovered the exact invoice, settlement, locked proofs, and zap receipt ID from the encrypted journal and disposable Nutshell."
+    );
+
     println!(
         "After the relay stored the gift and lost its acknowledgment, CAS resent the same signed gift and persisted the second acknowledgment."
     );

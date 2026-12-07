@@ -135,6 +135,14 @@ separate PostgreSQL pools then process the queue concurrently. The expired
 lease cannot reschedule the reclaimed operation. Every original payment
 has one successful mint issuance and one delivery.
 
+The fixture restores a logical account, address, and wallet-route snapshot
+from before admission into a separate database. It imports a surviving
+encrypted journal record twice using a dedicated recovery identity and
+the original Nutshell quote and settlement. The restored claimant recovers
+the original promises through NUT-09. The new private gift decrypts to
+the original proofs and the recreated zap receipt keeps its original
+event ID. The original and recovered publications use isolated test sinks.
+
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
