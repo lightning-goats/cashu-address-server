@@ -74,6 +74,13 @@ pub struct Proof {
     pub dleq: ProofDleq,
 }
 
+impl Proof {
+    /// NUT-07 lookup point for this immutable bearer secret.
+    pub fn state_id(&self) -> Result<String, IssuanceError> {
+        proof_point(&self.secret).map(|point| point.to_string())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct ProofDleq {
     pub e: String,
@@ -301,6 +308,13 @@ fn subtract(left: PublicKey, right: PublicKey) -> Result<PublicKey, IssuanceErro
 }
 
 fn blind_point(secret: &str, blind: SecretKey) -> Result<PublicKey, IssuanceError> {
+    proof_point(secret)?
+        .combine(&blind.public_key(SECP256K1))
+        .map_err(|_| IssuanceError::Crypto)
+}
+
+/// Compute the NUT-07 lookup point from the original NUT-11 secret.
+fn proof_point(secret: &str) -> Result<PublicKey, IssuanceError> {
     let mut seed = Sha256::new();
     seed.update(b"Secp256k1_HashToCurve_Cashu_");
     seed.update(secret.as_bytes());
@@ -312,9 +326,7 @@ fn blind_point(secret: &str, blind: SecretKey) -> Result<PublicKey, IssuanceErro
         hash.update(counter.to_le_bytes());
         candidate[1..].copy_from_slice(&hash.finalize());
         if let Ok(point) = PublicKey::from_slice(&candidate) {
-            return point
-                .combine(&blind.public_key(SECP256K1))
-                .map_err(|_| IssuanceError::Crypto);
+            return Ok(point);
         }
     }
     Err(IssuanceError::Crypto)

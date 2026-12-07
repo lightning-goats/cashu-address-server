@@ -6,6 +6,7 @@ use cashu_address_server::{
     enrollment::Enrollment,
     lnurl,
     payment::PaymentStore,
+    proof_state::PublicMintStatus,
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
     quote::QuoteService,
@@ -239,7 +240,20 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
         DirectRelay,
     )
     .map_err(|_| "invalid publisher configuration")?;
+    let proof_status = if role == PublicationKind::Delivery {
+        Some(
+            PublicMintStatus::new(url("CAS_MINT_URL")?)
+                .map_err(|_| "invalid proof-status mint origin")?,
+        )
+    } else {
+        None
+    };
     loop {
+        if let Some(status) = &proof_status
+            && publisher.observe_one(status).await.is_err()
+        {
+            eprintln!("Cashu Address Server: proof state temporarily unavailable");
+        }
         match publisher.run_one().await {
             Ok(true) => continue,
             Ok(false) => {}

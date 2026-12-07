@@ -3,7 +3,7 @@ use std::io;
 
 use cashu_address_server::{
     invoice::{InvoiceTerms, verify_invoice},
-    issuance::{BlindSignature, ClaimPlan, Keyset},
+    issuance::{BlindSignature, ClaimPlan, Keyset, Proof},
 };
 use lightning_invoice::Currency;
 use serde::Deserialize;
@@ -80,6 +80,15 @@ fn run(input: Value) -> Option<Value> {
             let signatures: Vec<BlindSignature> =
                 serde_json::from_value(input["signatures"].clone()).ok()?;
             serde_json::to_value(plan.verify_issuance(&keys, &signatures).ok()?).ok()
+        }
+        "proof_state_ids" => {
+            let proofs: Vec<Proof> = serde_json::from_value(input["proofs"].clone()).ok()?;
+            let ids = proofs
+                .iter()
+                .map(Proof::state_id)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(json!(ids))
         }
         _ => None,
     }
