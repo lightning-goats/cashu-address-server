@@ -434,7 +434,7 @@ async fn native_application_against_disposable_mint() {
     let ca = fs::read(root.join("ca.crt")).unwrap();
     let identity = fs::read(root.join("claimant.pem")).unwrap();
     let mint_token = fs::read_to_string(root.join("token")).unwrap();
-    let journal_token = fs::read_to_string(root.join("recovery-token")).unwrap();
+    let journal_token = fs::read_to_string(root.join("journal-token")).unwrap();
     let mint = PrivateHttp::new(mint_origin.clone(), &ca, &identity, mint_token.trim()).unwrap();
     let mint_lookup = PrivateHttp::new(
         mint_origin.clone(),
@@ -445,8 +445,13 @@ async fn native_application_against_disposable_mint() {
             .trim(),
     )
     .unwrap();
-    let journal_client =
-        PrivateHttp::new(mint_origin, &ca, &identity, journal_token.trim()).unwrap();
+    let journal_client = PrivateHttp::new(
+        mint_origin,
+        &ca,
+        &fs::read(root.join("journal.pem")).unwrap(),
+        journal_token.trim(),
+    )
+    .unwrap();
     let delivery_signer = Keys::generate();
     let receipt_signer = Keys::generate();
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
