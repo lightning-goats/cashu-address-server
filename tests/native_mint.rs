@@ -35,6 +35,11 @@ use sqlx::PgPool;
 use tokio::net::UnixListener;
 use url::Url;
 
+#[path = "support/roles.rs"]
+mod roles;
+
+use roles::{apply_role_grants, assert_denied, role_pool};
+
 const ORIGIN: &str = "https://addresses.example.com/";
 const MINT: &str = "https://mint.example.com/";
 const RELAY: &str = "wss://relay.example.com";
@@ -42,44 +47,6 @@ const PAID_ALIAS: &str = "fixture-member";
 const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
-
-fn apply_role_grants(admin: &PgPool) {
-    let options = admin.connect_options();
-    let psql = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap()).join("psql");
-    assert!(
-        Command::new(psql)
-            .arg("-h")
-            .arg(options.get_socket().expect("disposable PostgreSQL socket"))
-            .args([
-                "-X",
-                "-q",
-                "-U",
-                options.get_username(),
-                "-d",
-                options.get_database().unwrap(),
-                "-f",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/native/roles.sql"),
-            ])
-            .env("PGOPTIONS", "-c client_min_messages=warning")
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
-async fn role_pool(admin: &PgPool, role: &str) -> PgPool {
-    PgPool::connect_with(admin.connect_options().as_ref().clone().username(role))
-        .await
-        .unwrap()
-}
-
-async fn assert_denied(pool: &PgPool, query: &str) {
-    let blocked = sqlx::query(query).fetch_optional(pool).await.unwrap_err();
-    assert_eq!(
-        blocked.as_database_error().unwrap().code().as_deref(),
-        Some("42501")
-    );
-}
 
 async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
     let binaries = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap());
@@ -409,7 +376,7 @@ async fn native_application_against_disposable_mint() {
     let database = std::env::var("CAS_TEST_NATIVE_DATABASE").unwrap();
     let pool = PgPool::connect(&database).await.unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
-    apply_role_grants(&pool);
+    assert!(apply_role_grants(&pool));
     let web_db = role_pool(&pool, "cas_web").await;
     let claimant_db = role_pool(&pool, "cas_claimant").await;
     let worker_pool = role_pool(&pool, "cas_claimant").await;
@@ -1180,7 +1147,7 @@ async fn native_application_against_disposable_mint() {
     .await
     .unwrap();
 
-    apply_role_grants(&restored_db);
+    assert!(apply_role_grants(&restored_db));
     let restored_store = payment_store(role_pool(&restored_db, "cas_claimant").await);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM personal_payment")

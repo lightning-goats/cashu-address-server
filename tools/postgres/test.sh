@@ -17,7 +17,9 @@ trap cleanup EXIT
 "$pg_bin/initdb" -D "$root/db" -U cas_test --no-locale --encoding=UTF8 --auth-local=trust >"$root/initdb.log"
 "$pg_bin/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
     -o "-c listen_addresses='' -c unix_socket_directories='$root'" -w start >/dev/null
-DATABASE_URL="postgresql://cas_test@localhost/postgres?host=$root" cargo test --locked --all-features
+"$pg_bin/psql" -X -q -h "$root" -U cas_test -d postgres -f deploy/native/create-db.sql
+CAS_TEST_PG_BIN="$pg_bin" DATABASE_URL="postgresql://cas_test@localhost/postgres?host=$root" \
+    cargo test --locked --all-features
 
 cargo build --locked
 target_dir=$(cargo metadata --no-deps --locked --format-version=1 |

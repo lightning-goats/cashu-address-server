@@ -21,6 +21,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "support/roles.rs"]
+mod roles;
+
 struct NoMerchant;
 
 impl Merchant for NoMerchant {
@@ -112,6 +115,14 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
          INSERT INTO membership_term (owner,domain,plan,active_until,grace_until,alias_limit)
             SELECT pubkey,'addresses.example.com','creator',now()+interval '1 day',now()+interval '2 days',2 FROM account;",
     ).execute(&pool).await.unwrap();
+    let packaged_roles = roles::apply_role_grants(&pool);
+    let member_db = roles::role_pool(&pool, "cas_member").await;
+    let webhook_db = roles::role_pool(&pool, "cas_webhook").await;
+    let claimant_db = roles::role_pool(&pool, "cas_claimant").await;
+    if packaged_roles {
+        roles::assert_denied(&member_db, "SELECT body FROM creator_webhook_delivery").await;
+        roles::assert_denied(&webhook_db, "SELECT invoice FROM personal_payment").await;
+    }
     let catalog = |amount_sat| Catalog {
         admission_enabled: false,
         amount_sat,
@@ -122,7 +133,7 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
     };
     let policy = || DestinationPolicy::new("events.example.com").unwrap();
     let service = MemberService::new(
-        pool.clone(),
+        member_db,
         "https://addresses.example.com/".parse().unwrap(),
         NoMerchant,
         catalog(1_000),
@@ -157,12 +168,12 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
             .unwrap(),
         first
     );
-    let op = settle(&pool, &OWNER, "campaign-drive", 50_000).await;
-    settle(&pool, &OWNER, "free-name", 60_000).await;
+    let op = settle(&claimant_db, &OWNER, "campaign-drive", 50_000).await;
+    settle(&claimant_db, &OWNER, "free-name", 60_000).await;
     let receiver = Receiver::default();
     let first_key = key();
     let first_public = serde_json::to_value(first_key.public_key()).unwrap();
-    let sender = Sender::new(pool.clone(), policy(), first_key, receiver.clone());
+    let sender = Sender::new(webhook_db.clone(), policy(), first_key, receiver.clone());
     let (one, two) = tokio::join!(sender.run_one(1_800_000_000), sender.run_one(1_800_000_000));
     assert_ne!(one.unwrap(), two.unwrap());
     {
@@ -186,7 +197,7 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
     receiver.accept.store(true, Ordering::SeqCst);
     let rotated_key = key();
     let rotated_public = serde_json::to_value(rotated_key.public_key()).unwrap();
-    let rotated = Sender::new(pool.clone(), policy(), rotated_key, receiver.clone());
+    let rotated = Sender::new(webhook_db, policy(), rotated_key, receiver.clone());
     assert!(rotated.run_one(1_800_000_001).await.unwrap());
     {
         let requests = receiver.requests.lock().unwrap();
@@ -203,7 +214,7 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
 
     let replacement = service.subscribe_webhook(&OWNER, form(true)).await.unwrap();
     assert_ne!(replacement, first);
-    settle(&pool, &OWNER, "campaign-drive", 75_000).await;
+    settle(&claimant_db, &OWNER, "campaign-drive", 75_000).await;
     receiver.accept.store(false, Ordering::SeqCst);
     for n in 0..8 {
         due().await;
@@ -224,7 +235,7 @@ async fn webhook_retries_keep_original_events_and_revocation_cancels_them(pool: 
     .execute(&pool)
     .await
     .unwrap();
-    let overflow_payment = settle(&pool, &OWNER, "campaign-drive", 125_000).await;
+    let overflow_payment = settle(&claimant_db, &OWNER, "campaign-drive", 125_000).await;
     let paid: bool =
         sqlx::query_scalar("SELECT paid_at IS NOT NULL FROM personal_payment WHERE operation=$1")
             .bind(overflow_payment)
