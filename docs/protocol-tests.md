@@ -26,8 +26,9 @@ The application fixture uses the pinned Nutshell and Lightning Goats revisions
 above, native CAS HTTP routers and workers, a disposable PostgreSQL cluster,
 and Nginx with the shipped CAS route include on loopback. Two independent Nostr
 owners sign enrollment requests. Both generated addresses resolve through
-Nginx and receive ordinary 15-sat invoices. The first owner also receives two
-distinct 15-sat signed zaps. Two copies of one signed event and a second
+Nginx. One ordinary 15-sat invoice goes to a paid alias during membership
+grace, and another goes to the other owner's free address. The first owner
+also receives two distinct 15-sat signed zaps. Two copies of one signed event and a second
 event are submitted concurrently. Copies return the same signed BOLT11.
 The two distinct events return independently committed invoices, settle
 separately and produce one verified receipt each. All four payments stay
@@ -68,7 +69,11 @@ transport key, and request ID. All three of their outstanding payments still
 arrive at their original transport and request ID. The replacement wallet
 cannot decrypt those deliveries, and Nutshell rejects its spending key for
 all three proof sets before the original key redeems them. The
-fixture also suspends the other recipient in PostgreSQL before settlement.
+fixture moves the first owner's paid alias past grace before settlement.
+After reconnecting, the expired alias refuses new invoices while the
+owner's free address still resolves. The alias invoice settles with the
+same stored owner, alias, and original route version. The fixture also
+suspends the other recipient in PostgreSQL before settlement.
 After reconnecting, the callback refuses new invoices for that account and
 its signed inbox reports the original payment as paid and issued. A fresh
 owner signature can export the same proofs as the gift, while the other
