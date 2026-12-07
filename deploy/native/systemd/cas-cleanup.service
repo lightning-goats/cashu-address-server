@@ -1,0 +1,33 @@
+[Unit]
+Description=Cashu Address Server expired challenge cleanup
+
+[Service]
+Type=oneshot
+User=cas_cleanup
+Group=cas_cleanup
+EnvironmentFile=/etc/cashu-address/cleanup.env
+ExecStart=/opt/cashu-address/current/cashu-address-server prune-expired-challenges
+TimeoutStartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+Slice=cas.slice

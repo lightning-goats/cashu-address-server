@@ -6,13 +6,13 @@ Cashu Address Server (CAS) gives a compatible [Cashu](https://github.com/cashubt
 
 The project grew out of [Lightning Goats](https://github.com/lightning-goats/lightning-goats), where people send sats to feed goats and the project distributes operator payouts as locked ecash. CAS generalizes that payout mechanism so other communities, creators and mint operators can offer addresses on their own domains.
 
-> **Development status — experimental.** This repository currently contains a Rust protocol library and interoperability tests. Registration, public payment endpoints and automatic recovery are under development. Use disposable test funds. See the [implementation checklist](docs/progress.md) and [protocol test results](docs/protocol-tests.md).
+> **Development status.** Signed enrollment, Lightning and zap payment flows, locked issuance, private delivery, and recovery have passed disposable integration tests. Stock-device acceptance, the HOME mint adapter agreement, and lg1 staging are still open. Use disposable test funds. [Implementation checklist](docs/progress.md) · [Protocol test results](docs/protocol-tests.md)
 
 ## How a payment works
 
 Imagine Alice wants to receive tips at `alice@example.org`. She registers a reusable **locked ecash payment request** from her wallet. It tells the server which public key can spend her ecash and where to deliver it. Alice keeps her private keys.
 
-Bob can now pay Alice without knowing which wallet she uses or installing Cashu software. The planned flow is shown below.
+Bob can now pay Alice from an ordinary Lightning wallet. The flow below is exercised with disposable accounts and a test mint.
 
 ```mermaid
 sequenceDiagram
@@ -73,33 +73,40 @@ The [disposable integration harness](docs/protocol-tests.md) exercises the follo
 - Parse requests produced by the Android wallet's locked-request builder and an independent Nutshell encoding. Reject ordinary unlocked requests.
 - Issue directly into recipient-locked outputs and restore the original signatures after a lost response.
 - Encrypt and decrypt delivery messages locally, reject the wrong spending key and prevent a second redemption.
+- Enroll two independent accounts through local Nginx, settle two ordinary invoices and a signed zap in the simulated reserve, and redeem each payment with the intended spending key.
+- Reproduce original proofs after a disposable PostgreSQL point-in-time restore and reopen an encrypted recovery file offline.
 
 These tests use local fixtures. Live relay delivery, physical-device behavior and production deployment still need separate verification.
 
 ## Development
 
-Use the Rust toolchain specified in [rust-toolchain.toml](rust-toolchain.toml). From a checkout containing the protocol library, run
+Use the Rust toolchain specified in [rust-toolchain.toml](rust-toolchain.toml). To run the locked-request parser tests, use this command.
 
 ```sh
-cargo test --locked
+cargo test --locked --test locked_request
 ```
 
-The [protocol test guide](docs/protocol-tests.md) lists the additional dependencies and pinned revisions for regenerating wallet fixtures and running the mint harness. A successful Rust test run covers the library tests only.
+For PostgreSQL-backed tests, put the PostgreSQL 16 binaries on PATH and run the disposable cluster fixture. The [protocol test guide](docs/protocol-tests.md) gives pinned dependencies and commands for the mint integration.
+
+```sh
+PATH="/usr/lib/postgresql/16/bin:$PATH" tools/postgres/test.sh /usr/lib/postgresql/16/bin
+```
 
 | Document | What you'll find |
 | --- | --- |
 | [Implementation checklist](docs/progress.md) | Completed work and upcoming milestones |
 | [Mint interface](docs/mint-interface.md) | Quote creation, authorization, issuance and recovery requirements |
 | [Protocol tests](docs/protocol-tests.md) | Reproduction commands, observed results and test limitations |
+| [Wallet guide](docs/wallet.md) | Enrollment, payment options, recovery and device acceptance |
+| [Threat model](docs/threat-model.md) and [privacy policy](docs/privacy-retention.md) | Trust boundaries, data handling and verification needed before public enrollment |
+| [Dependency audit](docs/dependency-audit.md) | Advisory review and browser attribution |
 | [Deployment coordination](docs/deployment-coordination.md) | First deployment, responsibilities and rollout tracking |
 
 ## Roadmap
 
-- Register with an existing Nostr identity and bind a wallet request to a Lightning address.
-- Serve [Lightning addresses](https://github.com/lnurl/luds/blob/luds/16.md), [NIP-05 identifiers](https://github.com/nostr-protocol/nips/blob/master/05.md) and [NIP-57 zaps](https://github.com/nostr-protocol/nips/blob/master/57.md).
-- Provide a private recovery inbox, automatic redelivery and portable export of outstanding locked payments.
-- Offer direct Cashu payment requests and support [NIP-61 nutzaps](https://github.com/nostr-protocol/nips/blob/master/61.md) where the recipient's wallet supports them. Private NUT-18 delivery and public nutzaps have different wallet requirements.
-- Add optional aliases, memberships, creator payment pages, stream overlays, webhooks and custom domains.
+- Rehearse [Lightning addresses](https://github.com/lnurl/luds/blob/luds/16.md), [NIP-05 identifiers](https://github.com/nostr-protocol/nips/blob/master/05.md), and [NIP-57 zaps](https://github.com/nostr-protocol/nips/blob/master/57.md) with the approved HOME mint interface and lg1 ingress.
+- Verify repeated offline receipt, automatic redelivery, and portable recovery on the stock wallet. Check direct Cashu and [NIP-61 nutzaps](https://github.com/nostr-protocol/nips/blob/master/61.md) with their respective compatible wallets.
+- Rehearse the optional aliases, memberships, creator payment pages, stream overlays, webhooks, and custom domains with isolated staging credentials.
 
 Lightning Goats is the first intended deployment. The aim is to keep the server independently deployable with configurable branding, domains and compatible mint integrations.
 

@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cashu Address</title>
+  <link rel="stylesheet" href="/cas/assets/site.css">
+  <script defer src="/cas/assets/qrcode.js"></script>
+  <script defer src="/cas/assets/jsQR.js"></script>
+  <script type="module" src="/cas/assets/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/cas">Cashu Address</a>
+    <nav aria-label="Main">
+      <a href="/cas/setup">Set up</a>
+      <a href="/cas/inbox">Inbox</a>
+      <a id="member-nav" href="/cas/member" hidden>Membership</a>
+      <a id="organization-nav" href="/cas/organization" hidden>Organization</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="home" hidden>
+      <h1>One address for incoming payments</h1>
+      <p class="lead">Share a Lightning address and receive locked ecash in your Cashu wallet, even when your phone is offline.</p>
+      <div class="actions"><a class="button primary" href="/cas/setup">Set up my address</a><a class="button" href="/cas/inbox">Open inbox</a></div>
+    </section>
+
+    <section id="setup" hidden>
+      <h1>Set up your address</h1>
+      <p class="lead">Add the payment mint in Cashu Wallet and enable automatic receipt. In <strong>Settings → Locked Ecash → Receive Locked Ecash</strong>, create an amountless request.</p>
+      <form id="route-form">
+        <label for="wallet-request">Locked wallet request</label>
+        <textarea id="wallet-request" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off" placeholder="creqA…"></textarea>
+        <div class="actions">
+          <label class="button file" for="qr-file">Scan or open QR image</label>
+          <input id="qr-file" class="file-input" type="file" accept="image/*" capture="environment">
+          <button id="read-settings" type="button">Load existing settings</button>
+          <button id="preview-route" type="button">Preview wallet</button>
+        </div>
+        <section id="fingerprint" class="callout" hidden>
+          <p>Spending key fingerprint <strong id="fingerprint-value"></strong></p>
+          <p class="muted">Signing authorizes this route. Check receipt in your wallet before sharing the address. A new route applies to future invoices.</p>
+        </section>
+
+        <fieldset>
+          <legend>Public profile</legend>
+          <label class="checkbox"><input type="checkbox" id="show-page"> Publish a payment page</label>
+          <label class="checkbox"><input type="checkbox" id="direct-request"> Include my direct Cashu request and its receiving details</label>
+          <label class="checkbox"><input type="checkbox" id="publish-nip05"> Publish a Nostr address lookup</label>
+          <details>
+            <summary>Profile details</summary>
+            <label for="display-name">Display name</label>
+            <input id="display-name" maxlength="120" autocomplete="off">
+            <label for="about">About</label>
+            <textarea id="about" rows="2" maxlength="1000"></textarea>
+            <label for="website">Website (HTTPS)</label>
+            <input id="website" type="url" maxlength="512" inputmode="url">
+            <label for="kind0">Import from a signed Nostr profile event</label>
+            <textarea id="kind0" rows="2" maxlength="16384" spellcheck="false" placeholder="Optional kind 0 event JSON"></textarea>
+            <button id="import-profile" type="button">Preview profile details</button>
+            <button id="fetch-profile" type="button" hidden>Find my signed Nostr profile</button>
+            <p id="profile-picture-hint" class="code" hidden></p>
+          </details>
+        </fieldset>
+        <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
+      </form>
+      <details>
+        <summary>Nutzap receiving details</summary>
+        <p>Import a signed kind 10019 event from your NIP-61 wallet to show its receiving details on your public payment page.</p>
+        <button id="nutzap-read" type="button">Sign to view sharing settings</button>
+        <form id="nutzap-form" hidden>
+          <label for="nutzap-event">Signed kind 10019 event JSON</label>
+          <textarea id="nutzap-event" rows="3" maxlength="10000" spellcheck="false" autocomplete="off"></textarea>
+          <button type="submit">Sign to share receiving details</button>
+          <button id="nutzap-hide" type="button" hidden>Sign to hide receiving details</button>
+        </form>
+      </details>
+      <section id="route-result" class="callout" hidden>
+        <h2>Your Lightning address</h2>
+        <p id="saved-address" class="code"></p>
+        <div class="actions"><button id="copy-address" type="button">Copy address</button><a id="open-payment" class="button" hidden>Open payment page</a></div>
+        <details>
+          <summary>Add this address to my Nostr profile</summary>
+          <p>Load your current signed profile above before preparing an update.</p>
+          <label class="checkbox"><input id="replace-nostr-address" type="checkbox"> Replace my existing Nostr Lightning address if present</label>
+          <button id="prepare-nostr-update" type="button">Review profile update</button>
+          <div id="nostr-update-review" hidden>
+            <p id="nostr-update-addresses"></p>
+            <button id="sign-nostr-update" type="button">Sign profile update</button>
+          </div>
+          <div id="nostr-update-result" hidden>
+            <label for="signed-profile-update">Signed profile update JSON</label>
+            <textarea id="signed-profile-update" readonly rows="3" spellcheck="false"></textarea>
+            <button id="publish-nostr-update" type="button">Publish signed update</button>
+            <button id="copy-nostr-update" type="button">Copy signed update</button>
+            <p>You can also publish the signed event through a compatible Nostr client.</p>
+          </div>
+        </details>
+      </section>
+    </section>
+
+    <section id="inbox" hidden>
+      <h1>Payment inbox</h1>
+      <p class="lead">Sign in with the Nostr key you used to set up the address. Exported ecash requires the original wallet spending key.</p>
+      <div class="actions"><button id="load-inbox" class="primary" type="button">Sign to view payments</button><button id="next-page" type="button" hidden>Next page</button></div>
+      <ul id="payment-list" aria-label="Incoming payments"></ul>
+      <form id="recovery-transport-form" class="callout" hidden>
+        <h2>Send unspent ecash to a new inbox</h2>
+        <p>Use a Receive Locked Ecash request with the original spending key. You’ll sign first as the account owner, then as the new wallet’s Nostr receiving identity.</p>
+        <label for="recovery-wallet-request">New wallet’s locked request</label>
+        <textarea id="recovery-wallet-request" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off"></textarea>
+        <button type="submit">Sign recovery request as owner</button>
+      </form>
+      <div id="recovery-transport-confirm" class="callout" hidden>
+        <p>Select the new wallet’s Nostr receiving identity in your signer.</p>
+        <button type="button" id="sign-recovery-transport">Sign as the new receiving identity</button>
+        <button type="button" id="cancel-recovery-transport">Cancel recovery request</button>
+      </div>
+      <section id="export-result" class="callout" hidden>
+        <h2>Wallet recovery token</h2>
+        <p>Only proofs confirmed unspent at export are included. Import with the original wallet key.</p>
+        <textarea id="export-token" aria-label="Cashu recovery token" readonly rows="4" spellcheck="false"></textarea>
+        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="download-recovery-file" type="button">Download encrypted file</button><button id="hide-token" type="button">Clear token</button></div>
+        <canvas id="token-qr" role="img" aria-label="Cashu recovery token QR" hidden></canvas>
+        <div id="export-recovery-code" hidden>
+          <p>Save this code separately from the file. You’ll need both to open the backup and the original wallet spending key to redeem it.</p>
+          <label for="export-code">New recovery code</label>
+          <textarea id="export-code" readonly rows="2" spellcheck="false" autocomplete="off"></textarea>
+          <button id="copy-export-code" type="button">Copy recovery code</button>
+        </div>
+      </section>
+      <p><a href="/cas/recovery">Open an encrypted recovery file</a></p>
+    </section>
+
+    <section id="recovery" hidden>
+      <h1>Open a Cashu recovery file</h1>
+      <p>The file and recovery code are read in this tab. Import the recovered Cashu token with the original wallet spending key.</p>
+      <form id="open-recovery-form">
+        <label for="open-recovery-file">Encrypted recovery file</label>
+        <input id="open-recovery-file" type="file" accept=".casecash,application/octet-stream" required>
+        <label for="open-recovery-code">Saved recovery code</label>
+        <input id="open-recovery-code" type="password" required maxlength="100" spellcheck="false" autocomplete="off">
+        <button type="submit">Open recovery file</button>
+        <button id="clear-open-recovery" type="button">Clear recovery details</button>
+      </form>
+      <div id="open-recovery-result" class="callout" hidden>
+        <label for="opened-recovery-token">Recovered Cashu token</label>
+        <textarea id="opened-recovery-token" readonly rows="4" spellcheck="false" autocomplete="off"></textarea>
+        <button id="copy-opened-token" type="button">Copy recovered token</button>
+      </div>
+    </section>
+
+    <section id="member" hidden>
+      <h1>Membership</h1>
+      <p class="lead">Sign with the Nostr account that owns your address. Your Free address and payment inbox remain available after a membership expires.</p>
+      <button id="load-member" type="button">Sign to view membership</button>
+      <p id="member-state"></p>
+      <ul id="member-notices" aria-label="Membership reminders"></ul>
+      <form id="member-preferences" hidden>
+        <label class="checkbox"><input id="renewal-reminders" type="checkbox"> Show renewal reminders here</label>
+        <label id="creator-reports-option" class="checkbox" hidden><input id="creator-reports-consent" type="checkbox"> Enable aggregate campaign reports</label>
+        <button type="submit">Sign to save preferences</button>
+      </form>
+      <ul id="member-aliases" aria-label="Membership aliases"></ul>
+      <form id="member-alias-form" hidden>
+        <label for="member-alias-name">New alias</label>
+        <input id="member-alias-name" required maxlength="63" autocomplete="off" spellcheck="false">
+        <button type="submit">Sign to claim alias</button>
+      </form>
+      <details id="member-history" hidden>
+        <summary>Recent orders</summary>
+        <label for="prior-member-order">Order</label>
+        <select id="prior-member-order"></select>
+        <button id="open-prior-member-order" type="button">Sign to view order</button>
+      </details>
+      <form id="member-order-form" hidden>
+        <h2>Prepay for a plan</h2>
+        <label id="member-plan-label" for="member-plan" hidden>Plan</label>
+        <select id="member-plan" hidden><option value="member">Member</option><option value="creator">Creator</option><option value="organization">Organization</option></select>
+        <p id="member-price"></p>
+        <label for="member-rail">Payment method</label>
+        <select id="member-rail"><option value="lightning">Lightning</option><option value="cashu">Cashu</option></select>
+        <label id="member-order-alias-label" for="member-order-alias">Name to reserve with this order (optional)</label>
+        <input id="member-order-alias" maxlength="63" autocomplete="off" spellcheck="false">
+        <button type="submit" class="primary">Sign to open checkout</button>
+      </form>
+      <section id="member-checkout" class="callout" hidden>
+        <h2>Membership order</h2>
+        <p id="member-checkout-state"></p>
+        <p id="member-invoice" class="code" hidden></p>
+        <div class="actions">
+          <a id="member-wallet" class="button primary" rel="noopener noreferrer" hidden>Open wallet</a>
+          <button id="copy-member-invoice" type="button" hidden>Copy invoice</button>
+          <button id="refresh-member-order" type="button">Sign to check status</button>
+          <button id="close-member-order" type="button">Close order view</button>
+        </div>
+      </section>
+      <section id="creator-tools" hidden>
+        <h2>Creator campaigns</h2>
+        <ul id="creator-campaigns" aria-label="Campaign aliases"></ul>
+        <form id="creator-campaign-form">
+          <label for="creator-campaign-name">Campaign name</label>
+          <input id="creator-campaign-name" required maxlength="63" autocomplete="off" spellcheck="false">
+          <button type="submit">Sign to claim campaign</button>
+        </form>
+        <div id="creator-report-tools" hidden>
+          <label for="creator-report-days">UTC days</label>
+          <input id="creator-report-days" type="number" min="1" max="31" value="7">
+          <div class="actions">
+            <button id="view-creator-report" type="button">Sign to view totals</button>
+            <button id="download-creator-report" type="button">Sign to download CSV</button>
+          </div>
+          <ul id="creator-report" aria-label="Daily campaign totals"></ul>
+          <form id="creator-overlay-form" hidden>
+            <label for="creator-overlay-campaign">Campaign for the OBS goal</label>
+            <select id="creator-overlay-campaign"></select>
+            <label for="creator-overlay-goal">Goal in sats</label>
+            <input id="creator-overlay-goal" type="number" min="1" max="2100000000000000" required>
+            <button type="submit">Create a 24-hour OBS link</button>
+          </form>
+          <label id="creator-overlay-link-label" for="creator-overlay-link" hidden>Private OBS Browser Source URL</label>
+          <input id="creator-overlay-link" readonly hidden>
+          <ul id="creator-overlay-links" aria-label="Active OBS links"></ul>
+        </div>
+      </section>
+      <section id="creator-webhooks" hidden>
+        <h2>Settlement webhooks</h2>
+        <p>Send signed notifications for confirmed Lightning settlements on a campaign. Your destination must use HTTPS on a host configured for this deployment.</p>
+        <button id="load-webhooks" type="button">Sign to view deliveries</button>
+        <ul id="webhook-subscriptions" aria-label="Webhook delivery status"></ul>
+        <form id="webhook-form" hidden>
+          <label for="webhook-campaign">Campaign</label>
+          <select id="webhook-campaign"></select>
+          <label for="webhook-destination">HTTPS destination</label>
+          <input id="webhook-destination" type="url" maxlength="1024" autocomplete="off" required>
+          <label class="checkbox"><input id="webhook-amount" type="checkbox"> Include the amount received</label>
+          <p class="muted">Changing this subscription cancels queued deliveries under its previous settings.</p>
+          <button type="submit">Sign to save webhook</button>
+        </form>
+      </section>
+    </section>
+
+    <section id="organization" hidden>
+      <h1>Organization domains</h1>
+      <p><a href="/cas/member">View prepaid plans</a></p>
+      <button id="organization-load" type="button">Sign to view domains</button>
+      <ul id="organization-domains" aria-label="Organization domains"></ul>
+      <form id="organization-proof">
+        <label for="organization-domain">Custom domain</label>
+        <input id="organization-domain" required maxlength="248" autocomplete="off" spellcheck="false">
+        <div class="actions">
+          <button type="submit" name="begin">Sign to start DNS proof</button>
+          <button type="submit" name="verify">Sign to verify DNS</button>
+        </div>
+      </form>
+      <section id="organization-proof-result" class="callout" hidden>
+        <h2>DNS TXT record</h2>
+        <label for="organization-txt-name">Name</label><input id="organization-txt-name" readonly>
+        <label for="organization-txt-value">Value</label><input id="organization-txt-value" readonly>
+      </section>
+      <section id="organization-recipients" hidden>
+        <h2>Recipients and administrators</h2>
+        <label for="organization-managed-domain">Manage domain</label>
+        <select id="organization-managed-domain"></select>
+        <button id="organization-load-recipients" type="button">Sign to view recipients</button>
+        <ul id="organization-recipient-list" aria-label="Recipient bindings"></ul>
+        <form id="organization-invite">
+          <label for="organization-recipient-name">Payment address name</label>
+          <input id="organization-recipient-name" required maxlength="63" spellcheck="false">
+          <label for="organization-recipient-key">Recipient Nostr public key in hex</label>
+          <input id="organization-recipient-key" required maxlength="64" spellcheck="false">
+          <button type="submit">Sign to invite recipient</button>
+        </form>
+        <form id="organization-admin" hidden>
+          <label for="organization-admin-key">Administrator Nostr public key in hex</label>
+          <input id="organization-admin-key" required maxlength="64" spellcheck="false">
+          <div class="actions">
+            <button name="grant" type="submit">Sign to grant</button>
+            <button name="revoke" type="submit">Sign to revoke</button>
+          </div>
+        </form>
+      </section>
+      <section>
+        <h2>Recipient invitations</h2>
+        <button id="organization-load-invites" type="button">Sign to view invitations</button>
+        <ul id="organization-invite-list" aria-label="Recipient invitations"></ul>
+      </section>
+      <section>
+        <h2>Read-only automation</h2>
+        <p>Domain owners can share routing status. Recipients can share settlements for their own accepted alias.</p>
+        <button id="organization-load-tokens" type="button">Sign to view tokens</button>
+        <ul id="organization-token-list" aria-label="Active automation tokens"></ul>
+        <form id="organization-token-form">
+          <label for="organization-token-domain">Domain for this token</label>
+          <input id="organization-token-domain" required maxlength="248" spellcheck="false">
+          <label for="organization-token-scope">Access</label>
+          <select id="organization-token-scope">
+            <option value="domain_status">Domain status only</option>
+            <option value="settlements">Settlements for one recipient alias</option>
+          </select>
+          <div id="organization-token-recipient" hidden>
+            <label for="organization-token-alias">Your accepted alias</label>
+            <input id="organization-token-alias" maxlength="63" spellcheck="false">
+            <label class="checkbox"><input type="checkbox" id="organization-token-share"> Include the amount received</label>
+          </div>
+          <button type="submit">Sign to create a token for up to 24 hours</button>
+        </form>
+        <div id="organization-token-result" class="callout" hidden>
+          <label for="organization-token-value">New bearer token</label>
+          <input id="organization-token-value" readonly>
+          <button id="organization-hide-token" type="button">Clear token</button>
+        </div>
+      </section>
+    </section>
+
+    <section id="overlay" class="stream-overlay" hidden>
+      <p id="overlay-total" class="stream-total">Campaign goal unavailable</p>
+      <progress id="overlay-progress" aria-label="Campaign goal progress" hidden></progress>
+    </section>
+
+    <section id="payment" hidden>
+      <h1 id="payment-name">Payment page</h1>
+      <p id="payment-about" class="lead"></p>
+      <a id="payment-website" rel="noopener noreferrer" hidden>Recipient website</a>
+      <div id="payment-options" hidden>
+        <section class="callout">
+          <h2>Lightning</h2>
+          <p id="payment-address" class="code"></p>
+          <canvas id="lightning-qr" role="img" aria-label="LNURL-pay QR"></canvas>
+          <div class="actions"><a id="lightning-link" class="button primary">Open Lightning wallet</a><button id="copy-lightning">Copy address</button><button id="copy-lnurl">Copy LNURL</button></div>
+        </section>
+        <section id="cashu-option" class="callout" hidden>
+          <h2>Direct Cashu</h2>
+          <p>Pay the wallet directly with compatible Cashu ecash. These payments may bypass this site's inbox.</p>
+          <canvas id="cashu-qr" role="img" aria-label="Direct locked Cashu request QR"></canvas>
+          <button id="copy-cashu">Copy wallet request</button>
+        </section>
+        <section id="nutzap-option" class="callout" hidden>
+          <h2>Nutzaps</h2>
+          <p>Use a NIP-61 compatible client with these recipient preferences.</p>
+          <dl>
+            <dt>Nostr recipient</dt><dd id="nutzap-author" class="code"></dd>
+            <dt>Receiving key</dt><dd id="nutzap-key" class="code"></dd>
+            <dt>Sat mints</dt><dd><ul id="nutzap-mints"></ul></dd>
+            <dt>Receiving relays</dt><dd><ul id="nutzap-relays"></ul></dd>
+          </dl>
+        </section>
+      </div>
+    </section>
+
+    <section id="signer-panel" class="callout" hidden>
+      <h2>Approve in your Android signer</h2>
+      <p>Open your signer, approve the event, then paste the signed event JSON returned to your clipboard. Keep this tab open.</p>
+      <a id="mobile-signer" class="button">Open Android signer</a>
+      <label for="signed-result">Signed event JSON</label>
+      <textarea id="signed-result" rows="2" spellcheck="false" autocomplete="off"></textarea>
+      <div class="actions"><button id="submit-signed" class="primary" type="button">Continue</button><button id="cancel-sign" type="button">Cancel</button></div>
+    </section>
+    <p id="status" role="status" aria-live="polite" tabindex="-1"></p>
+  </main>
+</body>
+</html>

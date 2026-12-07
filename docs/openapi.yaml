@@ -1,0 +1,1157 @@
+openapi: 3.1.0
+info:
+  title: Cashu Address Server
+  version: 0.1.0
+  description: Enrollment, LNURL-pay, owner recovery and optional membership interfaces. Payment forwarding and enrollment are disabled by default.
+paths:
+  /healthz:
+    get:
+      summary: Check HTTP liveness
+      responses:
+        "204":
+          description: The HTTP process responds
+  /.well-known/lnurlp/{name}:
+    get:
+      summary: Discover a personal payment address
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+      responses:
+        "200":
+          description: LUD-06 payRequest metadata or an LNURL error for an unknown address
+        "404":
+          description: Payment routes disabled
+  /lnurlp/{name}/callback:
+    get:
+      summary: Request an invoice for a personal payment
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+        - in: query
+          name: amount
+          required: true
+          schema:
+            type: integer
+            minimum: 1000
+            multipleOf: 1000
+        - in: query
+          name: nostr
+          schema:
+            type: string
+            maxLength: 8192
+        - in: query
+          name: lnurl
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Verified invoice with pr and routes, or an LNURL error
+        "404":
+          description: Payment routes disabled
+  /.well-known/nostr.json:
+    get:
+      summary: Resolve an opt-in Nostr identity and preserve the legacy registry
+      parameters:
+        - in: query
+          name: name
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Names and optional legacy relay hints
+  /api/v1/address/{name}:
+    get:
+      summary: Read the opted-in payment page data
+      parameters:
+        - $ref: '#/components/parameters/AddressName'
+      responses:
+        "200":
+          description: Public profile, Lightning address, LNURL and separately opted-in direct request and NIP-61 capability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, display_name, about, website, lnurl, direct_request, nutzap]
+                properties:
+                  address: {type: string}
+                  display_name: {type: string}
+                  about: {type: string}
+                  website: {type: string}
+                  lnurl: {type: string}
+                  direct_request: {type: [string, 'null']}
+                  nutzap:
+                    oneOf:
+                      - $ref: '#/components/schemas/NutzapCapability'
+                      - type: 'null'
+        "404":
+          description: Unknown or private payment page
+  /api/v1/account/nutzap/challenge:
+    post:
+      summary: Create a one-use NIP-98 challenge for nutzap display settings
+      responses:
+        "200":
+          description: Canonical signed action URL
+  /api/v1/account/nutzap:
+    post:
+      summary: Read or change consent to show the account's signed kind 10019 capability
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action]
+                  properties:
+                    action: {const: read}
+                - type: object
+                  additionalProperties: false
+                  required: [action, revision, event]
+                  properties:
+                    action: {const: publish}
+                    revision: {type: integer, minimum: 0}
+                    event: {type: string, description: Complete signed kind 10019 event JSON}
+                - type: object
+                  additionalProperties: false
+                  required: [action, revision]
+                  properties:
+                    action: {const: hide}
+                    revision: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: Current revision and capability, or null capability after hide
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, capability]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  capability:
+                    oneOf:
+                      - $ref: '#/components/schemas/NutzapCapability'
+                      - type: 'null'
+        "401":
+          description: Invalid or consumed signature challenge
+        "409":
+          description: Missing enrollment, stale settings revision or older event
+        "422":
+          description: Invalid action or incompatible receiving event
+  /api/v1/account/preview:
+    post:
+      summary: Preview the spending-key fingerprint of a locked wallet request
+      responses:
+        "200":
+          description: Hex-encoded fingerprint
+        "422":
+          description: Invalid wallet request
+  /api/v1/account/profile-suggestion:
+    post:
+      summary: Validate and preview metadata from a signed kind 0 event
+      responses:
+        "200":
+          description: Sanitized, uncommitted metadata
+        "422":
+          description: Invalid or unsigned event
+  /api/v1/profile-relay/publish:
+    post:
+      summary: Publish an exact user-signed kind 0 update through configured write relays when enabled
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous, address, signed]
+              properties:
+                previous: {type: string, description: Original signed kind 0 event as JSON}
+                address: {type: string, description: Active CAS Lightning address}
+                signed: {type: string, description: Approved signed kind 0 update as JSON}
+      responses:
+        "200":
+          description: Relay acknowledgments for the exact signed event, including already-current relays
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, attempted, event_id]
+                properties:
+                  accepted: {type: integer, minimum: 0}
+                  attempted: {type: integer, minimum: 1}
+                  event_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        "404":
+          description: Profile publication disabled
+        "409":
+          description: More recent profile observed or address owner mismatch
+        "412":
+          description: The advertised write relays and deployment allowlist have no match
+        "422":
+          description: Invalid, modified, or expired signed update
+        "429":
+          description: Profile relay capacity exhausted
+        "503":
+          description: Complete preflight or publication result unavailable
+  /api/v1/profile-relay/{author}:
+    get:
+      summary: Fetch a signed profile from configured relays when profile relay lookup is enabled
+      parameters:
+        - name: author
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+      responses:
+        "200":
+          description: Verified kind 0 event, sanitized suggestions, approved write hints and responding relay count
+        "404":
+          description: No profile found on the configured responding relays, or lookup disabled
+        "429":
+          description: Profile lookup capacity exhausted
+        "503":
+          description: No configured relay completed the lookup
+  /api/v1/account/profile-proposal:
+    post:
+      summary: Prepare an unsigned kind 0 update for a Lightning address owned by the profile author
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [event, address, replace]
+              properties:
+                event: {type: string, description: Current signed kind 0 event as JSON}
+                address: {type: string, description: Active CAS Lightning address}
+                replace: {type: boolean, description: Explicitly permit changing an existing Lightning address}
+      responses:
+        "200":
+          description: Unsigned kind 0 template, expected signer and previous Lightning address
+        "409":
+          description: The profile author does not own that active CAS address
+        "422":
+          description: Invalid signed event, incompatible address, or replacement consent required
+  /api/v1/account/settings/challenge:
+    post:
+      summary: Allocate a challenge for signed owner settings
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+  /api/v1/account/settings:
+    post:
+      summary: Read the current wallet version and preferences
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: The current owner settings
+        "401":
+          description: Invalid or consumed authorization
+  /api/v1/account/challenge:
+    post:
+      summary: Allocate a short-lived enrollment challenge
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sign_url]
+                properties:
+                  sign_url:
+                    type: string
+                    format: uri
+        "404":
+          description: Enrollment disabled
+        "503":
+          description: Enrollment unavailable
+  /api/v1/account/route:
+    post:
+      summary: Create or version a wallet route
+      security:
+        - Nostr: []
+      parameters:
+        - name: challenge
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{43}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [wallet_request, expected_version, disclose_direct_request]
+              properties:
+                wallet_request:
+                  type: string
+                  maxLength: 8192
+                expected_version:
+                  type: integer
+                  minimum: 0
+                disclose_direct_request:
+                  type: boolean
+                profile:
+                  type: object
+                  required: [visible, publish_nip05, display_name, about, website]
+                  additionalProperties: false
+                  properties:
+                    visible:
+                      type: boolean
+                    publish_nip05:
+                      type: boolean
+                    display_name:
+                      type: string
+                    about:
+                      type: string
+                    website:
+                      type: string
+      responses:
+        "200":
+          description: Address and newly committed wallet route version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, route_version]
+                properties:
+                  address:
+                    type: string
+                  route_version:
+                    type: integer
+                    minimum: 1
+        "400":
+          description: Invalid query encoding
+        "401":
+          description: Invalid, expired or consumed authorization
+        "403":
+          description: Account suspended
+        "404":
+          description: Enrollment disabled
+        "409":
+          description: Route version conflict or reserved address
+        "413":
+          description: Body exceeds the request budget
+        "422":
+          description: Invalid wallet request or enrollment terms
+        "503":
+          description: Enrollment unavailable
+  /api/v1/inbox/challenge:
+    post:
+      summary: Allocate a signed inbox action challenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  enum: [list, export, retry, retarget]
+      responses:
+        "200":
+          description: Canonical URL for the NIP-98 u tag
+  /api/v1/inbox:
+    post:
+      summary: List the signed owner's private payments
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                before:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Private page of payments, the next cursor and whether transport recovery is enabled
+        "401":
+          description: Invalid or consumed authorization
+  /api/v1/inbox/export:
+    post:
+      summary: Export original proofs freshly confirmed unspent
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        $ref: '#/components/requestBodies/InboxOperation'
+      responses:
+        "200":
+          description: Compatible cashuA token and its face value in sats
+        "401":
+          description: Invalid or consumed authorization
+        "404":
+          description: Payment unavailable to the signer
+        "409":
+          description: No currently confirmed unspent proofs
+        "503":
+          description: Recovery or mint observation unavailable
+  /api/v1/inbox/retry:
+    post:
+      summary: Schedule a fresh delivery to the current verified transport for that payment
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        $ref: '#/components/requestBodies/InboxOperation'
+      responses:
+        "200":
+          description: Whether a fresh attempt was scheduled
+        "401":
+          description: Invalid or consumed authorization
+        "404":
+          description: Payment unavailable to the signer
+  /api/v1/inbox/retarget:
+    post:
+      summary: Verify a new receiving transport for the original locked payment
+      security:
+        - Nostr: []
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+        - in: header
+          name: X-CAS-Transport-Authorization
+          required: true
+          description: NIP-98 authorization by the replacement wallet's Nostr transport key for the same URL, POST method and exact body
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation, wallet_request]
+              properties:
+                operation: {type: string, format: uuid}
+                wallet_request: {type: string, maxLength: 8192}
+      responses:
+        "200":
+          description: A fresh proof check was scheduled if the payment was eligible and idle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [refresh_scheduled]
+                properties:
+                  refresh_scheduled: {type: boolean}
+        "401":
+          description: Missing, invalid or consumed owner or transport authorization
+        "404":
+          description: Recovery is disabled or payment unavailable to the signer
+        "422":
+          description: The wallet request changed the spending lock or had incompatible terms, mint or relays
+  /api/v1/membership/catalog:
+    get:
+      summary: Read the current fixed-sat Member offer and admission status
+      responses:
+        "200":
+          description: Current price, term, grace, aliases and supported rails when available
+        "404":
+          description: The membership upstream is unavailable
+  /api/v1/membership/challenge:
+    post:
+      summary: Issue a one-use signing target for a membership action
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [open, status, entitlement, alias, preferences, campaign, report, report_csv, overlay_create, overlay_revoke, webhooks, webhook, webhook_revoke]}
+      responses:
+        "200":
+          description: Canonical URL to sign
+  /api/v1/membership/orders:
+    post:
+      summary: Reserve an optional alias and start or resume an order
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation, rail]
+              properties:
+                operation: {type: string, format: uuid}
+                rail: {type: string, enum: [lightning, cashu]}
+                plan: {type: string, enum: [member, creator, organization], default: member}
+                alias: {type: [string, 'null'], maxLength: 63}
+      responses:
+        "200":
+          description: Frozen order with its checkout when available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipOrder'
+        "409":
+          description: Alias unavailable, order conflict or order limit
+        "503":
+          description: Admission paused or merchant unavailable
+  /api/v1/membership/order-status:
+    post:
+      summary: Read the signer's order status and settlement receipt
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        $ref: '#/components/requestBodies/InboxOperation'
+      responses:
+        "200":
+          description: Owner-only order status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipOrder'
+        "404":
+          description: The signer does not own this order
+  /api/v1/membership/entitlement:
+    post:
+      summary: Read the signer's term, aliases and recent order IDs
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, maxProperties: 0}
+      responses:
+        "200":
+          description: Active, grace, expired or absent Member term, aliases and up to 20 recent order IDs
+  /api/v1/membership/alias:
+    post:
+      summary: Claim an available alias within an active Member term
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alias]
+              properties:
+                alias: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Alias owned by the signer
+        "409":
+          description: Alias unavailable or entitlement limit reached
+  /api/v1/membership/preferences:
+    post:
+      summary: Save opt-in renewal and Creator report preferences
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [renewal_reminders, creator_reports]
+              properties:
+                renewal_reminders: {type: boolean}
+                creator_reports: {type: boolean}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/campaign:
+    post:
+      summary: Claim a campaign alias under an active Creator term
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alias]
+              properties:
+                alias: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/report:
+    post:
+      summary: Return owner-only campaign aggregates
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/report-csv:
+    post:
+      summary: Return campaign CSV in a JSON field named csv
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 31}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay-create:
+    post:
+      summary: Create a private expiring read-only campaign goal link
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [campaign, goal_sats, hours]
+              properties:
+                campaign: {type: string, maxLength: 63}
+                goal_sats: {type: integer, minimum: 1}
+                hours: {type: integer, minimum: 1, maximum: 168}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay-revoke:
+    post:
+      summary: Revoke an overlay link owned by the signer
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "404":
+          description: Entitlement, consent or record unavailable
+  /api/v1/membership/overlay:
+    get:
+      summary: Read the aggregate received sats and goal for an unexpired overlay
+      security: [{OverlayBearer: []}]
+      responses:
+        "200":
+          description: Only goal_sats and received_sats
+        "404":
+          description: Overlay unavailable, expired, disabled or revoked
+  /api/v1/membership/webhooks:
+    post:
+      summary: Read owned subscriptions and bounded delivery counts
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, maxProperties: 0}
+      responses:
+        "200":
+          description: Owned destinations, privacy preferences and queue counters
+  /api/v1/membership/webhook:
+    post:
+      summary: Subscribe an allowed destination to authenticated campaign settlements
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [campaign, destination]
+              properties:
+                campaign: {type: string, maxLength: 63}
+                destination: {type: string, format: uri, maxLength: 1024}
+                share_amount: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Stable subscription ID for identical settings
+        "400":
+          description: Destination or campaign invalid
+        "404":
+          description: Campaign or capability unavailable
+  /api/v1/membership/webhook-revoke:
+    post:
+      summary: Revoke an owned webhook and cancel currently queued deliveries
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Subscription revoked
+        "404":
+          description: Subscription unavailable to the signer
+  /api/v1/organization/available:
+    get:
+      summary: Read whether the Organization control service is available
+      responses:
+        "200":
+          description: Control service available
+        "404":
+          description: Control service is disabled
+  /api/v1/organization/challenge:
+    post:
+      summary: Create a one-use signed action URL on the primary origin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [begin, verify, domains, admin, invite, accept, revoke, recipients, invitations, token_create, tokens, token_revoke]}
+      responses:
+        "200":
+          description: Canonical URL for NIP-98 signing
+  /api/v1/organization/begin:
+    post:
+      summary: Create or rotate a pending DNS proof
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/verify:
+    post:
+      summary: Verify the current DNS TXT proof and start a renewable lease
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/domains:
+    post:
+      summary: Read the owner's and delegated administrator's domains
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/admin:
+    post:
+      summary: Grant or revoke the domain owner's scoped administrator
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, identity, enabled]
+              properties:
+                domain: {type: string, maxLength: 248}
+                identity: {type: string, maxLength: 64}
+                enabled: {type: boolean}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/invite:
+    post:
+      summary: Invite a Nostr public key to an available domain address
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name, recipient]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+                recipient: {type: string, maxLength: 64}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/accept:
+    post:
+      summary: Accept an invitation as its intended recipient
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/revoke:
+    post:
+      summary: Revoke future payments without changing the historical owner
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/recipients:
+    post:
+      summary: Read domain recipient bindings as its owner or administrator
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/invitations:
+    post:
+      summary: Read the signer's invitations and accepted bindings
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/token-create:
+    post:
+      summary: Issue a bounded read-only token for a domain owner or an accepted recipient
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain, scope, hours]
+              properties:
+                domain: {type: string, maxLength: 248}
+                scope: {type: string, enum: [domain_status, settlements]}
+                alias: {type: [string, 'null'], maxLength: 63}
+                hours: {type: integer, minimum: 1, maximum: 168}
+                share_amount: {type: boolean, default: false}
+      responses:
+        "200":
+          description: Token ID and one-time plaintext token
+        "403":
+          description: Active Organization term required
+        "404":
+          description: Scope unavailable to the signer
+  /api/v1/organization/tokens:
+    post:
+      summary: List the signer's unexpired token metadata
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, maxProperties: 0}
+      responses:
+        "200":
+          description: Token IDs and scopes without the plaintext bearer
+  /api/v1/organization/token-revoke:
+    post:
+      summary: Revoke a token issued by the signer
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: Revocation confirmed
+        "404":
+          description: Token unavailable to the signer
+  /api/v1/organization/automation/domain:
+    get:
+      summary: Read routability for the token's exact domain
+      security: [{OrganizationBearer: []}]
+      responses:
+        "200":
+          description: Version 1 domain status
+        "404":
+          description: Active domain-status scope unavailable
+  /api/v1/organization/automation/settlements:
+    get:
+      summary: Read confirmed settlement events for the token's exact recipient alias
+      security: [{OrganizationBearer: []}]
+      parameters:
+        - in: query
+          name: after
+          description: Recording-order cursor from next_after
+          schema: {type: integer, format: int64, minimum: 0, default: 0}
+      responses:
+        "200":
+          description: Version 1 page with events, next_after and more
+        "400":
+          description: Invalid cursor or query
+        "404":
+          description: Active settlement scope unavailable
+components:
+  schemas:
+    NutzapCapability:
+      type: object
+      required: [author, receiving_key, sat_mints, relays, event_id]
+      properties:
+        author: {type: string, pattern: '^[a-f0-9]{64}$'}
+        receiving_key: {type: string, pattern: '^[a-f0-9]{64}$'}
+        sat_mints: {type: array, items: {type: string, format: uri}}
+        relays: {type: array, items: {type: string, format: uri}}
+        event_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+    MembershipOrder:
+      type: object
+      properties:
+        operation: {type: string, format: uuid}
+        rail: {type: string, enum: [lightning, cashu]}
+        plan: {type: string, enum: [member, creator, organization]}
+        amount_sat: {type: integer, minimum: 1}
+        term_seconds: {type: integer, minimum: 86400}
+        grace_seconds: {type: integer, minimum: 0}
+        alias: {type: [string, 'null']}
+        alias_activated: {type: boolean}
+        expires_unix: {type: integer, format: int64}
+        checkout: {type: [string, 'null']}
+        settled_unix: {type: [integer, 'null'], format: int64}
+        granted_until_unix: {type: [integer, 'null'], format: int64}
+  parameters:
+    AddressName:
+      in: path
+      name: name
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$'
+        maxLength: 63
+    InboxChallenge:
+      in: query
+      name: challenge
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{43}$'
+  requestBodies:
+    InboxOperation:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [operation]
+            properties:
+              operation:
+                type: string
+                format: uuid
+  securitySchemes:
+    OrganizationBearer:
+      type: http
+      scheme: bearer
+    OverlayBearer:
+      type: http
+      scheme: bearer
+    Nostr:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Nostr followed by a space and a Base64-encoded NIP-98 event binding the exact URL, POST method and SHA-256 body digest.

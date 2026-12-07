@@ -1,0 +1,45 @@
+# Role for lg1. Review the deployment gate before activation.
+[Unit]
+Description=Cashu Address Server Public Unix-socket edge
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=cas_web
+Group=cas-edge
+EnvironmentFile=/etc/cashu-address/web.env
+ExecStart=/opt/cashu-address/current/cashu-address-server serve
+RuntimeDirectory=cas-edge
+RuntimeDirectoryMode=0750
+SupplementaryGroups=cas-claimant-http cas-inbox-http cas-member-http cas-organization-http cas-org-automation-http cas-profile-http
+LoadCredential=route-key:/etc/cashu-address/credentials/web/route-key
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+Slice=cas.slice
+
+[Install]
+WantedBy=multi-user.target
