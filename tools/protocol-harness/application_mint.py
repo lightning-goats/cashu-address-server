@@ -20,7 +20,7 @@ import httpx
 from mnemonic import Mnemonic
 
 import mint_acceptance
-from direct_issuance import FACE, FEE_PPK, NET, QUOTE_PATH, redeem
+from direct_issuance import FEE_PPK, QUOTE_PATH, redeem
 from mint_acceptance import Fixture, PROJECT_TOKEN, TEST_SIGNER, expect, start_mint
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -35,7 +35,7 @@ def short_first_payment_invoice():
     def issue(sats, **kwargs):
         nonlocal shortened
         signed, preimage = original(sats, **kwargs)
-        if shortened or sats != FACE or kwargs.get("digest") is None:
+        if shortened or kwargs.get("digest") is None:
             return signed, preimage
         decoded = bolt11.decode(signed)
         tags = bolt11.Tags([
@@ -318,14 +318,17 @@ def run(support, test_binary, pg_bin):
             assert len(receipts) == 2
             receipt_hashes = {verified_receipt_hash(receipt) for receipt in receipts}
             assert len(receipt_hashes) == 2 and receipt_hashes <= reserve.paid
+            received_amounts = []
             for payment in payments:
                 recipient = PrivateKey(bytes.fromhex(payment["recipient"]))
                 wrong = [PrivateKey(bytes.fromhex(key)) for key in payment["wrong"]]
                 proofs = payment["proofs"]
-                assert sum(proof["amount"] for proof in proofs) == FACE
-                redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, NET)
+                face = sum(proof["amount"] for proof in proofs)
+                received_amounts.append(face)
+                redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, face - 1)
+            assert sorted(received_amounts) == [2, 15, 15]
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
-    print("With CAS stopped, disposable Nutshell rejected the replacement wallet key and redeemed the three rotated-account payments for 14 sats each with the original key.")
+    print("With CAS stopped, disposable Nutshell rejected the replacement key and redeemed the 2-sat minimum and both 15-sat zaps for 1, 14, and 14 sats with the original key.")
 
 
 def redeem_recovery(socket_path):
