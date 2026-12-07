@@ -16,6 +16,7 @@ import time
 from unittest.mock import patch
 
 import bolt11
+from cashu.core.base import TokenV3
 from coincurve import PrivateKey, PublicKeyXOnly
 import httpx
 from mnemonic import Mnemonic
@@ -28,6 +29,24 @@ PROJECT = Path(__file__).resolve().parents[2]
 PRIVATE = "/private/cas/v1/"
 SHORT_EXPIRY_SECONDS = 10
 KEYSET_INACTIVE = 12002
+
+
+def received_proofs(content, classpath):
+    payload = json.loads(content)
+    if not classpath:
+        return payload["proofs"]
+    decoded = subprocess.run(
+        ["java", "-cp", classpath, "ReceiveCodecKt"], input=content, text=True,
+        stdout=subprocess.PIPE, check=True, timeout=10,
+    )
+    request_id, serialized = decoded.stdout.splitlines()
+    assert request_id == payload["id"]
+    token = TokenV3.deserialize(serialized)
+    assert token.mints == [payload["mint"]]
+    assert token.unit == payload["unit"] == "sat"
+    proofs = [proof.to_dict(include_dleq=True) for proof in token.proofs]
+    assert proofs == payload["proofs"]
+    return proofs
 
 # Installed only into the copied mint launcher on the disposable Unix socket.
 KEYSET_CONTROL = """
@@ -437,7 +456,7 @@ def run(support, test_binary, pg_bin):
             payments = json.loads((root / "wallets.json").read_text())
             assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 4
             assert len(payments) == 3
-            assert sum("replayed" in payment for payment in payments) == 1
+            assert sum("replayed_payload" in payment for payment in payments) == 1
             assert set(server.issued) == set(server.quotes)
             _, first_quote = next(iter(server.quotes.values()))
             first_invoice = bolt11.decode(first_quote["request"])
@@ -448,18 +467,23 @@ def run(support, test_binary, pg_bin):
             receipt_hashes = {verified_receipt_hash(receipt) for receipt in receipts}
             assert len(receipt_hashes) == 2 and receipt_hashes <= reserve.paid
             received_amounts = []
+            android_codec = os.environ.get("CAS_TEST_ANDROID_RECEIVE_CLASSPATH")
             for payment in payments:
                 recipient = PrivateKey(bytes.fromhex(payment["recipient"]))
                 wrong = [PrivateKey(bytes.fromhex(key)) for key in payment["wrong"]]
-                proofs = payment["proofs"]
+                proofs = received_proofs(payment["payload"], android_codec)
+                replayed_payload = payment.get("replayed_payload")
+                replayed = received_proofs(replayed_payload, android_codec) if replayed_payload else None
                 face = sum(proof["amount"] for proof in proofs)
                 received_amounts.append(face)
                 redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, face - 1,
-                       replayed=payment.get("replayed"))
+                       replayed=replayed)
             assert sorted(received_amounts) == [2, 15, 15]
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
     print("With CAS stopped, disposable Nutshell rejected the replacement key and redeemed the 2-sat minimum and both 15-sat zaps for 1, 14, and 14 sats with the original key.")
     print("Nutshell redeemed the refreshed gift once and rejected the original evicted gift's proofs with fresh swap outputs.")
+    if android_codec:
+        print("The pinned Android receive codec converted all three gifts and the replayed original to Cashu tokens. Disposable Nutshell redeemed the expected proofs.")
 
 
 def redeem_recovery(socket_path):
