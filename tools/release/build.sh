@@ -43,6 +43,7 @@ export RUSTFLAGS="--remap-path-prefix=$source=/cas-source --remap-path-prefix=${
     mkdir -p "$bundle/web/vendor"
     cp -- web/vendor/{ORIGINS.md,jsQR.LICENSE,qrcode.LICENSE} "$bundle/web/vendor/"
     install -Dm0755 "$source/tools/postgres/pitr.py" "$bundle/tools/postgres/pitr.py"
+    install -Dm0644 "$source/tools/private-tls/probe-mint.py" "$bundle/tools/private-tls/probe-mint.py"
     install -Dm0755 "$source/tools/recovery/open-export.mjs" "$bundle/tools/recovery/open-export.mjs"
 )
 file "$bundle/cashu-address-server" | sed 's@^[^:]*:@cashu-address-server:@' > "$bundle/elf.txt"

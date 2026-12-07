@@ -4,6 +4,34 @@ Owner review is pending. This proposal is independent of the existing project
 quote and fee conversion endpoints. The fixture uses the pinned project endpoint
 as evidence that the patched mint accepts direct issuance into locked outputs.
 
+## Read-only staging check
+
+Once the HOME owner provisions the private adapter, run the keyset probe
+from an approved operator session on the intended source host. The session
+needs access to the provisioned claimant bearer and both client PEM files.
+Run it from that session so the claimant and ordinary edge identity use the
+same source host. Keep the bearer outside the edge service's credential
+directory.
+
+```sh
+python3 tools/private-tls/probe-mint.py \
+  --origin https://PRIVATE_MINT_ORIGIN \
+  --ca /path/to/mint-ca \
+  --claimant /path/to/mint-client \
+  --edge /path/to/ordinary-edge-client.pem \
+  --token-file /path/to/mint-token
+```
+
+The probe sends only `GET /private/cas/v1/keysets/active`. It first checks
+that the claimant receives a sat keyset. The edge identity and the
+connection without a client certificate each present the same claimant
+bearer and must be explicitly refused. The claimant with a generated
+wrong bearer must receive HTTP 401 or 403. Redirects, timeouts, an
+unavailable endpoint and server certificate failures fail the probe. The
+JSON output contains outcome labels and HTTP statuses only. Record the
+reviewed result in the deployment issue. Proof issuance, recovery scope
+and the deployed ingress routes have separate acceptance procedures.
+
 ## Quote creation and lookup
 
 - The claimant authenticates over encrypted private transport using mTLS and a
