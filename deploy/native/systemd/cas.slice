@@ -1,0 +1,6 @@
+[Unit]
+Description=Cashu Address Server isolated application slice
+
+[Slice]
+MemoryAccounting=yes
+IOAccounting=yes

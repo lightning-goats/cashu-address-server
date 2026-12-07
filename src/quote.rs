@@ -100,6 +100,14 @@ impl<M: Mint, J: RecoveryJournal> QuoteService<M, J> {
         }
     }
 
+    pub async fn existing_invoice(
+        &self,
+        intent: &PaymentIntent<'_>,
+        now: u64,
+    ) -> Result<Option<String>, QuoteError> {
+        Ok(self.store.prior_invoice(intent, now).await?)
+    }
+
     pub async fn recipient(&self, name: &str) -> Result<secp256k1::XOnlyPublicKey, QuoteError> {
         Ok(self.store.recipient(name).await?)
     }

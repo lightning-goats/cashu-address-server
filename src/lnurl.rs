@@ -294,6 +294,7 @@ pub struct PayRoutes<M, J> {
     pub policy: PayPolicy,
     pub claimant: QuoteService<M, J>,
     admission: tokio::sync::Semaphore,
+    pause: Option<std::path::PathBuf>,
 }
 
 impl<M, J> PayRoutes<M, J> {
@@ -302,7 +303,28 @@ impl<M, J> PayRoutes<M, J> {
             policy,
             claimant,
             admission: tokio::sync::Semaphore::new(8),
+            pause: None,
         }
+    }
+
+    pub fn with_admission_pause_file(
+        mut self,
+        path: std::path::PathBuf,
+    ) -> Result<Self, LnurlError> {
+        if !path.is_absolute() {
+            return Err(LnurlError::Terms);
+        }
+        self.pause = Some(path);
+        Ok(self)
+    }
+
+    fn admission_paused(&self) -> bool {
+        self.pause.as_ref().is_some_and(|path| {
+            !matches!(
+                std::fs::symlink_metadata(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        })
     }
 }
 
@@ -372,11 +394,20 @@ async fn callback_inner<M: Mint, J: RecoveryJournal>(
         exact_description: &exact_description,
         verified_zap,
     };
-    let pr = routes
-        .claimant
-        .invoice(intent, now)
-        .await
-        .map_err(map_error)?;
+    let pr = if routes.admission_paused() {
+        routes
+            .claimant
+            .existing_invoice(&intent, now)
+            .await
+            .map_err(map_error)?
+            .ok_or(LnurlError::Unavailable)?
+    } else {
+        routes
+            .claimant
+            .invoice(intent, now)
+            .await
+            .map_err(map_error)?
+    };
     Ok(Invoice { pr, routes: [] })
 }
 

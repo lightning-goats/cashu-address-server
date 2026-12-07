@@ -80,3 +80,6 @@ python3 -c 'import json,sys; ack=json.load(open(sys.argv[1])); assert ack["opera
 kill "$server_pid"
 wait "$server_pid" || true
 server_pid=
+
+tools/ingress/test-reservations.sh
+tools/ingress/test-roles.sh

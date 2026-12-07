@@ -1,0 +1,54 @@
+# Role for lg1. Review the deployment gate before activation.
+[Unit]
+Description=Cashu Address Server Mint claimant and reconciler
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=cas_claimant
+Group=cas-claimant-http
+EnvironmentFile=/etc/cashu-address/claimant.env
+ExecStart=/opt/cashu-address/current/cashu-address-server claimant
+RuntimeDirectory=cas-claimant
+RuntimeDirectoryMode=0750
+LoadCredential=route-key:/etc/cashu-address/credentials/claimant/route-key
+LoadCredential=payment-key:/etc/cashu-address/credentials/claimant/payment-key
+LoadCredential=delivery-handoff-key:/etc/cashu-address/credentials/claimant/delivery-handoff-key
+LoadCredential=mint-ca:/etc/cashu-address/credentials/claimant/mint-ca
+LoadCredential=mint-client:/etc/cashu-address/credentials/claimant/mint-client
+LoadCredential=mint-token:/etc/cashu-address/credentials/claimant/mint-token
+LoadCredential=journal-ca:/etc/cashu-address/credentials/claimant/journal-ca
+LoadCredential=journal-client:/etc/cashu-address/credentials/claimant/journal-client
+LoadCredential=journal-token:/etc/cashu-address/credentials/claimant/journal-token
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+Slice=cas.slice
+
+[Install]
+WantedBy=multi-user.target

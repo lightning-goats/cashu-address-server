@@ -221,18 +221,18 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     async fn list(&self, owner: [u8; 32], page: Page) -> Result<serde_json::Value, InboxError> {
         let mut items = sqlx::query_as::<_, Item>(
             "SELECT p.operation, p.amount_msat, floor(extract(epoch FROM p.created_at))::bigint AS created_unix,
-               p.paid_at IS NOT NULL AS paid,
+               p.paid,
                EXISTS (SELECT 1 FROM personal_issuance i WHERE i.operation = p.operation) AS issued,
                s.state AS proof_state, floor(extract(epoch FROM s.observed_at))::bigint AS last_checked_unix,
                (SELECT floor(extract(epoch FROM max(last_attempt_at)))::bigint FROM personal_publication_relay
                 WHERE operation = p.operation AND kind = 'private_delivery') AS last_sent_unix,
                (SELECT count(*) FROM personal_publication_relay WHERE operation = p.operation
                   AND kind = 'private_delivery' AND acknowledged_at IS NOT NULL) AS relay_acknowledgments
-             FROM personal_payment p LEFT JOIN personal_delivery_observation s USING (operation)
-             WHERE p.domain = $1 AND p.owner = $2 AND p.invoice IS NOT NULL AND (
+             FROM owner_payment_inbox p LEFT JOIN personal_delivery_observation s USING (operation)
+             WHERE p.domain = $1 AND p.owner = $2 AND p.invoice_recorded AND (
                 $3::uuid IS NULL OR (p.created_at, p.operation) < (
-                    SELECT c.created_at, c.operation FROM personal_payment c
-                    WHERE c.operation = $3 AND c.domain = $1 AND c.owner = $2 AND c.invoice IS NOT NULL
+                    SELECT c.created_at, c.operation FROM owner_payment_inbox c
+                    WHERE c.operation = $3 AND c.domain = $1 AND c.owner = $2 AND c.invoice_recorded
                 )
              ) ORDER BY p.created_at DESC, p.operation DESC LIMIT 51",
         ).bind(&self.domain).bind(owner.as_slice()).bind(page.before)
@@ -253,9 +253,9 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     ) -> Result<serde_json::Value, InboxError> {
         let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
             "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
-             JOIN personal_payment p ON p.operation = i.operation
+             JOIN owner_payment_inbox p ON p.operation = i.operation
              WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3
-               AND p.paid_at IS NOT NULL AND i.kind = 'private_delivery'",
+               AND p.paid AND i.kind = 'private_delivery'",
         )
         .bind(operation)
         .bind(&self.domain)
@@ -303,8 +303,8 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         operation: Uuid,
     ) -> Result<serde_json::Value, InboxError> {
         let allowed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM personal_publication_input i JOIN personal_payment p ON p.operation = i.operation
-             WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.paid_at IS NOT NULL AND i.kind = 'private_delivery')",
+            "SELECT EXISTS (SELECT 1 FROM personal_publication_input i JOIN owner_payment_inbox p ON p.operation = i.operation
+             WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.paid AND i.kind = 'private_delivery')",
         ).bind(operation).bind(&self.domain).bind(owner.as_slice())
           .fetch_one(&self.db).await.map_err(|_| InboxError::Unavailable)?;
         if !allowed {

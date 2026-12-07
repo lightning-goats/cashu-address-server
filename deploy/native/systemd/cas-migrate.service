@@ -1,0 +1,32 @@
+[Unit]
+Description=Cashu Address Server explicit schema migration
+
+[Service]
+Type=oneshot
+User=cas_migrate
+Group=cas_migrate
+EnvironmentFile=/etc/cashu-address/migrate.env
+ExecStart=/opt/cashu-address/current/cashu-address-server migrate
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+Slice=cas.slice
