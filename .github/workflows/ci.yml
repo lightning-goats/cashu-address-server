@@ -21,6 +21,13 @@ jobs:
       - run: node tools/recovery/test.mjs
       - run: python3 -m unittest discover -s tools/benchmark
       - run: tools/postgres/test.sh /usr/lib/postgresql/16/bin
+      - name: Test journal sync failures
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y strace
+          fi
+          tools/recovery/test-sync-failure.sh target/debug/cashu-address-server
       - run: tools/ingress/test-socket-acl.sh
       - run: tools/ingress/test-units.sh
       - run: tools/release/test-inventory.sh
