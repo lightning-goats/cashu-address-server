@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const {randomBytes} = require("node:crypto");
+const {randomBytes, createHash} = require("node:crypto");
 const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
 const origin = process.env.CAS_ORIGIN;
 const request = fs.readFileSync(process.argv[2], "utf8").trim();
@@ -19,7 +19,9 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 window.nostr = {
                     signEvent: async (event) => NostrTools.finalizeEvent(event, fixtureKey),
                     getPublicKey: async () => NostrTools.getPublicKey(fixtureKey),
-                };`,
+                };
+                const recoveryKey = NostrTools.generateSecretKey();
+                window.fixtureRecoverySigner = async (event) => NostrTools.finalizeEvent(event, recoveryKey);`,
         });
         const page = await context.newPage();
         const pageErrors = [];
@@ -145,6 +147,46 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.goto(origin + "/cas/inbox");
         await page.getByRole("button", {name: "Sign to view payments"}).click();
         await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
+
+        const operation = "00000000-0000-4000-8000-000000000123";
+        const inboxFixture = origin + "/api/v1/inbox**";
+        await page.route(inboxFixture, async (route) => {
+            const req = route.request();
+            const path = new URL(req.url()).pathname;
+            if (path.endsWith("/challenge")) {
+                const {action} = req.postDataJSON();
+                const suffix = action === "list" ? "" : "/retarget";
+                await route.fulfill({json: {sign_url: origin + "/api/v1/inbox" + suffix + "?challenge=" + "C".repeat(43)}});
+            } else if (path.endsWith("/retarget")) {
+                const signature = (name) => JSON.parse(Buffer.from(req.headers()[name].slice(6), "base64"));
+                const owner = signature("authorization");
+                const transport = signature("x-cas-transport-authorization");
+                const hash = createHash("sha256").update(req.postData()).digest("hex");
+                for (const event of [owner, transport]) {
+                    assert.deepEqual(event.tags, [["u", req.url()], ["method", "POST"], ["payload", hash]]);
+                }
+                assert.notEqual(owner.pubkey, transport.pubkey);
+                assert.deepEqual(req.postDataJSON(), {operation, wallet_request: request});
+                await route.fulfill({json: {refresh_scheduled: true}});
+            } else {
+                await route.fulfill({json: {retarget_enabled: true, payments: [{operation, amount_msat: 3000,
+                    created_unix: 1900000000, issued: true, proof_state: "unspent", relay_acknowledgments: 0}]}});
+            }
+        });
+        await page.getByRole("button", {name: "Sign to view payments"}).click();
+        await page.getByRole("button", {name: "Send to a new inbox"}).click();
+        await page.getByLabel("New wallet’s locked request").fill(request);
+        await page.getByRole("button", {name: "Sign recovery request as owner"}).click();
+        const signTransport = page.getByRole("button", {name: "Sign as the new receiving identity"});
+        await signTransport.waitFor();
+        await page.evaluate(() => {
+            window.fixtureOriginalSigner = window.nostr.signEvent;
+            window.nostr.signEvent = window.fixtureRecoverySigner;
+        });
+        await signTransport.click();
+        await page.getByRole("status").filter({hasText: "Delivery to the verified inbox is scheduled"}).waitFor();
+        await page.evaluate(() => { window.nostr.signEvent = window.fixtureOriginalSigner; });
+        await page.unroute(inboxFixture);
 
         await page.goto(origin + "/cas/setup");
         await page.getByText("Nutzap receiving details", {exact: true}).click();

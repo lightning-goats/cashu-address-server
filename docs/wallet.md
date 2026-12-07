@@ -24,7 +24,7 @@ CAS validates both signatures and shows the recipient identity, separate receivi
 
 ## Recover a payment or change wallets
 
-Keep your seed backed up using your wallet's recovery procedure. Imported spending keys require their own backup. To recover an uncollected payment you need the original spending key and the original proofs. Open `/cas/inbox` with the Nostr identity that owned the payment when it was created, then retry delivery to the original transport or export proofs the mint reports unspent. Import the private text or QR in the recovered wallet and clear it from the browser. If the mint is unavailable, retry export when it returns. Direct wallet-to-wallet receipts depend on the wallets and transport for recovery. [Private inbox](inbox.md)
+Keep your seed backed up using your wallet's recovery procedure. Imported spending keys require their own backup. To recover an uncollected payment you need the original spending key and the original proofs. Open `/cas/inbox` with the Nostr identity that owned the payment when it was created. Retry delivery, authorize a new receiving inbox where enabled, or export proofs the mint reports unspent. Import the private text or QR in the recovered wallet and clear it from the browser. If the mint is unavailable, retry export when it returns. Direct wallet-to-wallet receipts depend on the wallets and transport for recovery. [Private inbox](inbox.md)
 
 Use signed settings to replace the route and confirm the new fingerprint. Future invoices use the new route. Hold on to the old wallet key while payments to it can still arrive. Preserve both the Nostr account and wallet backups for recovery.
 

@@ -27,13 +27,16 @@ use uuid::Uuid;
 use crate::{
     enrollment::authorize,
     proof_state::{ProofStatus, SpendState, checked_proofs},
-    publication::{PublicationInput, PublicationKey, PublicationKind},
+    publication::{PublicationInput, PublicationKey, PublicationKind, RECOVERY_TARGET_AAD},
+    request::LockedRequest,
 };
 
 const LIST: &str = "/api/v1/inbox";
 const EXPORT: &str = "/api/v1/inbox/export";
 const RETRY: &str = "/api/v1/inbox/retry";
 const CHALLENGE: &str = "/api/v1/inbox/challenge";
+const RETARGET: &str = "/api/v1/inbox/retarget";
+const TRANSPORT_AUTHORIZATION: &str = "x-cas-transport-authorization";
 
 pub struct Inbox<S> {
     db: PgPool,
@@ -42,6 +45,7 @@ pub struct Inbox<S> {
     key: PublicationKey,
     proof_status: S,
     export_slots: tokio::sync::Semaphore,
+    recovery_relays: Vec<Url>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +56,7 @@ enum InboxError {
     Missing,
     Unavailable,
     NoProofs,
+    InvalidTransport,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +65,7 @@ enum Action {
     List,
     Export,
     Retry,
+    Retarget,
 }
 
 impl Action {
@@ -68,6 +74,7 @@ impl Action {
             Self::List => LIST,
             Self::Export => EXPORT,
             Self::Retry => RETRY,
+            Self::Retarget => RETARGET,
         }
     }
 }
@@ -96,6 +103,13 @@ struct Operation {
     operation: Uuid,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    operation: Uuid,
+    wallet_request: String,
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 struct Item {
     operation: Uuid,
@@ -116,6 +130,16 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         key: PublicationKey,
         proof_status: S,
     ) -> Result<Router, &'static str> {
+        Self::router_with_retarget(db, origin, key, proof_status, Vec::new())
+    }
+
+    pub fn router_with_retarget(
+        db: PgPool,
+        origin: Url,
+        key: PublicationKey,
+        proof_status: S,
+        recovery_relays: Vec<Url>,
+    ) -> Result<Router, &'static str> {
         let domain = origin.domain().ok_or("invalid inbox origin")?.to_owned();
         if origin.scheme() != "https"
             || origin.path() != "/"
@@ -127,6 +151,24 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         {
             return Err("invalid inbox configuration");
         }
+        if recovery_relays
+            .iter()
+            .any(|url| !crate::relay::valid_relay(url))
+        {
+            return Err("invalid inbox recovery relay policy");
+        }
+        let mut router = Router::new()
+            .route(CHALLENGE, post(challenge::<S>))
+            .route(LIST, post(list::<S>))
+            .route(EXPORT, post(export::<S>))
+            .route(RETRY, post(retry::<S>))
+            .layer(DefaultBodyLimit::max(2048));
+        if !recovery_relays.is_empty() {
+            router = router.route(
+                RETARGET,
+                post(retarget::<S>).layer(DefaultBodyLimit::max(12_288)),
+            );
+        }
         let inbox = Arc::new(Self {
             db,
             origin,
@@ -134,18 +176,17 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             key,
             proof_status,
             export_slots: tokio::sync::Semaphore::new(8),
+            recovery_relays,
         });
-        Ok(Router::new()
-            .route(CHALLENGE, post(challenge::<S>))
-            .route(LIST, post(list::<S>))
-            .route(EXPORT, post(export::<S>))
-            .route(RETRY, post(retry::<S>))
-            .layer(DefaultBodyLimit::max(2048))
+        Ok(router
             .layer(middleware::map_response(private))
             .with_state(inbox))
     }
 
     async fn new_challenge(&self, action: Action) -> Result<String, InboxError> {
+        if matches!(action, Action::Retarget) && self.recovery_relays.is_empty() {
+            return Err(InboxError::Missing);
+        }
         let bytes: [u8; 32] = rand::random();
         let mut url = self
             .origin
@@ -243,7 +284,9 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         } else {
             None
         };
-        Ok(serde_json::json!({"payments": items, "next_before": next}))
+        Ok(
+            serde_json::json!({"payments": items, "next_before": next, "retarget_enabled": !self.recovery_relays.is_empty()}),
+        )
     }
 
     async fn export(
@@ -322,6 +365,68 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         .map_err(|_| InboxError::Unavailable)?;
         Ok(serde_json::json!({ "refresh_scheduled": updated.rows_affected() == 1 }))
     }
+
+    async fn retarget(
+        &self,
+        owner: [u8; 32],
+        transport: secp256k1::XOnlyPublicKey,
+        target: Target,
+    ) -> Result<serde_json::Value, InboxError> {
+        let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+            "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
+             JOIN owner_payment_inbox p ON p.operation = i.operation WHERE p.operation=$1
+             AND p.domain=$2 AND p.owner=$3 AND p.paid AND i.kind='private_delivery'",
+        )
+        .bind(target.operation)
+        .bind(&self.domain)
+        .bind(owner.as_slice())
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| InboxError::Unavailable)?
+        .ok_or(InboxError::Missing)?;
+        let input: PublicationInput = self
+            .key
+            .open(
+                b"cas-publication-input-v1",
+                target.operation,
+                ciphertext,
+                nonce,
+            )
+            .map_err(|_| InboxError::Unavailable)?;
+        let PublicationInput::Delivery { request, mint, .. } = input else {
+            return Err(InboxError::Unavailable);
+        };
+        let mint = mint.parse().map_err(|_| InboxError::Unavailable)?;
+        let replacement = LockedRequest::retarget(
+            &request,
+            &target.wallet_request,
+            &mint,
+            &self.recovery_relays,
+        )
+        .map_err(|_| InboxError::InvalidTransport)?;
+        if replacement.transport_key() != transport {
+            return Err(InboxError::Auth);
+        }
+        let (nonce, ciphertext) = self
+            .key
+            .seal(
+                RECOVERY_TARGET_AAD,
+                target.operation,
+                replacement.direct_request(),
+            )
+            .map_err(|_| InboxError::Unavailable)?;
+        let scheduled: bool =
+            sqlx::query_scalar("SELECT queue_verified_recovery_transport($1,$2,$3,$4,$5)")
+                .bind(target.operation)
+                .bind(&self.domain)
+                .bind(owner.as_slice())
+                .bind(nonce.as_slice())
+                .bind(ciphertext)
+                .fetch_one(&self.db)
+                .await
+                .map_err(|_| InboxError::Unavailable)?;
+        Ok(serde_json::json!({"refresh_scheduled":scheduled}))
+    }
 }
 
 async fn challenge<S: ProofStatus + Send + Sync + 'static>(
@@ -395,6 +500,50 @@ async fn retry<S: ProofStatus + Send + Sync + 'static>(
     )
 }
 
+async fn retarget<S: ProofStatus + Send + Sync + 'static>(
+    State(inbox): State<Arc<Inbox<S>>>,
+    OriginalUri(uri): OriginalUri,
+    Query(challenge): Query<Challenge>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            let owner = inbox
+                .authorize(
+                    Action::Retarget,
+                    &uri,
+                    &challenge.challenge,
+                    &headers,
+                    &body,
+                )
+                .await?;
+            let input: Target = serde_json::from_slice(&body).map_err(|_| InboxError::Request)?;
+            let mut supplied = headers.get_all(TRANSPORT_AUTHORIZATION).iter();
+            let signature = supplied
+                .next()
+                .and_then(|value| value.to_str().ok())
+                .ok_or(InboxError::Auth)?;
+            if supplied.next().is_some() {
+                return Err(InboxError::Auth);
+            }
+            let mut url = inbox
+                .origin
+                .join(RETARGET)
+                .map_err(|_| InboxError::Configuration)?;
+            url.set_query(uri.query());
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| InboxError::Unavailable)?
+                .as_secs();
+            let transport =
+                authorize(signature, url.as_str(), &body, now).ok_or(InboxError::Auth)?;
+            inbox.retarget(owner, transport, input).await
+        }
+        .await,
+    )
+}
+
 fn respond(result: Result<serde_json::Value, InboxError>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
@@ -406,6 +555,10 @@ fn respond(result: Result<serde_json::Value, InboxError>) -> Response {
                 ),
                 InboxError::Auth => (StatusCode::UNAUTHORIZED, "Use a fresh signed challenge"),
                 InboxError::Request => (StatusCode::BAD_REQUEST, "Invalid recovery request"),
+                InboxError::InvalidTransport => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Use a locked wallet request with the original spending key and approved relays",
+                ),
                 InboxError::Missing => (StatusCode::NOT_FOUND, "Payment unavailable"),
                 InboxError::NoProofs => (
                     StatusCode::CONFLICT,
@@ -452,6 +605,7 @@ pub fn edge_router(socket: &std::path::Path) -> Result<Router, &'static str> {
         .route(EXPORT, post(forward))
         .route(RETRY, post(forward))
         .layer(DefaultBodyLimit::max(2048))
+        .route(RETARGET, post(forward).layer(DefaultBodyLimit::max(12_288)))
         .layer(middleware::map_response(private))
         .with_state(client))
 }
@@ -465,7 +619,9 @@ async fn forward(
     let Some(target) = uri.path_and_query() else {
         return respond(Err(InboxError::Request));
     };
-    if target.as_str().len() > 512 || ![CHALLENGE, LIST, EXPORT, RETRY].contains(&uri.path()) {
+    if target.as_str().len() > 512
+        || ![CHALLENGE, LIST, EXPORT, RETRY, RETARGET].contains(&uri.path())
+    {
         return respond(Err(InboxError::Request));
     }
     let mut request = client.post(format!("http://inbox{target}")).body(body);
@@ -476,6 +632,15 @@ async fn forward(
                 return respond(Err(InboxError::Request));
             }
             request = request.header(name, value.clone());
+        }
+    }
+    if uri.path() == RETARGET {
+        let mut values = headers.get_all(TRANSPORT_AUTHORIZATION).iter();
+        if let Some(value) = values.next() {
+            if values.next().is_some() || value.as_bytes().len() > 22_000 {
+                return respond(Err(InboxError::Request));
+            }
+            request = request.header(TRANSPORT_AUTHORIZATION, value.clone());
         }
     }
     let Ok(reply) = request.send().await else {

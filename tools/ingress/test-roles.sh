@@ -72,6 +72,21 @@ deny 'SET ROLE cas_inbox; SELECT invoice FROM personal_payment'
 deny 'SET ROLE cas_delivery; SELECT encrypted_capsule FROM personal_payment'
 deny 'SET ROLE cas_signer; SELECT encrypted_proofs FROM personal_issuance'
 deny 'SET ROLE cas_inbox; UPDATE personal_delivery_observation SET state = NULL'
+deny 'SET ROLE cas_inbox; UPDATE personal_delivery_observation SET recovery_target_nonce = NULL'
+deny "SET ROLE cas_web; SELECT queue_verified_recovery_transport(NULL,NULL,NULL,NULL,NULL)"
+[[ "$(psql "${psql_args[@]}" -qAtc 'SET ROLE cas_inbox; SELECT queue_verified_recovery_transport(NULL,NULL,NULL,NULL,NULL)')" == f ]]
+[[ "$(psql "${psql_args[@]}" -qAt <<'SQL'
+BEGIN;
+INSERT INTO personal_payment_job(operation,kind) VALUES ('00000000-0000-4000-8000-000000000003','private_delivery');
+INSERT INTO personal_publication_input(operation,kind,nonce,ciphertext)
+    VALUES ('00000000-0000-4000-8000-000000000003','private_delivery',decode(repeat('33',12),'hex'),decode(repeat('33',20),'hex'));
+INSERT INTO personal_delivery_observation(operation) VALUES ('00000000-0000-4000-8000-000000000003');
+SET LOCAL ROLE cas_inbox;
+SELECT queue_verified_recovery_transport('00000000-0000-4000-8000-000000000003','addresses.example.com',
+    decode(repeat('11',32),'hex'),decode(repeat('22',12),'hex'),decode(repeat('22',20),'hex'));
+ROLLBACK;
+SQL
+)" == t ]]
 deny 'SET ROLE cas_metrics; SELECT operation FROM personal_payment'
 deny 'SET ROLE cas_metrics; SELECT ciphertext FROM personal_publication_input'
 deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'

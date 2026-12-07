@@ -71,6 +71,7 @@ GRANT SELECT (operation, state, refresh_after, next_observation_at),
     ON personal_delivery_observation TO cas_claimant;
 GRANT SELECT ON personal_delivery_observation TO cas_inbox;
 GRANT UPDATE (refresh_after, next_observation_at, last_user_refresh_at) ON personal_delivery_observation TO cas_inbox;
+GRANT EXECUTE ON FUNCTION queue_verified_recovery_transport(uuid,text,bytea,bytea,bytea) TO cas_inbox;
 GRANT SELECT, INSERT ON personal_delivery_history TO cas_delivery;
 
 ALTER TABLE personal_payment_job ENABLE ROW LEVEL SECURITY;

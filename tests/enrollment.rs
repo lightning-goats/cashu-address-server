@@ -1519,18 +1519,22 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     let inbox_socket = socket.with_extension("inbox.sock");
     let _inbox_cleanup = RemoveSocket(inbox_socket.clone());
     let listener = tokio::net::UnixListener::bind(&inbox_socket).unwrap();
-    let inbox = Inbox::router(
+    let inbox = Inbox::router_with_retarget(
         pool.clone(),
         "https://addresses.example.com/".parse().unwrap(),
         PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
         StatusFixture {
             result: snapshot.result.clone(),
         },
+        vec!["wss://relay.example.com".parse().unwrap()],
     )
     .unwrap();
     let inbox_server = tokio::spawn(async move { axum::serve(listener, inbox).await.unwrap() });
     let inbox_edge = inbox::edge_router(&inbox_socket).unwrap();
-    let signed_call = |user: Keypair, action: &'static str, body: serde_json::Value| {
+    let signed_call = |user: Keypair,
+                       action: &'static str,
+                       body: serde_json::Value,
+                       receiver: Option<Keypair>| {
         let edge = inbox_edge.clone();
         async move {
             let challenge = edge
@@ -1551,11 +1555,16 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
             let body = serde_json::to_vec(&body).unwrap();
             let signed = authorization(&user, &url, "POST", &body, now(), false);
             let request = || {
-                Request::post(&target)
+                let mut request = Request::post(&target)
                     .header("authorization", &signed)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.clone()))
-                    .unwrap()
+                    .header("content-type", "application/json");
+                if let Some(receiver) = receiver {
+                    request = request.header(
+                        "x-cas-transport-authorization",
+                        authorization(&receiver, &url, "POST", &body, now(), false),
+                    );
+                }
+                request.body(Body::from(body.clone())).unwrap()
             };
             let result = edge.clone().oneshot(request()).await.unwrap();
             assert_eq!(result.headers()["cache-control"], "no-store");
@@ -1572,7 +1581,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         }
     };
     let (status, foreign) =
-        signed_call(signer(30), "export", json!({"operation": operation})).await;
+        signed_call(signer(30), "export", json!({"operation": operation}), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(foreign.get("token").is_none());
 
@@ -1581,12 +1590,13 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         .execute(&pool)
         .await
         .unwrap();
-    let (status, list) = signed_call(signer(27), "list", json!({})).await;
+    let (status, list) = signed_call(signer(27), "list", json!({}), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["payments"].as_array().unwrap().len(), 1);
     assert_eq!(list["payments"][0]["proof_state"], "partially_spent");
     assert!(list["payments"][0].get("token").is_none());
-    let (status, own) = signed_call(signer(27), "export", json!({"operation": operation})).await;
+    let (status, own) =
+        signed_call(signer(27), "export", json!({"operation": operation}), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(own["sats"], 12);
     let token = own["token"]
@@ -1601,16 +1611,118 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     )
     .unwrap();
     assert_eq!(json["token"][0]["proofs"], refreshed["proofs"]);
-    let (status, retry) = signed_call(signer(27), "retry", json!({"operation": operation})).await;
+    let (status, retry) =
+        signed_call(signer(27), "retry", json!({"operation": operation}), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(retry["refresh_scheduled"], true);
-    let (_, limited) = signed_call(signer(27), "retry", json!({"operation": operation})).await;
+    let (_, limited) =
+        signed_call(signer(27), "retry", json!({"operation": operation}), None).await;
     assert_eq!(limited["refresh_scheduled"], false);
+
+    let receiver = signer(31);
+    let receiving_wallet = nostr::Keys::parse(&hex::encode(receiver.secret_bytes())).unwrap();
+    let replacement_request = |spending_key: &str| {
+        use nostr::nips::nip19::{Nip19Profile, ToBech32};
+        let profile = Nip19Profile::new(
+            receiving_wallet.public_key(),
+            ["wss://relay.example.com".parse().unwrap()],
+        )
+        .to_bech32()
+        .unwrap();
+        let request = json!({"i":"new-request-id", "u":"sat", "m":["https://mint.example.com/"],
+            "t":[{"t":"nostr","a":profile,"g":[["n","17"]]}],"nut10":{"k":"P2PK","d":spending_key}});
+        let mut encoded = Vec::new();
+        ciborium::ser::into_writer(&request, &mut encoded).unwrap();
+        format!(
+            "creqA{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(encoded)
+        )
+    };
+    let original_lock: serde_json::Value =
+        serde_json::from_str(decoded["proofs"][0]["secret"].as_str().unwrap()).unwrap();
+    let spending_key = original_lock[1]["data"].as_str().unwrap();
+    let new_target =
+        json!({"operation":operation,"wallet_request":replacement_request(spending_key)});
+    for (owner, transport, body, expected) in [
+        (
+            signer(27),
+            None,
+            new_target.clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            signer(27),
+            Some(signer(30)),
+            new_target.clone(),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            signer(30),
+            Some(receiver),
+            new_target.clone(),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            signer(27),
+            Some(receiver),
+            json!({"operation":operation,"wallet_request":replacement_request(&signer(32).public_key().to_string())}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(
+            signed_call(owner, "retarget", body, transport).await.0,
+            expected
+        );
+    }
+    assert_eq!(
+        signed_call(signer(27), "retarget", new_target.clone(), Some(receiver))
+            .await
+            .1["refresh_scheduled"],
+        false
+    );
+    sqlx::query("UPDATE personal_delivery_observation SET last_user_refresh_at=clock_timestamp()-interval '11 minutes',
+        check_token=$2, check_until=clock_timestamp()+interval '45 seconds' WHERE operation=$1")
+        .bind(operation).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE personal_payment_job SET finished_at=NULL, lease_token=$2, lease_until=clock_timestamp()+interval '45 seconds'
+        WHERE operation=$1 AND kind='private_delivery'")
+        .bind(operation).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+    assert_eq!(
+        signed_call(signer(27), "retarget", new_target.clone(), Some(receiver))
+            .await
+            .1["refresh_scheduled"],
+        false
+    );
+    sqlx::query("UPDATE personal_payment_job SET finished_at=clock_timestamp(), lease_token=NULL, lease_until=NULL
+        WHERE operation=$1 AND kind='private_delivery'")
+        .bind(operation).execute(&pool).await.unwrap();
+    assert_eq!(
+        signed_call(signer(27), "retarget", new_target, Some(receiver))
+            .await
+            .1["refresh_scheduled"],
+        true
+    );
+    assert!(!delivery.run_one().await.unwrap());
+    assert!(delivery.observe_one(&snapshot).await.unwrap());
+    assert!(delivery.run_one().await.unwrap());
+    let retargeted = delivered.inbox(receiving_wallet.public_key());
+    assert_eq!(retargeted.len(), 1);
+    assert!(
+        nostr::nips::nip59::extract_rumor(&wallet_transport, &retargeted[0])
+            .await
+            .is_err()
+    );
+    let updated = nostr::nips::nip59::extract_rumor(&receiving_wallet, &retargeted[0])
+        .await
+        .unwrap();
+    let updated: serde_json::Value = serde_json::from_str(&updated.rumor.content).unwrap();
+    assert_eq!(updated, refreshed);
     inbox_server.abort();
 
     let spent = StatusFixture {
         result: Some(vec![SpendState::Spent; 4]),
     };
+    sqlx::query("UPDATE personal_delivery_observation SET next_observation_at=clock_timestamp() WHERE operation=$1")
+        .bind(operation).execute(&pool).await.unwrap();
     assert!(delivery.observe_one(&spent).await.unwrap());
     assert!(!delivery.observe_one(&spent).await.unwrap());
     assert!(!delivery.run_one().await.unwrap());
