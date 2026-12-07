@@ -116,6 +116,12 @@ A later retry returns the complete promises. The bridge checks them
 against the discarded reply and asserts that the claimant never resubmits
 an accepted issuance.
 
+The fixture lets one worker obtain an issuance lease and simulates its
+expiry in PostgreSQL before the worker sends a claim. Two claimants on
+separate PostgreSQL pools then process the queue concurrently. The expired
+lease cannot reschedule the reclaimed operation. Every original payment
+has one successful mint issuance and one delivery.
+
 The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
