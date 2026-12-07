@@ -135,3 +135,24 @@ struct StateEntry {
     id: String,
     state: SpendState,
 }
+
+pub(crate) async fn checked_proofs(
+    status: &impl ProofStatus,
+    mint: &Url,
+    proofs: &[crate::issuance::Proof],
+) -> Result<Vec<SpendState>, ObservingError> {
+    let ids: Vec<_> = proofs
+        .iter()
+        .map(|proof| proof.state_id().map_err(|_| ObservingError))
+        .collect::<Result<_, _>>()?;
+    if ids.is_empty() || ids.len() > 64 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(ObservingError);
+    }
+    let states = status.states(mint, &ids).await?;
+    if states.len() != ids.len() {
+        return Err(ObservingError);
+    }
+    ids.iter()
+        .map(|id| states.get(id).copied().ok_or(ObservingError))
+        .collect()
+}

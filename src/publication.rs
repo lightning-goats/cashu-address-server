@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     issuance::Proof,
-    proof_state::{ProofStatus, SpendState},
+    proof_state::{ProofStatus, SpendState, checked_proofs},
     relay::{RelaySink, valid_relay},
     request::LockedRequest,
 };
@@ -86,7 +86,7 @@ impl PublicationKey {
         Ok((nonce, bytes))
     }
 
-    fn open<T: DeserializeOwned>(
+    pub(crate) fn open<T: DeserializeOwned>(
         &self,
         purpose: &'static [u8],
         operation: Uuid,
@@ -559,31 +559,17 @@ impl<R: RelaySink> Publisher<R> {
             return Err(PublicationError::Invalid);
         };
         let origin = Url::parse(&mint).map_err(|_| PublicationError::Invalid)?;
-        let ids: Vec<_> = proofs
-            .iter()
-            .map(|proof| proof.state_id().map_err(|_| PublicationError::Invalid))
-            .collect::<Result<_, _>>()?;
-        if ids.is_empty()
-            || ids.len() > 64
-            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-        {
-            return Err(PublicationError::Invalid);
-        }
-        let states = mint_status
-            .states(&origin, &ids)
+        let states = checked_proofs(mint_status, &origin, &proofs)
             .await
             .map_err(|_| PublicationError::Invalid)?;
-        if states.len() != ids.len() {
-            return Err(PublicationError::Invalid);
-        }
         let mut snapshot = ProofSnapshot {
             unspent: 0,
             pending: 0,
             spent: 0,
         };
         let mut unspent = Vec::new();
-        for (id, proof) in ids.into_iter().zip(proofs) {
-            match states.get(&id).ok_or(PublicationError::Invalid)? {
+        for (state, proof) in states.into_iter().zip(proofs) {
+            match state {
                 SpendState::Unspent => {
                     snapshot.unspent += 1;
                     unspent.push(proof);

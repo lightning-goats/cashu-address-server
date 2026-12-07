@@ -593,6 +593,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         secp256k1 as bitcoin_secp,
     };
     use cashu_address_server::{
+        inbox::{self, Inbox},
         issuance::{BlindSignature, BlindedOutput, Keyset},
         lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
         payment::{JournalRecord, PaymentStore},
@@ -1107,6 +1108,98 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     sqlx::query(
         "UPDATE personal_delivery_observation SET next_observation_at = clock_timestamp() WHERE operation = $1",
     ).bind(operation).execute(&pool).await.unwrap();
+    let inbox_socket = socket.with_extension("inbox.sock");
+    let _inbox_cleanup = RemoveSocket(inbox_socket.clone());
+    let listener = tokio::net::UnixListener::bind(&inbox_socket).unwrap();
+    let inbox = Inbox::router(
+        pool.clone(),
+        "https://addresses.example.com/".parse().unwrap(),
+        PublicationKey::new(PublicationKind::Delivery, &delivery_handoff).unwrap(),
+        StatusFixture {
+            result: snapshot.result.clone(),
+        },
+    )
+    .unwrap();
+    let inbox_server = tokio::spawn(async move { axum::serve(listener, inbox).await.unwrap() });
+    let inbox_edge = inbox::edge_router(&inbox_socket).unwrap();
+    let signed_call = |user: Keypair, action: &'static str, body: serde_json::Value| {
+        let edge = inbox_edge.clone();
+        async move {
+            let challenge = edge
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/inbox/challenge")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"action": action}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let challenge: serde_json::Value =
+                serde_json::from_slice(&to_bytes(challenge.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            let url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
+            let target = format!("{}?{}", url.path(), url.query().unwrap());
+            let body = serde_json::to_vec(&body).unwrap();
+            let signed = authorization(&user, &url, "POST", &body, now(), false);
+            let request = || {
+                Request::post(&target)
+                    .header("authorization", &signed)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.clone()))
+                    .unwrap()
+            };
+            let result = edge.clone().oneshot(request()).await.unwrap();
+            assert_eq!(result.headers()["cache-control"], "no-store");
+            assert_eq!(result.headers()["referrer-policy"], "no-referrer");
+            let status = result.status();
+            let result: serde_json::Value =
+                serde_json::from_slice(&to_bytes(result.into_body(), 32_768).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                edge.oneshot(request()).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            (status, result)
+        }
+    };
+    let (status, foreign) =
+        signed_call(signer(30), "export", json!({"operation": operation})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(foreign.get("token").is_none());
+
+    sqlx::query("UPDATE account SET suspended_at = clock_timestamp() WHERE pubkey = $1")
+        .bind(payee.serialize().as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, list) = signed_call(signer(27), "list", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["payments"].as_array().unwrap().len(), 1);
+    assert_eq!(list["payments"][0]["proof_state"], "partially_spent");
+    assert!(list["payments"][0].get("token").is_none());
+    let (status, own) = signed_call(signer(27), "export", json!({"operation": operation})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(own["sats"], 12);
+    let token = own["token"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("cashuA")
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE
+            .decode(token)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["token"][0]["proofs"], refreshed["proofs"]);
+    let (status, retry) = signed_call(signer(27), "retry", json!({"operation": operation})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retry["refresh_scheduled"], true);
+    let (_, limited) = signed_call(signer(27), "retry", json!({"operation": operation})).await;
+    assert_eq!(limited["refresh_scheduled"], false);
+    inbox_server.abort();
+
     let spent = StatusFixture {
         result: Some(vec![SpendState::Spent; 4]),
     };
