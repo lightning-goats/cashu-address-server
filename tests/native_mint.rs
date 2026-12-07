@@ -1,13 +1,15 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::Path,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{
     Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use cashu_address_server::{
     enrollment::Enrollment,
@@ -15,7 +17,7 @@ use cashu_address_server::{
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
     payment::PaymentStore,
     profile::{self, LegacyDirectory},
-    proof_state::PublicMintStatus,
+    proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
     publication::{PublicationKey, PublicationKind, Publisher},
     quote::QuoteService,
@@ -36,6 +38,34 @@ const ORIGIN: &str = "https://addresses.example.com/";
 const MINT: &str = "https://mint.example.com/";
 const RELAY: &str = "wss://relay.example.com";
 
+struct FixtureProofStatus(reqwest::Client);
+
+impl ProofStatus for FixtureProofStatus {
+    async fn states(
+        &self,
+        mint: &Url,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, SpendState>, ObservingError> {
+        assert_eq!(mint.as_str(), MINT);
+        let result = json_response(
+            self.0
+                .post("http://mint/v1/checkstate")
+                .json(&json!({"Ys": ids})),
+        )
+        .await;
+        Ok(result["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let id = entry["Y"].as_str().unwrap().to_owned();
+                let state = serde_json::from_value(entry["state"].clone()).unwrap();
+                (id, state)
+            })
+            .collect())
+    }
+}
+
 #[derive(Default, Clone)]
 struct FixtureRelay(Arc<Mutex<Vec<Event>>>);
 
@@ -50,9 +80,12 @@ impl RelaySink for FixtureRelay {
 async fn json_response(request: reqwest::RequestBuilder) -> Value {
     let response = request.send().await.unwrap();
     let code = response.status();
-    let body = response.json::<Value>().await.unwrap();
-    assert!(code.is_success(), "{code}: {body}");
-    body
+    let path = response.url().path().to_owned();
+    assert!(code.is_success(), "{code} from {path}");
+    response
+        .json::<Value>()
+        .await
+        .unwrap_or_else(|error| panic!("Expected JSON from {path}: {error}"))
 }
 
 fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
@@ -72,6 +105,20 @@ async fn signed_post(
     challenge: reqwest::RequestBuilder,
     body: String,
 ) -> Value {
+    let response = signed_post_response(client, edge, owner, challenge, body).await;
+    let status = response.status();
+    let body = response.json::<Value>().await.unwrap();
+    assert!(status.is_success(), "{status}: {body}");
+    body
+}
+
+async fn signed_post_response(
+    client: &reqwest::Client,
+    edge: &str,
+    owner: &Keys,
+    challenge: reqwest::RequestBuilder,
+    body: String,
+) -> reqwest::Response {
     let challenge = json_response(challenge).await;
     let signed_url: Url = challenge["sign_url"].as_str().unwrap().parse().unwrap();
     assert_eq!(signed_url.host_str(), Some("addresses.example.com"));
@@ -90,20 +137,20 @@ async fn signed_post(
         signed_url.path(),
         signed_url.query().unwrap()
     );
-    json_response(
-        client
-            .post(endpoint)
-            .header(
-                "Authorization",
-                format!(
-                    "Nostr {}",
-                    STANDARD.encode(serde_json::to_vec(&auth).unwrap())
-                ),
-            )
-            .header("Content-Type", "application/json")
-            .body(body),
-    )
-    .await
+    client
+        .post(endpoint)
+        .header(
+            "Authorization",
+            format!(
+                "Nostr {}",
+                STANDARD.encode(serde_json::to_vec(&auth).unwrap())
+            ),
+        )
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn set_wallet_route(
@@ -165,6 +212,67 @@ async fn list_payments(client: &reqwest::Client, edge: &str, owner: &Keys) -> Va
         "{}".to_owned(),
     )
     .await
+}
+
+async fn export_payment(
+    client: &reqwest::Client,
+    edge: &str,
+    owner: &Keys,
+    operation: &Value,
+) -> reqwest::Response {
+    signed_post_response(
+        client,
+        edge,
+        owner,
+        client
+            .post(format!("{edge}/api/v1/inbox/challenge"))
+            .json(&json!({"action":"export"})),
+        json!({"operation":operation}).to_string(),
+    )
+    .await
+}
+
+fn exported_proofs(response: &Value, expected_amount: u64) -> Vec<Value> {
+    assert_eq!(response["sats"], expected_amount);
+    let encoded = response["token"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("cashuA")
+        .unwrap();
+    let token: Value = serde_json::from_slice(&URL_SAFE.decode(encoded).unwrap()).unwrap();
+    assert_eq!(token["unit"], "sat");
+    let entries = token["token"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["mint"], MINT);
+    entries[0]["proofs"].as_array().unwrap().clone()
+}
+
+fn redeem_export(
+    root: &Path,
+    proofs: &[Value],
+    recipient: &SecretKey,
+    wrong: &SecretKey,
+    net: u64,
+) {
+    let request = json!({
+        "proofs": proofs, "recipient":hex::encode(recipient.secret_bytes()),
+        "wrong":hex::encode(wrong.secret_bytes()), "net":net,
+    });
+    let mut child = Command::new(std::env::var_os("CAS_TEST_PYTHON").unwrap())
+        .args([
+            "-B",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tools/protocol-harness/application_mint.py"
+            ),
+            "--redeem",
+        ])
+        .arg(root.join("mint.sock"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[tokio::test]
@@ -262,7 +370,14 @@ async fn native_application_against_disposable_mint() {
         pool.clone(),
         ORIGIN.parse().unwrap(),
         PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap(),
-        PublicMintStatus::new(MINT.parse().unwrap()).unwrap(),
+        FixtureProofStatus(
+            reqwest::Client::builder()
+                .no_proxy()
+                .unix_socket(root.join("mint.sock"))
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+        ),
     )
     .unwrap();
     let inbox_task = tokio::spawn(async move { axum::serve(inbox_listener, inbox).await.unwrap() });
@@ -482,6 +597,23 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(suspended_payments.len(), 1);
     assert_eq!(suspended_payments[0]["paid"], true);
     assert_eq!(suspended_payments[0]["issued"], true);
+    let operation = &suspended_payments[0]["operation"];
+    // Give the recovery wallet a separate client under the normal edge rate limit.
+    let recovery_client = fixture_client("127.0.0.3");
+    let foreign = export_payment(&client, &edge, &owners[0], operation).await;
+    assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(
+        foreign
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("token")
+            .is_none()
+    );
+    let full_export = export_payment(&recovery_client, &edge, &owners[1], operation).await;
+    assert_eq!(full_export.status(), reqwest::StatusCode::OK);
+    assert_eq!(full_export.headers()["cache-control"], "no-store");
+    let full_proofs = exported_proofs(&full_export.json().await.unwrap(), 15);
 
     let delivered = FixtureRelay::default();
     let receipts = FixtureRelay::default();
@@ -543,15 +675,38 @@ async fn native_application_against_disposable_mint() {
         assert_eq!(payload["id"], ids[recipient]);
         assert_eq!(payload["mint"], MINT);
         counts[recipient] += 1;
-        let mut wrong = vec![hex::encode(spending[1 - recipient].secret_bytes())];
-        if recipient == 0 {
-            wrong.push(hex::encode(replacement_spending.secret_bytes()));
+        if recipient == 1 {
+            assert_eq!(payload["proofs"], json!(full_proofs));
+            continue;
         }
+        let wrong = [
+            hex::encode(spending[1].secret_bytes()),
+            hex::encode(replacement_spending.secret_bytes()),
+        ];
         proofs_for_redemption.push(json!({"proofs":payload["proofs"],
             "recipient":hex::encode(spending[recipient].secret_bytes()),
             "wrong":wrong}));
     }
     assert_eq!(counts, [2, 1]);
+    let (spent, remaining): (Vec<_>, Vec<_>) = full_proofs
+        .into_iter()
+        .partition(|proof| proof["amount"] == 8);
+    assert_eq!(spent.len(), 1);
+    redeem_export(root, &spent, &spending[1], &spending[0], 7);
+    let partial_export = export_payment(&recovery_client, &edge, &owners[1], operation).await;
+    assert_eq!(partial_export.status(), reqwest::StatusCode::OK);
+    let remaining_export = exported_proofs(&partial_export.json().await.unwrap(), 7);
+    assert_eq!(remaining_export, remaining);
+    redeem_export(root, &remaining_export, &spending[1], &spending[0], 6);
+    assert_eq!(
+        export_payment(&recovery_client, &edge, &owners[1], operation)
+            .await
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    println!(
+        "The owner recovered the original proofs through signed inbox export, redeemed 7 and 6 sats after two swap fees, and received no proofs after both spends."
+    );
     fs::write(
         root.join("wallets.json"),
         serde_json::to_vec(&proofs_for_redemption).unwrap(),

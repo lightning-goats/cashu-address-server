@@ -42,8 +42,9 @@ The Rust workers publish into a local event sink. Each gift opens only with
 the intended transport key and retains its reusable request ID. Python
 independently checks the receipt's Nostr event ID and Schnorr signature,
 BOLT11 commitment, and settlement. Nutshell accepts redemption with each
-correct wallet spending key for 14 sats per 15-sat payment. It rejects the
-other wallet's key and fresh attempts to spend the same proofs. The synthetic
+correct wallet spending key for 14 sats per 15-sat payment redeemed in a
+single swap. It rejects the other wallet's key and fresh attempts to spend
+the same proofs. The synthetic
 reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
@@ -65,10 +66,13 @@ cannot decrypt either delivery, and Nutshell rejects its spending key for
 both proof sets before the original key redeems them. The
 fixture also suspends the other recipient in PostgreSQL before settlement.
 After reconnecting, the callback refuses new invoices for that account and
-its signed inbox reports the original payment as paid and issued. The gift
-still decrypts for the suspended recipient and redeems with the original
-spending key. The test then stops the CAS edge and confirms its route returns
-HTTP 502.
+its signed inbox reports the original payment as paid and issued. A fresh
+owner signature can export the same proofs as the gift, while the other
+account's signed export receives HTTP 404. The owner redeems the 8-sat
+proof, exports only the remaining 7 sats after a real Nutshell NUT-07
+query, then redeems that remainder. Two swaps return 7 and 6 sats after
+fees. After both spends, export returns HTTP 409 with no proofs to recover.
+The test then stops the CAS edge and confirms its route returns HTTP 502.
 Nutshell remains available for independent redemption and duplicate-spend
 checks while CAS is stopped. This models interruption of the private mint
 path and the inverse CAS outage in the disposable environment.

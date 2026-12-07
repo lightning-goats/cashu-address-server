@@ -286,12 +286,14 @@ def run(support, test_binary, pg_bin):
                     **os.environ, "CAS_TEST_MINT_ROOT": str(root), "CAS_TEST_NATIVE_DATABASE": database,
                     "CAS_TEST_NATIVE_EDGE": edge, "CAS_TEST_MINT_ORIGIN": f"https://127.0.0.1:{server.server_port}/",
                     "CAS_TEST_INVOICE_KEY": PrivateKey(bytes.fromhex(TEST_SIGNER)).public_key.format().hex(),
+                    "CAS_TEST_PYTHON": sys.executable,
                 })
                 if server.errors:
                     raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
                 result.check_returncode()
             payments = json.loads((root / "wallets.json").read_text())
-            assert len(payments) == len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
+            assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
+            assert len(payments) == 2
             assert set(server.issued) == set(server.quotes)
             _, first_quote = next(iter(server.quotes.values()))
             first_invoice = bolt11.decode(first_quote["request"])
@@ -317,8 +319,21 @@ def run(support, test_binary, pg_bin):
                 assert sum(proof["amount"] for proof in proofs) == FACE
                 redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, NET)
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
-    print("Disposable Nutshell rejected the replacement wallet key for both outstanding payments and redeemed 14 sats per payment with the original keys.")
+    print("With CAS stopped, disposable Nutshell rejected the replacement wallet key and redeemed the two rotated-account payments for 14 sats each with the original key.")
+
+
+def redeem_recovery(socket_path):
+    payload = json.load(sys.stdin)
+    transport = httpx.HTTPTransport(uds=socket_path)
+    with httpx.Client(transport=transport, base_url="http://mint", timeout=5) as mint:
+        current = expect(mint.get("/v1/keys"))["keysets"][0]
+        recipient = PrivateKey(bytes.fromhex(payload["recipient"]))
+        wrong = PrivateKey(bytes.fromhex(payload["wrong"]))
+        redeem(mint, current["id"], current["keys"], payload["proofs"], recipient, [wrong], payload["net"])
 
 
 if __name__ == "__main__":
-    run(*map(Path, sys.argv[1:]))
+    if sys.argv[1] == "--redeem":
+        redeem_recovery(sys.argv[2])
+    else:
+        run(*map(Path, sys.argv[1:]))
