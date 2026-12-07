@@ -35,6 +35,7 @@ jobs:
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin --journal
       - run: tools/private-tls/test.sh
+      - run: bash tools/relay-tls/test.sh
       - run: tools/webhook-tls/test.sh
       - name: Test staged Nginx routing
         run: |

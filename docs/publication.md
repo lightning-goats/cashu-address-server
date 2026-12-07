@@ -24,6 +24,9 @@ Per-relay acknowledgments and retry state are separate. Retries use a bounded
 delay and send the exact stored event. Acknowledgment means the relay accepted
 that event. The WebSocket client matches the ACK to the event ID, establishes TCP
 only to a vetted public DNS result, and verifies TLS for the original hostname.
+It tries up to three vetted addresses within the existing five-second deadline,
+with a 1.5-second TCP, TLS and WebSocket handshake budget per address. A failed
+handshake moves to the next address before the client sends an event.
 Restrict outbound traffic independently at deployment.
 
 The claimant and delivery worker share only the `delivery-handoff-key` for
@@ -42,6 +45,12 @@ stays empty during a failed proof observation. After a fresh partial-spend
 observation, the CAS delivery worker stores and delivers a fresh wrap containing
 only the original unspent proofs. Stock-device delivery, public relay behavior,
 and the off-host restore drill remain acceptance gates.
+The separate `tools/relay-tls/test.sh` fixture verifies WebSocket framing over
+TLS. Its first destination presents a valid certificate for the wrong name.
+CAS rejects that certificate and publishes the signed gift to the next
+destination. A separate subscription retrieves the stored gift and the
+recipient decrypts it. The fixture uses disposable certificates and the
+production handshake after public address selection.
 Owners can use the [private inbox API](inbox.md) for status and recovery.
 
 The delivery process checks the original proof set at the configured public
