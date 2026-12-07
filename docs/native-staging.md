@@ -53,13 +53,17 @@ still require the measured lg1 baseline and benchmark.
    and claimant units. Share the delivery handoff key among claimant, inbox and
    delivery. Give the receipt signer its own signing key and scoped handoff key.
    Add the claimant's receipt credential drop-in only when zaps are staged.
-   Keep the mint and reserve database on HOME.
+   Ensure the claimant can traverse the parent of `CAS_ADMISSION_PAUSE_FILE`.
+   Keep environment and credential files readable only by their intended
+   owners. Keep the mint and reserve database on HOME.
 5. Copy the reviewed systemd unit files and `cas.slice` into the staging
    service manager. Validate them and reload the unit definitions. With
    `/etc/cashu-address/migrate.env` in place, run `cas-migrate.service`
    explicitly, then apply `deploy/native/roles.sql` as `cas_migrate` to the
    CAS database. Record the applied versions and checksums before starting
-   any application unit.
+   any application unit. The operator can redirect the reviewed SQL into
+   `psql -f -` so the database role needs no read access to the operator's
+   staging directory.
 6. Start the selected application units explicitly. Use an owned parent
    directory with traversal for the intended proxy group and no group writes.
    The process binds a mode 0660 Unix socket. systemd cleans the runtime
@@ -213,14 +217,21 @@ operation and original proof set.
   restrictions and application behavior using disposable PostgreSQL.
 - `tools/ingress/test-units.sh` validates service, timer, and slice syntax
   with an existing executable.
+- The hosted `Native systemd staging` workflow installs the tracked core
+  units on a disposable Ubuntu VM. It applies migrations and grants over
+  PostgreSQL peer authentication, tests claimant readiness with separate
+  mint and journal mTLS identities, and exercises web access to the claimant
+  and inbox sockets. It checks that an unrelated user cannot reach the web
+  socket and that the web identity cannot reach the claimant operations socket.
+  Web restart and stop cover runtime socket recreation and cleanup.
 - `tools/ingress/test-socket-acl.sh` starts the native edge twice using
   disposable numeric identities. It checks that the proxy's supplementary
   group connects to the mode-0660 socket without write access to the socket
   directory, an unrelated identity is denied, and the server refuses a
   group-writable directory. The fixture requires noninteractive sudo for
   temporary directory ownership and to drop privileges with `setpriv`.
-  The real unit manager, host identities, boot ordering, and egress policy
-  still require staging on the intended hosts.
+  Effective ingress, host identities, boot ordering, and egress policy still
+  require staging on the intended hosts.
 - The PostgreSQL roles and Nginx includes are templates for the operators'
   effective configuration. Stage and verify actual role grants, lease
   processing and proxy access using fixture credentials before enabling payment

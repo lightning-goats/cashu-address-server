@@ -106,9 +106,13 @@ jobs:
           )
           unzip -q "$kotlin/compiler.zip" -d "$kotlin"
           for module in kotlinx-serialization-core-jvm kotlinx-serialization-json-jvm; do
-            curl --fail --silent --show-error --location --retry 2 \
-              "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/$module/1.8.1/$module-1.8.1.jar" \
-              -o "$kotlin/$module-1.8.1.jar"
+            jar="$module-1.8.1.jar"
+            route="maven2/org/jetbrains/kotlinx/$module/1.8.1/$jar"
+            if ! curl --fail --silent --show-error --location --retry 2 \
+              "https://repo.maven.apache.org/$route" -o "$kotlin/$jar"; then
+              curl --fail --silent --show-error --location --retry 2 \
+                "https://maven-central.storage-download.googleapis.com/$route" -o "$kotlin/$jar"
+            fi
           done
           export PATH="$kotlin/kotlinc/bin:$PATH"
           classpath=$(bash tools/wallet-fixtures/receive-codec.sh fixture/wallet "$kotlin" "$kotlin/codec.jar")

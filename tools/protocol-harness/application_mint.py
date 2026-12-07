@@ -160,11 +160,14 @@ class Adapter(BaseHTTPRequestHandler):
 
     def record_fixture_settlement(self):
         server = self.server
-        confirmation = server.root / "settlement"
-        recorded = server.root / "settlement-recorded"
-        if confirmation.is_file() and not recorded.exists():
-            payment_hashes = confirmation.read_text().splitlines()
-            assert set(payment_hashes) == {quote["payment_hash"] for _, quote in server.quotes.values()}
+        for name in ("settlement", "stock-settlement"):
+            confirmation = server.root / name
+            recorded = server.root / f"{name}-recorded"
+            if not confirmation.is_file() or recorded.exists():
+                continue
+            payment_hashes = set(confirmation.read_text().splitlines())
+            known_hashes = {quote["payment_hash"] for _, quote in server.quotes.values()}
+            assert payment_hashes == known_hashes - server.settled_at.keys()
             settled_at = int(time.time())
             for payment_hash in payment_hashes:
                 server.reserve.paid.add(payment_hash)
@@ -340,6 +343,9 @@ def disposable_postgres(root, binaries):
                     "-o", f"-c listen_addresses='' -c unix_socket_directories='{root}'"],
                    check=True, stdout=subprocess.DEVNULL)
     try:
+        subprocess.run([binaries / "psql", "-X", "-q", "-h", root, "-U", "fixture",
+                        "-d", "postgres", "-f", PROJECT / "deploy/native/create-db.sql"],
+                       check=True, stdout=subprocess.DEVNULL)
         yield f"postgresql://fixture@localhost/postgres?host={root}"
     finally:
         subprocess.run([pg_ctl, "-D", data, "-m", "immediate", "-w", "stop"],
@@ -454,7 +460,8 @@ def run(support, test_binary, pg_bin):
                     raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
                 result.check_returncode()
             payments = json.loads((root / "wallets.json").read_text())
-            assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 4
+            count = 6 if os.environ.get("CAS_TEST_STOCK_WALLET_REQUEST_FILE") else 4
+            assert len(server.quotes) == len(server.issued) == len(reserve.receives) == count
             assert len(payments) == 3
             assert sum("replayed_payload" in payment for payment in payments) == 1
             assert set(server.issued) == set(server.quotes)
