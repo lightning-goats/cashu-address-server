@@ -135,15 +135,15 @@ printf '%s\n' CAS_CLAIMANT_UPSTREAM=/run/cas-claimant/http.sock CAS_INBOX_UPSTRE
 sudo -n systemctl start cas-claimant.service
 ops=/run/cas-claimant-ops/http.sock
 for _ in {1..50}; do
-    status=$(sudo -n -u cas_metrics curl --unix-socket "$ops" --noproxy '*' -sS \
-        -o /dev/stdout -w '\n%{http_code}' http://localhost/ready 2>/dev/null |
-        tee "$root/ready.out" | tail -n 1) || true
+    response=$(sudo -n -u cas_metrics curl --unix-socket "$ops" --noproxy '*' -sS \
+        -w $'\n%{http_code}' http://localhost/ready 2>/dev/null) || true
+    status=${response##*$'\n'}
     if [[ "$status" == 200 ]]; then
         break
     fi
     sleep .2
 done
-sed '$d' "$root/ready.out" > "$root/ready.json"
+printf '%s\n' "${response%$'\n'*}" > "$root/ready.json"
 if [[ "$status" != 200 ]]; then
     echo "Claimant readiness returned HTTP ${status:-000}." >&2
     cat "$root/ready.json" >&2
