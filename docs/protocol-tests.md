@@ -26,8 +26,12 @@ The application fixture uses the pinned Nutshell and Lightning Goats revisions
 above, native CAS HTTP routers and workers, a disposable PostgreSQL cluster,
 and Nginx with the shipped CAS route include on loopback. Two independent Nostr
 owners sign enrollment requests. Both generated addresses resolve through
-Nginx and receive ordinary 15-sat invoices. The first owner also receives a
-15-sat signed zap. None of the three payments issues before settlement.
+Nginx and receive ordinary 15-sat invoices. The first owner also receives two
+distinct 15-sat signed zaps. Two copies of one signed event and a second
+event are submitted concurrently. Copies return the same signed BOLT11.
+The two distinct events return independently committed invoices, settle
+separately and produce one verified receipt each. All four payments stay
+unissued until settlement.
 
 The native private HTTP client uses fixture mTLS and separate mint and journal
 bearers. The fixture bridge requires a durable CAS journal file before creating
@@ -40,7 +44,7 @@ contract, including mint-side enforcement on every claim path.
 
 The Rust workers publish into a local event sink. Each gift opens only with
 the intended transport key and retains its reusable request ID. Python
-independently checks the receipt's Nostr event ID and Schnorr signature,
+independently checks each receipt's Nostr event ID and Schnorr signature,
 BOLT11 commitment, and settlement. Nutshell accepts redemption with each
 correct wallet spending key for 14 sats per 15-sat payment redeemed in a
 single swap. It rejects the other wallet's key and fresh attempts to spend
@@ -49,7 +53,7 @@ reserve balance stays constant and the fixture receives zero outgoing
 payment attempts.
 
 The fixture closes the claimant's private mint connections without responding
-while the reserve records settlement for all three admitted invoices. The
+while the reserve records settlement for all four admitted invoices. The
 first invoice has a signed 10-second expiry. The reserve records payment
 after that expiry, and the test compares the recovered payment's stored
 settlement time with the expiry of the original BOLT11. A new
@@ -58,12 +62,12 @@ failed attempts, the breaker refuses a fourth without contacting the mint.
 An exact signed zap retry still returns its stored invoice. The public
 payment page and signed inbox list still work, and there is no issuance
 before CAS observes settlement. Once the adapter responds again, the claimant
-reconciles all three invoices through its regular polling schedule. During
+reconciles all four invoices through its regular polling schedule. During
 the outage, one recipient signs a route replacement with a new spending key,
-transport key, and request ID. Both of their outstanding payments still
+transport key, and request ID. All three of their outstanding payments still
 arrive at their original transport and request ID. The replacement wallet
-cannot decrypt either delivery, and Nutshell rejects its spending key for
-both proof sets before the original key redeems them. The
+cannot decrypt those deliveries, and Nutshell rejects its spending key for
+all three proof sets before the original key redeems them. The
 fixture also suspends the other recipient in PostgreSQL before settlement.
 After reconnecting, the callback refuses new invoices for that account and
 its signed inbox reports the original payment as paid and issued. A fresh

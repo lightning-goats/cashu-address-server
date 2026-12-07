@@ -88,6 +88,30 @@ async fn json_response(request: reqwest::RequestBuilder) -> Value {
         .unwrap_or_else(|error| panic!("Expected JSON from {path}: {error}"))
 }
 
+async fn payment_invoice(
+    mut request: reqwest::RequestBuilder,
+    zap: Option<&str>,
+) -> (String, String) {
+    request = request.query(&[("amount", "15000")]);
+    if let Some(raw) = zap {
+        request = request.query(&[("nostr", raw)]);
+    }
+    let response = json_response(request).await;
+    let invoice = response["pr"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected invoice for fixture recipient: {response}"))
+        .to_owned();
+    let parsed: Bolt11Invoice = invoice.parse().unwrap();
+    assert_eq!(parsed.amount_milli_satoshis(), Some(15_000));
+    if let Some(raw) = zap {
+        assert_eq!(
+            parsed.description().to_string(),
+            hex::encode(Sha256::digest(raw.as_bytes()))
+        );
+    }
+    (invoice, parsed.payment_hash().to_string())
+}
+
 fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
     EventBuilder::new(kind, "")
         .tags(
@@ -438,36 +462,36 @@ async fn native_application_against_disposable_mint() {
         );
     }
     assert_ne!(names[0], names[1]);
-    let payer = Keys::generate();
     let payee = owners[0].public_key().to_hex();
-    let zap = serde_json::to_string_pretty(&event(
-        &payer,
-        Kind::ZapRequest,
-        &[&["p", &payee], &["amount", "15000"], &["relays", RELAY]],
-    ))
-    .unwrap();
+    let zaps = [Keys::generate(), Keys::generate()].map(|payer| {
+        serde_json::to_string_pretty(&event(
+            &payer,
+            Kind::ZapRequest,
+            &[&["p", &payee], &["amount", "15000"], &["relays", RELAY]],
+        ))
+        .unwrap()
+    });
     let mut invoices = Vec::new();
-    for (recipient, request) in [(0, None), (1, None), (0, Some(zap.as_str()))] {
-        let endpoint = format!("{edge}/lnurlp/{}/callback", names[recipient]);
-        let mut invoice_request = client.get(endpoint).query(&[("amount", "15000")]);
-        if let Some(raw) = request {
-            invoice_request = invoice_request.query(&[("nostr", raw)]);
-        }
-        let response = json_response(invoice_request).await;
-        let invoice = response["pr"]
-            .as_str()
-            .unwrap_or_else(|| panic!("expected invoice for fixture recipient: {response}"))
-            .to_owned();
-        let parsed: Bolt11Invoice = invoice.parse().unwrap();
-        assert_eq!(parsed.amount_milli_satoshis(), Some(15_000));
-        if let Some(raw) = request {
-            assert_eq!(
-                parsed.description().to_string(),
-                hex::encode(Sha256::digest(raw.as_bytes()))
-            );
-        }
-        invoices.push((invoice, parsed.payment_hash().to_string()));
+    for name in &names {
+        invoices.push(
+            payment_invoice(client.get(format!("{edge}/lnurlp/{name}/callback")), None).await,
+        );
     }
+    let callback = format!("{edge}/lnurlp/{}/callback", names[0]);
+    let replay_client = fixture_client("127.0.0.4");
+    let (first_zap, replayed_zap, second_zap) = tokio::join!(
+        payment_invoice(client.get(&callback), Some(&zaps[0])),
+        payment_invoice(replay_client.get(&callback), Some(&zaps[0])),
+        payment_invoice(client.get(&callback), Some(&zaps[1])),
+    );
+    assert_eq!(first_zap, replayed_zap);
+    invoices.extend([first_zap, second_zap]);
+    let payment_count = invoices.len();
+    let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM personal_payment")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded, i64::try_from(payment_count).unwrap());
     assert!(!routes.claimant.issue_one().await.unwrap());
     let hashes = invoices
         .iter()
@@ -479,7 +503,7 @@ async fn native_application_against_disposable_mint() {
             .copied()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        3
+        payment_count
     );
     let disconnect = root.join("mint-disconnected");
     fs::write(&disconnect, "").unwrap();
@@ -515,7 +539,6 @@ async fn native_application_against_disposable_mint() {
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
 
     let outage_client = fixture_client("127.0.0.2");
-    let callback = format!("{edge}/lnurlp/{}/callback", names[0]);
     let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
     for _ in 0..3 {
         assert_eq!(
@@ -533,13 +556,13 @@ async fn native_application_against_disposable_mint() {
     let existing = json_response(
         outage_client
             .get(&callback)
-            .query(&[("amount", "15000"), ("nostr", zap.as_str())]),
+            .query(&[("amount", "15000"), ("nostr", zaps[0].as_str())]),
     )
     .await;
     assert_eq!(existing["pr"], invoices[2].0);
     assert_eq!(fs::read_to_string(&count).unwrap(), "3");
     assert!(root.join("settlement-recorded").is_file());
-    assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, 3));
+    assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, payment_count));
     assert!(!routes.claimant.issue_one().await.unwrap());
 
     let page = client
@@ -553,7 +576,7 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(payment_page["display_name"], "Fixture recipient");
     let listed = list_payments(&client, &edge, &owners[0]).await;
     let payments = listed["payments"].as_array().unwrap();
-    assert_eq!(payments.len(), 2);
+    assert_eq!(payments.len(), 3);
     assert!(
         payments
             .iter()
@@ -564,12 +587,12 @@ async fn native_application_against_disposable_mint() {
     let mut settled = 0;
     for _ in 0..30 {
         settled += routes.claimant.poll(8).await.unwrap().0;
-        if settled == 3 {
+        if settled == payment_count {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    assert_eq!(settled, 3);
+    assert_eq!(settled, payment_count);
     let inactive_callback = format!("{edge}/lnurlp/{}/callback", names[1]);
     assert_eq!(
         json_response(client.get(&inactive_callback).query(&[("amount", "15000")])).await,
@@ -587,7 +610,7 @@ async fn native_application_against_disposable_mint() {
     let reserve_settlement = fs::read_to_string(root.join("settlement-recorded")).unwrap();
     assert_eq!(settlement, reserve_settlement.parse::<i64>().unwrap());
     assert!(settlement > expiry);
-    for _ in 0..3 {
+    for _ in &invoices {
         assert!(routes.claimant.issue_one().await.unwrap());
     }
     assert!(!routes.claimant.issue_one().await.unwrap());
@@ -635,25 +658,32 @@ async fn native_application_against_disposable_mint() {
         receipts.clone(),
     )
     .unwrap();
-    for _ in 0..3 {
+    for _ in &invoices {
         assert!(delivery.run_one().await.unwrap());
     }
     assert!(!delivery.run_one().await.unwrap());
-    assert!(signer.run_one().await.unwrap());
+    for _ in &zaps {
+        assert!(signer.run_one().await.unwrap());
+    }
     assert!(!signer.run_one().await.unwrap());
     let receipts = receipts.0.lock().unwrap().clone();
-    assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0].kind, Kind::ZapReceipt);
-    assert_eq!(receipts[0].pubkey, receipt_signer.public_key());
-    let receipt = serde_json::to_value(&receipts[0]).unwrap();
+    assert_eq!(receipts.len(), zaps.len());
+    assert!(receipts.iter().all(|receipt| {
+        receipt.kind == Kind::ZapReceipt && receipt.pubkey == receipt_signer.public_key()
+    }));
+    let receipts = serde_json::to_value(receipts).unwrap();
     fs::write(
-        root.join("receipt.json"),
-        serde_json::to_vec(&receipt).unwrap(),
+        root.join("receipts.json"),
+        serde_json::to_vec(&receipts).unwrap(),
     )
     .unwrap();
-    let tags = receipt["tags"].as_array().unwrap();
-    assert!(tags.contains(&json!(["description", zap])));
-    assert!(tags.contains(&json!(["bolt11", invoices[2].0])));
+    for (zap, (invoice, _)) in zaps.iter().zip(&invoices[2..]) {
+        assert!(receipts.as_array().unwrap().iter().any(|receipt| {
+            let tags = receipt["tags"].as_array().unwrap();
+            tags.contains(&json!(["description", zap]))
+                && tags.contains(&json!(["bolt11", invoice]))
+        }));
+    }
     let gifts = delivered.0.lock().unwrap().clone();
     let mut counts = [0, 0];
     let mut proofs_for_redemption = Vec::new();
@@ -687,7 +717,7 @@ async fn native_application_against_disposable_mint() {
             "recipient":hex::encode(spending[recipient].secret_bytes()),
             "wrong":wrong}));
     }
-    assert_eq!(counts, [2, 1]);
+    assert_eq!(counts, [3, 1]);
     let (spent, remaining): (Vec<_>, Vec<_>) = full_proofs
         .into_iter()
         .partition(|proof| proof["amount"] == 8);
@@ -721,13 +751,16 @@ async fn native_application_against_disposable_mint() {
         .unwrap();
     assert_eq!(down.status(), reqwest::StatusCode::BAD_GATEWAY);
     println!(
-        "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled three settlements, including one after its signed BOLT11 expiry."
+        "CAS kept public pages and signed inbox reads available during mint disconnection, then reconciled four settlements, including one after its signed BOLT11 expiry."
     );
     println!(
-        "CAS delivered both outstanding payments to the original route after the recipient replaced their wallet."
+        "CAS delivered three outstanding payments to the original route after the recipient replaced their wallet."
     );
     println!(
         "CAS refused new invoices for the suspended account and still issued the previously admitted payment."
+    );
+    println!(
+        "Concurrent copies of a signed zap shared one BOLT11. The two distinct same-amount zaps each had their own payment hash and verified receipt."
     );
     for task in [claimant_task, journal_task, inbox_task] {
         task.abort();

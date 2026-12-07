@@ -50,6 +50,21 @@ def short_first_payment_invoice():
     return patch.object(mint_acceptance, "invoice", issue)
 
 
+def verified_receipt_hash(receipt):
+    serialized = json.dumps([
+        0, receipt["pubkey"], receipt["created_at"], receipt["kind"], receipt["tags"], receipt["content"],
+    ], separators=(",", ":"), ensure_ascii=False).encode()
+    digest = hashlib.sha256(serialized).digest()
+    assert digest.hex() == receipt["id"] and receipt["kind"] == 9735
+    assert PublicKeyXOnly(bytes.fromhex(receipt["pubkey"])).verify(bytes.fromhex(receipt["sig"]), digest)
+    tags = {tag[0]: tag[1] for tag in receipt["tags"]}
+    signed = bolt11.decode(tags["bolt11"])
+    assert signed.description_hash == hashlib.sha256(tags["description"].encode()).hexdigest()
+    request = json.loads(tags["description"])
+    assert request["kind"] == 9734 and tags["P"] == request["pubkey"]
+    return signed.payment_hash
+
+
 class Adapter(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -292,26 +307,17 @@ def run(support, test_binary, pg_bin):
                     raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
                 result.check_returncode()
             payments = json.loads((root / "wallets.json").read_text())
-            assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
-            assert len(payments) == 2
+            assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 4
+            assert len(payments) == 3
             assert set(server.issued) == set(server.quotes)
             _, first_quote = next(iter(server.quotes.values()))
             first_invoice = bolt11.decode(first_quote["request"])
             assert first_invoice.expiry == SHORT_EXPIRY_SECONDS
             assert server.settled_at[first_invoice.payment_hash] > first_invoice.date + first_invoice.expiry
-            receipt = json.loads((root / "receipt.json").read_text())
-            serialized = json.dumps([
-                0, receipt["pubkey"], receipt["created_at"], receipt["kind"], receipt["tags"], receipt["content"],
-            ], separators=(",", ":"), ensure_ascii=False).encode()
-            digest = hashlib.sha256(serialized).digest()
-            assert digest.hex() == receipt["id"] and receipt["kind"] == 9735
-            assert PublicKeyXOnly(bytes.fromhex(receipt["pubkey"])).verify(bytes.fromhex(receipt["sig"]), digest)
-            tags = {tag[0]: tag[1] for tag in receipt["tags"]}
-            signed = bolt11.decode(tags["bolt11"])
-            assert signed.payment_hash in reserve.paid
-            assert signed.description_hash == hashlib.sha256(tags["description"].encode()).hexdigest()
-            request = json.loads(tags["description"])
-            assert request["kind"] == 9734 and tags["P"] == request["pubkey"]
+            receipts = json.loads((root / "receipts.json").read_text())
+            assert len(receipts) == 2
+            receipt_hashes = {verified_receipt_hash(receipt) for receipt in receipts}
+            assert len(receipt_hashes) == 2 and receipt_hashes <= reserve.paid
             for payment in payments:
                 recipient = PrivateKey(bytes.fromhex(payment["recipient"]))
                 wrong = [PrivateKey(bytes.fromhex(key)) for key in payment["wrong"]]
@@ -319,7 +325,7 @@ def run(support, test_binary, pg_bin):
                 assert sum(proof["amount"] for proof in proofs) == FACE
                 redeem(mint, server.keyset, server.keys, proofs, recipient, wrong, NET)
             assert reserve.pay_attempts == 0 and reserve.balance == balance_before
-    print("With CAS stopped, disposable Nutshell rejected the replacement wallet key and redeemed the two rotated-account payments for 14 sats each with the original key.")
+    print("With CAS stopped, disposable Nutshell rejected the replacement wallet key and redeemed the three rotated-account payments for 14 sats each with the original key.")
 
 
 def redeem_recovery(socket_path):
