@@ -278,6 +278,171 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn nutzap_disclosure_requires_the_enrolled_author_and_fresh_consent(pool: PgPool) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let enrollment = Arc::new(service(pool.clone()));
+    let app = cashu_address_server::web::router(Some(enrollment.clone())).merge(
+        cashu_address_server::profile::router(
+            pool,
+            "https://addresses.example.com".parse().unwrap(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let owner = signer(86);
+    let other = signer(87);
+    let receiving_key = signer(88).x_only_public_key().0.to_string();
+    let time = now();
+    let make_event = |signer: &Keypair, timestamp: u64, key: &str, relay: &str| {
+        let author = signer.x_only_public_key().0.to_string();
+        let tags = json!([
+            ["pubkey", key],
+            ["relay", relay],
+            ["mint", "https://mint.example.com", "sat", "usd"],
+            ["mint", "https://other.example.com", "usd"],
+            ["extra", "preserve in source"]
+        ]);
+        let digest: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&(0, &author, timestamp, 10019, &tags, "")).unwrap())
+                .into();
+        json!({"kind": 10019, "pubkey": author, "created_at": timestamp, "tags": tags,
+               "content": "", "id": hex::encode(digest), "sig": SECP256K1.sign_schnorr_no_aux_rand(&digest, signer).to_string()}).to_string()
+    };
+    let json_body = |response: axum::response::Response| async move {
+        serde_json::from_slice::<serde_json::Value>(
+            &to_bytes(response.into_body(), 16_384).await.unwrap(),
+        )
+        .unwrap()
+    };
+    let action = |payload: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let challenge = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/account/nutzap/challenge")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let target: Url = json_body(challenge).await["sign_url"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let body = serde_json::to_vec(&payload).unwrap();
+            let uri = format!("{}?{}", target.path(), target.query().unwrap());
+            let request = Request::post(uri)
+                .header(
+                    header::AUTHORIZATION,
+                    authorization(&owner, &target, "POST", &body, now(), false),
+                )
+                .body(Body::from(body))
+                .unwrap();
+            app.oneshot(request).await.unwrap()
+        }
+    };
+    assert_eq!(
+        action(json!({"action":"read"})).await.status(),
+        StatusCode::CONFLICT
+    );
+    let url = enrollment.start_challenge().await.unwrap();
+    let body = serde_json::to_vec(&json!({"wallet_request": LOCKED, "expected_version": 0,
+        "disclose_direct_request": false, "profile": {"visible":true,"publish_nip05":false,"display_name":"","about":"","website":""}})).unwrap();
+    let registered = enrollment
+        .apply_route(
+            &challenge(&url),
+            &authorization(&owner, &url, "POST", &body, time, false),
+            &body,
+            time,
+        )
+        .await
+        .unwrap();
+    let get_public = || {
+        let path = format!("/api/v1/address/{}", registered.name);
+        let app = app.clone();
+        async move {
+            json_body(
+                app.oneshot(Request::get(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap(),
+            )
+            .await
+        }
+    };
+    assert!(get_public().await["nutzap"].is_null());
+    let publish =
+        |revision, event| action(json!({"action":"publish", "revision":revision, "event":event}));
+    let valid = make_event(&owner, time, &receiving_key, "wss://relay.example.com");
+    assert_eq!(
+        publish(
+            0,
+            make_event(&other, time, &receiving_key, "wss://relay.example.com")
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        publish(
+            0,
+            make_event(
+                &owner,
+                time,
+                &owner.x_only_public_key().0.to_string(),
+                "wss://relay.example.com"
+            )
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        publish(
+            0,
+            make_event(&owner, time, &receiving_key, "wss://127.0.0.1")
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let response = publish(0, valid.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let capability = get_public().await["nutzap"].clone();
+    assert_eq!(capability["receiving_key"], receiving_key);
+    assert_eq!(capability["sat_mints"], json!(["https://mint.example.com"]));
+    assert_eq!(capability["relays"], json!(["wss://relay.example.com"]));
+    assert!(capability.get("tags").is_none());
+    assert_eq!(
+        publish(
+            1,
+            make_event(&owner, time - 1, &receiving_key, "wss://relay.example.com")
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        action(json!({"action":"hide","revision":1})).await.status(),
+        StatusCode::OK
+    );
+    assert!(get_public().await["nutzap"].is_null());
+    assert_eq!(
+        publish(1, valid.clone()).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(publish(2, valid).await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool) {
     use std::{collections::BTreeMap, sync::Arc, time::Duration};
 

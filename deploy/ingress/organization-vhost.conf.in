@@ -28,7 +28,7 @@ server {
         proxy_pass http://unix:@SOCKET@;
     }
 
-    location ~ "^/api/v1/(account(?:/(?:challenge|route|preview|profile-suggestion|settings|settings/challenge))|inbox(?:/(?:challenge|export|retry))?)$" {
+    location ~ "^/api/v1/(account(?:/(?:challenge|route|preview|profile-suggestion|settings|settings/challenge|nutzap(?:/challenge)?))|inbox(?:/(?:challenge|export|retry))?)$" {
         limit_req zone=cas_account burst=6 nodelay;
         client_max_body_size 16k;
         proxy_pass http://unix:@SOCKET@;

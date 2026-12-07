@@ -49,6 +49,7 @@ GRANT INSERT ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, public_request) ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, key_id, nonce, encrypted_request) ON wallet_route TO cas_claimant;
 GRANT SELECT, INSERT, UPDATE ON public_profile TO cas_web;
+GRANT SELECT, INSERT, UPDATE ON nutzap_preference TO cas_web;
 GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox, cas_member, cas_organization;
 
 GRANT SELECT, INSERT, UPDATE ON personal_payment TO cas_claimant;

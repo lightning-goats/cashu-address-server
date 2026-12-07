@@ -138,6 +138,29 @@ function invalidatePreview() {
     byId("fingerprint").hidden = true;
     byId("save-route").disabled = true;
 }
+
+let nutzapRevision = 0;
+
+async function nutzapSettings(payload) {
+    const path = "/api/v1/account/nutzap";
+    const result = await sign(path, path + "/challenge", {}, payload);
+    nutzapRevision = result.revision;
+    byId("nutzap-form").hidden = false;
+    byId("nutzap-hide").hidden = !result.capability;
+    notice(result.capability ? "Nutzap details are enabled for your public payment page." : "Nutzap details are hidden.");
+}
+
+byId("nutzap-read").onclick = () => run(() => nutzapSettings({action: "read"}));
+byId("nutzap-hide").onclick = () => run(() => nutzapSettings({action: "hide", revision: nutzapRevision}));
+byId("nutzap-form").onsubmit = (event) => {
+    event.preventDefault();
+    run(async () => {
+        const input = byId("nutzap-event");
+        if (!input.value.trim()) throw new Error("Paste the signed event from your wallet first.");
+        await nutzapSettings({action: "publish", revision: nutzapRevision, event: input.value.trim()});
+        input.value = "";
+    });
+};
 byId("wallet-request").addEventListener("input", invalidatePreview);
 
 byId("qr-file").addEventListener("change", () => run(async () => {
@@ -804,6 +827,13 @@ async function showPayment(name) {
     copy("copy-lightning", () => data.address);
     copy("copy-lnurl", () => data.lnurl);
     byId("payment-options").hidden = false;
+    if (data.nutzap) {
+        byId("nutzap-author").textContent = data.nutzap.author;
+        byId("nutzap-key").textContent = data.nutzap.receiving_key;
+        byId("nutzap-mints").replaceChildren(...data.nutzap.sat_mints.map(listLine));
+        byId("nutzap-relays").replaceChildren(...data.nutzap.relays.map(listLine));
+        byId("nutzap-option").hidden = false;
+    }
     if (data.direct_request) {
         try {
             qr(byId("cashu-qr"), data.direct_request);

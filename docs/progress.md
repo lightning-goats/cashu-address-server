@@ -15,6 +15,8 @@
 - [ ] lg1 owner acknowledgment, target information and baseline.
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
 - [x] Direct same-mint payment against the published wallet request with independent decoding, locked swap and redemption on the disposable mint. [Protocol test evidence](protocol-tests.md)
+- [x] NIP-61 capability import verifies the enrolled author's signed kind 10019 and separate consent to share or hide the receiving details. [Wallet guide](wallet.md)
+- [ ] Test NIP-61 kind 9321 with a compatible independent wallet and record public nutzap redemption separately from NUT-18 receipts.
 - [x] Rust claim preparation, NUT-20 signing, BOLT11 validation and recovery proof verification exercised against disposable patched Nutshell.
 - [x] LNURL socket routing, authenticated claimant client and lost-response recovery verified with disposable adapters. [Private interface](private-api.md)
 - [x] Recovery receiver verified for duplicate appends, conflicts, restart, and durable acknowledgment ordering on disposable storage.

@@ -152,6 +152,7 @@ struct PublicPayment {
     about: String,
     website: String,
     direct_request: Option<String>,
+    nutzap: Option<sqlx::types::Json<serde_json::Value>>,
 }
 
 pub fn router(db: PgPool, origin: Url, legacy: LegacyDirectory) -> Result<Router, ProfileError> {
@@ -238,9 +239,10 @@ async fn load_payment(
         return Ok(None);
     }
     sqlx::query_as::<_, PublicPayment>(
-        "SELECT p.display_name, p.about, p.website, r.public_request AS direct_request
+        "SELECT p.display_name, p.about, p.website, r.public_request AS direct_request, n.capability AS nutzap
          FROM payable_address a JOIN public_profile p USING (owner, domain)
          JOIN account u ON a.owner = u.pubkey
+         LEFT JOIN nutzap_preference n ON n.owner = a.owner AND n.domain = a.domain
          JOIN LATERAL (SELECT public_request FROM wallet_route WHERE owner = a.owner AND domain = a.domain
                        ORDER BY version DESC LIMIT 1) r ON true
          WHERE a.name = $1 AND a.domain = $2 AND p.visible AND u.suspended_at IS NULL",
@@ -274,6 +276,7 @@ async fn payment_page(
             "website": payment.website,
             "lnurl": encoded,
             "direct_request": payment.direct_request,
+            "nutzap": payment.nutzap,
         })),
     )
         .into_response()

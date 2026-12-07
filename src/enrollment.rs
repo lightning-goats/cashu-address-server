@@ -111,6 +111,10 @@ impl Enrollment {
         self.challenge_at(SETTINGS_PATH).await
     }
 
+    pub(crate) async fn nutzap_challenge(&self) -> Result<Url, EnrollmentError> {
+        self.challenge_at(crate::nutzap::PATH).await
+    }
+
     async fn challenge_at(&self, path: &str) -> Result<Url, EnrollmentError> {
         let raw: [u8; 32] = rand::random();
         let mut url = self
@@ -148,29 +152,11 @@ impl Enrollment {
         if body != b"{}" || challenge.len() != 43 {
             return Err(EnrollmentError::Authorization);
         }
-        let nonce: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(challenge)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .filter(|bytes| URL_SAFE_NO_PAD.encode(bytes) == challenge)
-            .ok_or(EnrollmentError::Authorization)?;
-        let mut url = self
-            .origin
-            .join(SETTINGS_PATH)
-            .map_err(|_| EnrollmentError::Configuration)?;
-        url.query_pairs_mut().append_pair("challenge", challenge);
-        let owner =
-            authorize(header, url.as_str(), body, now).ok_or(EnrollmentError::Authorization)?;
+        let owner = self
+            .consume_account_challenge(SETTINGS_PATH, challenge, header, body, now)
+            .await?;
         let generated = generated_name(owner)?;
         let owner = owner.serialize();
-        let updated = sqlx::query(
-            "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
-             WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
-        ).bind(Sha256::digest(nonce).as_slice()).bind(self.domain())
-          .execute(&self.db).await.map_err(|_| EnrollmentError::Storage)?;
-        if updated.rows_affected() != 1 {
-            return Err(EnrollmentError::Authorization);
-        }
         let route: Option<(i64, bool)> = sqlx::query_as(
             "SELECT version, public_request IS NOT NULL FROM wallet_route WHERE owner = $1 AND domain = $2
              ORDER BY version DESC LIMIT 1",
@@ -188,6 +174,67 @@ impl Enrollment {
             disclose_direct_request: disclose,
             profile,
         })
+    }
+
+    async fn consume_account_challenge(
+        &self,
+        path: &str,
+        challenge: &str,
+        header: &str,
+        body: &[u8],
+        now: u64,
+    ) -> Result<XOnlyPublicKey, EnrollmentError> {
+        if challenge.len() != 43 {
+            return Err(EnrollmentError::Authorization);
+        }
+        let nonce: [u8; 32] = URL_SAFE_NO_PAD
+            .decode(challenge)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .filter(|bytes| URL_SAFE_NO_PAD.encode(bytes) == challenge)
+            .ok_or(EnrollmentError::Authorization)?;
+        let mut url = self
+            .origin
+            .join(path)
+            .map_err(|_| EnrollmentError::Configuration)?;
+        url.query_pairs_mut().append_pair("challenge", challenge);
+        let owner =
+            authorize(header, url.as_str(), body, now).ok_or(EnrollmentError::Authorization)?;
+        let updated = sqlx::query(
+            "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
+             WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
+        ).bind(Sha256::digest(nonce).as_slice()).bind(self.domain())
+          .execute(&self.db).await.map_err(|_| EnrollmentError::Storage)?;
+        if updated.rows_affected() != 1 {
+            return Err(EnrollmentError::Authorization);
+        }
+        Ok(owner)
+    }
+
+    pub(crate) async fn nutzap_preference(
+        &self,
+        challenge: &str,
+        header: &str,
+        body: &[u8],
+        now: u64,
+    ) -> Result<crate::nutzap::Preference, EnrollmentError> {
+        let owner = self
+            .consume_account_challenge(crate::nutzap::PATH, challenge, header, body, now)
+            .await?;
+        let action: crate::nutzap::Action =
+            serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        let enrolled: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM wallet_route WHERE owner=$1 AND domain=$2)",
+        )
+        .bind(owner.serialize().as_slice())
+        .bind(self.domain())
+        .fetch_one(&self.db)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        if !enrolled {
+            return Err(EnrollmentError::AddressUnavailable);
+        }
+        crate::nutzap::apply(&self.db, self.domain(), owner, action, now).await
     }
 
     /// Bind the operation to the configured canonical origin, HTTP method and

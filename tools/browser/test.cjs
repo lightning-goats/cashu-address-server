@@ -73,12 +73,25 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.equal(directory.names["synthetic-legacy"].slice(0, 8), "79be667e");
         assert.equal((await context.request.get(origin + "/@unknown")).status(), 404);
 
+        const receivingKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        const infoEvent = await page.evaluate(async (key) => window.nostr.signEvent({
+            kind: 10019, created_at: Math.floor(Date.now() / 1000), content: "",
+            tags: [["mint", "https://mint.example.com", "sat"], ["relay", "wss://relay.example.com"], ["pubkey", key]],
+        }), receivingKey);
+        await page.getByText("Nutzap receiving details", {exact: true}).click();
+        await page.getByRole("button", {name: "Sign to view sharing settings"}).click();
+        await page.getByLabel("Signed kind 10019 event JSON").fill(JSON.stringify(infoEvent));
+        await page.getByRole("button", {name: "Sign to share receiving details"}).click();
+        await page.getByRole("status").filter({hasText: "Nutzap details are enabled"}).waitFor();
+
         await page.getByRole("link", {name: "Open payment page"}).click();
         await page.getByRole("heading", {name, exact: true}).waitFor();
         assert.equal(await page.locator("img").count(), 0);
         assert.equal(await page.locator("#payment-address").textContent(), address);
         assert.ok(await page.locator("#lightning-qr").evaluate((node) => node.width > 150));
         assert.ok(await page.locator("#cashu-qr").evaluate((node) => node.width > 150));
+        await page.getByRole("heading", {name: "Nutzaps", exact: true}).waitFor();
+        assert.equal(await page.locator("#nutzap-key").textContent(), receivingKey);
         if (process.env.CAS_BROWSER_SCREENSHOT) {
             await page.screenshot({path: process.env.CAS_BROWSER_SCREENSHOT, fullPage: true});
         }
@@ -88,6 +101,12 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
 
         await page.goto(origin + "/cas/setup");
+        await page.getByText("Nutzap receiving details", {exact: true}).click();
+        await page.getByRole("button", {name: "Sign to view sharing settings"}).click();
+        await page.getByRole("button", {name: "Sign to hide receiving details"}).click();
+        await page.getByRole("status").filter({hasText: "Nutzap details are hidden"}).waitFor();
+        const afterHide = await context.request.get(origin + "/api/v1/address/" + handle);
+        assert.equal((await afterHide.json()).nutzap, null);
         await page.getByRole("button", {name: "Load existing settings"}).click();
         await page.getByRole("status").filter({hasText: "Settings loaded."}).waitFor();
         await page.locator("#wallet-request").fill(request);
@@ -272,7 +291,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByRole("button", {name: "Revoke automation token"}).click();
         await page.getByRole("status").filter({hasText: "Automation token revoked"}).waitFor();
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed wallet setup, Creator controls and Organization DNS and recipient controls with synthetic responses.");
+        console.log("Chromium verified signed wallet setup and nutzap disclosure. Synthetic responses covered Creator and Organization controls.");
     } finally {
         await browser.close();
     }

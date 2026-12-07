@@ -31,6 +31,8 @@ pub fn router(enrollment: Option<Arc<Enrollment>>) -> Router {
                 post(settings_challenge),
             )
             .route(crate::enrollment::SETTINGS_PATH, post(settings))
+            .route(crate::nutzap::CHALLENGE, post(nutzap_challenge))
+            .route(crate::nutzap::PATH, post(nutzap))
             .layer(DefaultBodyLimit::max(16_384))
             .layer(middleware::map_response(private))
             .with_state(enrollment);
@@ -89,6 +91,44 @@ async fn settings_challenge(State(enrollment): State<Arc<Enrollment>>) -> Respon
     result_response(enrollment.settings_challenge().await.map(|url| Challenge {
         sign_url: url.into(),
     }))
+}
+
+async fn nutzap_challenge(State(enrollment): State<Arc<Enrollment>>) -> Response {
+    result_response(enrollment.nutzap_challenge().await.map(|url| Challenge {
+        sign_url: url.into(),
+    }))
+}
+
+async fn nutzap(
+    State(enrollment): State<Arc<Enrollment>>,
+    OriginalUri(uri): OriginalUri,
+    Query(query): Query<ChallengeQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (auth, now) = match signed_headers(&uri, &query, &headers) {
+        Ok(value) => value,
+        Err(error_reason) => return error(error_reason),
+    };
+    let result = enrollment
+        .nutzap_preference(&query.challenge, auth, &body, now)
+        .await;
+    let (status, message) = match result {
+        Err(EnrollmentError::Request) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Use a signed kind 10019 from this account with a separate receiving key, a sat mint and a receiving relay.",
+        ),
+        Err(EnrollmentError::AddressUnavailable) => (
+            StatusCode::CONFLICT,
+            "Set up an address before sharing nutzap details.",
+        ),
+        Err(EnrollmentError::StaleVersion) => (
+            StatusCode::CONFLICT,
+            "Reload sharing settings and use the latest event from your wallet.",
+        ),
+        result => return result_response(result),
+    };
+    (status, Json(serde_json::json!({"error": message}))).into_response()
 }
 
 async fn settings(
