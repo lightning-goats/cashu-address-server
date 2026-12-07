@@ -229,8 +229,10 @@ profileFetch.onclick = () => run(async () => {
 });
 
 let profileUpdate;
+let signedProfileUpdate;
 function clearProfileUpdate() {
     profileUpdate = undefined;
+    signedProfileUpdate = undefined;
     byId("nostr-update-review").hidden = true;
     byId("nostr-update-result").hidden = true;
     byId("signed-profile-update").value = "";
@@ -245,29 +247,44 @@ byId("prepare-nostr-update").onclick = () => run(async () => {
     const replace = byId("replace-nostr-address").checked;
     const proposal = await post("/api/v1/account/profile-proposal", JSON.stringify({event, address, replace}));
     if (event !== byId("kind0").value.trim() || replace !== byId("replace-nostr-address").checked) return;
-    profileUpdate = proposal;
+    profileUpdate = {proposal, previous: event, address};
     const previous = proposal.previous_address || "No previous Lightning address";
     byId("nostr-update-addresses").textContent = previous + " → " + address;
     byId("nostr-update-review").hidden = false;
 });
 byId("sign-nostr-update").onclick = () => run(async () => {
-    const proposal = profileUpdate;
-    if (!proposal) return;
+    const update = profileUpdate;
+    if (!update) return;
+    const {proposal, previous, address} = update;
     const {author, kind, created_at, tags, content} = proposal;
     const reviewedTags = JSON.stringify(tags);
     const unsigned = {kind, created_at, tags: JSON.parse(reviewedTags), content};
     const signed = window.nostr?.signEvent ? await window.nostr.signEvent(unsigned) : await mobileSign(unsigned);
-    if (profileUpdate !== proposal) return;
+    if (profileUpdate !== update) return;
     if (signed.pubkey !== author || signed.kind !== kind || signed.created_at !== created_at
         || signed.content !== content || JSON.stringify(signed.tags) !== reviewedTags) {
         throw new Error("The signer returned a different profile update.");
     }
     const encoded = JSON.stringify(signed);
     await post("/api/v1/account/profile-suggestion", encoded);
-    if (profileUpdate !== proposal) return;
+    if (profileUpdate !== update) return;
+    signedProfileUpdate = {previous, address, signed: encoded};
     byId("signed-profile-update").value = encoded;
     byId("nostr-update-result").hidden = false;
-    notice("Profile update signed. Copy it to publish from your Nostr client.");
+    notice("Profile update signed. Review it before publishing.");
+});
+byId("publish-nostr-update").onclick = () => run(async () => {
+    const update = signedProfileUpdate;
+    if (!update) return;
+    const outcome = await post("/api/v1/profile-relay/publish", JSON.stringify(update));
+    if (update !== signedProfileUpdate) return;
+    const event = JSON.parse(update.signed);
+    if (outcome.event_id !== event.id) throw new Error("The relay response did not match the signed update.");
+    if (outcome.accepted === 0) {
+        notice("No configured write relay confirmed the update. Check your current profile before retrying.", true);
+    } else {
+        notice(`${outcome.accepted} of ${outcome.attempted} configured write relays confirmed this update.`);
+    }
 });
 copy("copy-nostr-update", () => byId("signed-profile-update").value);
 

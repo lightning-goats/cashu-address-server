@@ -156,6 +156,45 @@ paths:
           description: Sanitized, uncommitted metadata
         "422":
           description: Invalid or unsigned event
+  /api/v1/profile-relay/publish:
+    post:
+      summary: Publish an exact user-signed kind 0 update through configured write relays when enabled
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [previous, address, signed]
+              properties:
+                previous: {type: string, description: Original signed kind 0 event as JSON}
+                address: {type: string, description: Active CAS Lightning address}
+                signed: {type: string, description: Approved signed kind 0 update as JSON}
+      responses:
+        "200":
+          description: Relay acknowledgments for the exact signed event, including already-current relays
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, attempted, event_id]
+                properties:
+                  accepted: {type: integer, minimum: 0}
+                  attempted: {type: integer, minimum: 1}
+                  event_id: {type: string, pattern: '^[a-f0-9]{64}$'}
+        "404":
+          description: Profile publication disabled
+        "409":
+          description: More recent profile observed or address owner mismatch
+        "412":
+          description: The advertised write relays and deployment allowlist have no match
+        "422":
+          description: Invalid, modified, or expired signed update
+        "429":
+          description: Profile relay capacity exhausted
+        "503":
+          description: Complete preflight or publication result unavailable
   /api/v1/profile-relay/{author}:
     get:
       summary: Fetch a signed profile from configured relays when profile relay lookup is enabled
