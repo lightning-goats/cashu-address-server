@@ -75,9 +75,7 @@ events { worker_connections 64; }
 http {
     client_body_temp_path $root/body;
     proxy_temp_path $root/proxy;
-    limit_req_zone \$binary_remote_addr zone=cas_invoice:1m rate=10r/s;
-    limit_req_zone \$binary_remote_addr zone=cas_public_read:1m rate=10r/s;
-    limit_req_zone \$binary_remote_addr zone=cas_account:1m rate=10r/s;
+    include $project/deploy/ingress/http.conf;
     include $root/org.conf;
 }
 NGINX
@@ -100,4 +98,9 @@ done
 [[ "$("${request[@]}" -I -o /dev/null -w '%{http_code}' "$origin$callback")" == 405 ]]
 [[ "$("${request[@]}" -H 'Host: alternate.example.test' -o /dev/null -w '%{http_code}' "$origin$callback")" == 421 ]]
 [[ "$("${request[@]}" -o /dev/null -w '%{http_code}' "$origin/api/v1/organization/begin")" == 404 ]]
-echo 'Organization ingress checked certificate hostname, canonical authority, raw callbacks and control isolation.'
+for number in {11..19}; do
+    [[ "$("${request[@]}" --interface "127.0.0.$number" -o /dev/null -w '%{http_code}' "$origin/lnurlp/limited/callback?amount=${number}000")" == 200 ]]
+done
+[[ "$("${request[@]}" --interface 127.0.0.20 -o /dev/null -w '%{http_code}' "$origin/lnurlp/limited/callback?amount=20000")" == 429 ]]
+[[ "$("${request[@]}" --interface 127.0.0.20 -o /dev/null -w '%{http_code}' "$origin/lnurlp/another/callback?amount=20000")" == 200 ]]
+echo 'Organization ingress checked certificate hostname, canonical authority, raw callbacks, control isolation, and destination limits.'

@@ -20,6 +20,7 @@ server {
     location ~ "^/lnurlp/[a-z0-9_-]{1,63}/callback$" {
         if ($request_method != GET) { return 405; }
         limit_req zone=cas_invoice burst=4 nodelay;
+        limit_req zone=cas_invoice_destination burst=8 nodelay;
         proxy_pass http://unix:@SOCKET@;
     }
 

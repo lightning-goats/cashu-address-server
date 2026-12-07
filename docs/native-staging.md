@@ -116,6 +116,22 @@ moving its original targets to the named legacy locations. Leave unrelated
 site routes and mint proxies untouched. Inspect the patch against the actual
 site and run `nginx -t` before an explicitly approved reload.
 
+Load `http.conf` once at HTTP scope for the primary and Organization vhosts.
+The invoice callback limits are 8 requests per minute per source with a burst
+allowance of 4, and 24 requests per minute per destination with a burst
+allowance of 8. Excess requests receive HTTP 429 without delay. The
+destination key combines the configured vhost's canonical name and the
+normalized callback path, so query changes share the same allowance.
+These starting limits apply per Nginx instance. Measure them against the
+approved pilot workload and confirm the real-client IP configuration before
+use behind an upstream proxy. [Nginx request rate limits](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html)
+
+Legacy callbacks are dispatched before the CAS rate limits. CAS discovery
+and recovery use separate limits. The invoice limits govern callback
+requests, while admitted invoices continue through the claimant's settlement
+and recovery workers. Verify that another destination and the inbox remain
+available after exercising the invoice limit in staging.
+
 Exercise every legacy name and cached callback with its raw query, plus unknown
 names, oversized and valid zap requests, CAS callback HEAD, and NIP-05 with
 and without `name`. Keep CAS and legacy upstreams failure-isolated. Verify that
