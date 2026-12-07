@@ -62,6 +62,30 @@ and the deployed ingress routes have separate acceptance procedures.
   original outputs through NUT-09. Continue verifying NUT-07 and NUT-12 on the
   chosen keyset. Existing mint and project clients must continue working.
 
+## Keyset changes
+
+Pinned Nutshell's standard issuance path rejects outputs for inactive
+keysets. Rotating a mnemonic keyset deactivates the previous keysets of the
+same unit. CAS has frozen the keyset and blinded outputs by invoice
+admission, so a change requires coordination before deactivation.
+
+Pause new admissions and let requests that were already admitted finish.
+Use the [operator report](native-staging.md#read-only-operator-report) to
+inspect `pending_issuance_by_keyset` for the affected keyset. It includes
+operations without a locally recorded invoice, unpaid invoices including
+expired invoices, and paid payments without durable issuance. Reconcile
+ambiguous and late settlements with the mint and independent journal. An
+operation stays in the report until its issuance is durable. A keyset
+absent from the report has no tracked CAS issuance backlog at that
+snapshot. The HOME owner still checks other mint clients and recovery
+obligations before any keyset change.
+
+If HOME needs to deactivate a keyset with unresolved invoices, the
+adapter needs an approved and tested way to complete the exact frozen
+outputs under that original keyset. Verify original key lookup, issuance
+and restore with an outstanding invoice during staging. The operator
+report is local CAS evidence for the handoff.
+
 ## Trust
 
 The CAS claimant prepares the recipient's NUT-11 secret and output blinding

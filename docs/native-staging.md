@@ -15,7 +15,8 @@ sudo -u cas_metrics env CAS_DB_SOCKET=/var/run/postgresql \
   /opt/cashu-address/current/cashu-address-server report
 ```
 
-The JSON reports queue counts and ages, pending sat totals, proof observation
+The JSON reports queue counts and ages, pending sat totals, issuance backlog
+by keyset, proof observation
 counts, relay attempt outcomes, and the CAS database size. It runs one bounded
 aggregate query with a three-second timeout. Treat payment aggregates as
 operator data. Keep the report out of public HTTP responses and unattended
@@ -160,7 +161,7 @@ curl -sS --unix-socket /run/cas-claimant-ops/http.sock -w '\n%{http_code}\n' htt
 
 The recovery ingress owner must allow the exact `GET /private/cas/v1/recovery/ready` route under the same mTLS and claimant application credential controls used for recovery appends. This read-only probe checks that the configured directory exists with mode `0700`. Confirm free space and successful fsync separately during the journal drill. The mint probe verifies the configured private keyset contract and identity. Lightning settlement and reserve liquidity require separate evidence.
 
-Run `cashu-address-server report` as `cas_metrics` against the local database socket. Version 2 keeps the original counters and adds oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
+Run `cashu-address-server report` as `cas_metrics` against the local database socket. The report includes oldest paid-but-unissued age, invoice poll lag, one-hour issuance delay, due and retried jobs, expired leases, proof observation lag, recent relay ACKs, and merchant checkout reconciliation backlog. Version 3 adds `pending_issuance_by_keyset`. `/ready` includes process-lifetime invoice callback counters. Compare deltas and reset the monitoring baseline after a claimant restart. A returned invoice may be an idempotent retry. The unavailable count can include deliberate admission pauses or exhausted concurrency. Rejected requests include malformed terms, unknown addresses, and conflicts.
 
 Initial staging thresholds assume a small pilot. Evaluate queue alarms over two consecutive one-minute summaries, and adjust thresholds after measuring the staged load and recovery drills.
 

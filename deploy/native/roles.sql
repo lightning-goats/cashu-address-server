@@ -5,6 +5,7 @@ BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member, cas_webhook, cas_organization, cas_organization_automation;
 GRANT SELECT ON cas_operator_summary TO cas_metrics;
+GRANT SELECT ON cas_keyset_issuance_backlog TO cas_metrics;
 GRANT USAGE ON SCHEMA public TO cas_cleanup;
 GRANT EXECUTE ON FUNCTION public.cas_prune_expired_challenges() TO cas_cleanup;
 GRANT SELECT ON payable_address TO cas_web, cas_claimant;

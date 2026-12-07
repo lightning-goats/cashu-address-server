@@ -90,6 +90,7 @@ SQL
 deny 'SET ROLE cas_metrics; SELECT operation FROM personal_payment'
 deny 'SET ROLE cas_metrics; SELECT ciphertext FROM personal_publication_input'
 deny 'SET ROLE cas_metrics; UPDATE personal_payment_job SET finished_at = NULL'
+deny 'SET ROLE cas_web; SELECT * FROM cas_keyset_issuance_backlog'
 deny 'SET ROLE cas_web; SELECT * FROM public.cas_prune_expired_challenges()'
 deny 'SET ROLE cas_cleanup; SELECT digest FROM enrollment_challenge'
 deny 'SET ROLE cas_cleanup; DELETE FROM enrollment_challenge'
@@ -221,8 +222,12 @@ import sys
 summary = json.load(sys.stdin)
 assert set(summary) == {"schema_version", "generated_at", "payments", "pending_jobs",
                         "proof_observations", "proof_check_lag", "relay_publications",
-                        "membership_reconciliation", "database_bytes"}
-assert summary["schema_version"] == 2
+                        "membership_reconciliation", "database_bytes", "pending_issuance_by_keyset"}
+assert summary["schema_version"] == 3
+assert summary["pending_issuance_by_keyset"] == {
+    "0011223344556677": {"quotes_without_invoice": 1, "unpaid_invoices": 0,
+                         "paid_unissued": 1, "paid_unissued_sats": 2},
+}
 assert summary["payments"]["unconfirmed_journal_records"] == 1
 assert summary["payments"]["paid_unissued_sats"] == 2
 assert summary["payments"]["oldest_paid_unissued_seconds"] >= 300
