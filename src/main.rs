@@ -4,7 +4,7 @@ use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCod
 
 use cashu_address_server::{
     enrollment::Enrollment,
-    inbox, lnurl, membership,
+    inbox, lnurl, membership, organization,
     payment::{MintInvoicePolicy, PaymentStore},
     profile::{self, LegacyDirectory},
     proof_state::PublicMintStatus,
@@ -55,6 +55,19 @@ async fn run() -> Result<(), &'static str> {
         Some("report") => operator_report().await,
         Some("recover-record") => recovery_import().await,
         Some("membership") => membership_service().await,
+        Some("organization") => organization_service().await,
+        Some("organization-manifest") => {
+            let service = organization_control().await?;
+            let rows = service
+                .manifest()
+                .await
+                .map_err(|_| "organization manifest unavailable")?;
+            println!(
+                "{}",
+                serde_json::to_string(&rows).map_err(|_| "invalid organization manifest")?
+            );
+            Ok(())
+        }
         Some("webhook") => webhook_sender().await,
         Some("webhook-public-key") => {
             let info = serde_json::to_string(&webhook_key()?.public_key())
@@ -63,7 +76,7 @@ async fn run() -> Result<(), &'static str> {
             Ok(())
         }
         _ => Err(
-            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, webhook or webhook-public-key command",
+            "use the version, serve, claimant, journal, inbox, deliver, sign-receipts, migrate, report, recover-record, membership, organization, organization-manifest, webhook or webhook-public-key command",
         ),
     }
 }
@@ -113,6 +126,7 @@ async fn operator_report() -> Result<(), &'static str> {
 }
 
 async fn serve() -> Result<(), &'static str> {
+    check_organization_origin().await?;
     let enrollment = match env::var("CAS_ENROLLMENT_ENABLED").as_deref() {
         Ok("yes") => Some(Arc::new(enrollment(database().await?)?)),
         Ok("no") | Err(env::VarError::NotPresent) => None,
@@ -129,6 +143,11 @@ async fn serve() -> Result<(), &'static str> {
     }
     if let Some(path) = env::var_os("CAS_MEMBERSHIP_UPSTREAM") {
         router = router.merge(membership::http::edge_router(std::path::Path::new(&path))?);
+    }
+    if let Some(path) = env::var_os("CAS_ORGANIZATION_UPSTREAM") {
+        router = router.merge(organization::http::edge_router(std::path::Path::new(
+            &path,
+        ))?);
     }
     if matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes")) {
         let registry = match env::var_os("CAS_LEGACY_NIP05_FILE") {
@@ -158,6 +177,7 @@ async fn serve() -> Result<(), &'static str> {
 }
 
 async fn claimant() -> Result<(), &'static str> {
+    check_organization_origin().await?;
     let (receipt, zap_policy) = receipt_configuration()?;
     let store = payment_store(receipt).await?;
     let mint = private_client(
@@ -329,6 +349,64 @@ fn webhook_policy() -> Result<webhook::DestinationPolicy, &'static str> {
     let hosts = env::var("CAS_WEBHOOK_ALLOWED_HOSTS")
         .map_err(|_| "CAS_WEBHOOK_ALLOWED_HOSTS is required")?;
     webhook::DestinationPolicy::new(&hosts).map_err(|_| "invalid webhook destination policy")
+}
+
+fn organization_origin() -> bool {
+    matches!(env::var("CAS_ORGANIZATION_ORIGIN").as_deref(), Ok("yes"))
+}
+
+async fn check_organization_origin() -> Result<(), &'static str> {
+    if !organization_origin() {
+        return Ok(());
+    }
+    let origin = url("CAS_ORIGIN")?;
+    let domain = origin.domain().ok_or("invalid organization origin")?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain=$1)",
+    )
+    .bind(domain)
+    .fetch_one(&database().await?)
+    .await
+    .map_err(|_| "organization origin unavailable")?;
+    if !known {
+        return Err("organization origin has no registration");
+    }
+    Ok(())
+}
+
+async fn organization_control()
+-> Result<organization::Organization<organization::dns::Doh>, &'static str> {
+    if !matches!(
+        env::var("CAS_ORGANIZATION_CONTROL_ENABLED").as_deref(),
+        Ok("yes")
+    ) {
+        return Err("organization control disabled");
+    }
+    let dns = organization::dns::Doh::new(url("CAS_ORGANIZATION_DOH_URL")?)
+        .map_err(|_| "invalid organization DNS resolver")?;
+    organization::Organization::new(database().await?, url("CAS_ORIGIN")?, dns)
+        .map_err(|_| "invalid organization control configuration")
+}
+
+async fn organization_service() -> Result<(), &'static str> {
+    let service = Arc::new(organization_control().await?);
+    let listener = bind("CAS_ORGANIZATION_ENDPOINT")?;
+    let worker = service.clone();
+    let recheck = tokio::spawn(async move {
+        loop {
+            for _ in 0..4 {
+                if !matches!(worker.recheck_one().await, Ok(true)) {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+    let result = axum::serve(listener, organization::http::router(service))
+        .await
+        .map_err(|_| "organization HTTP listener failed");
+    recheck.abort();
+    result
 }
 
 fn webhook_key() -> Result<webhook::SigningKey, &'static str> {
@@ -617,8 +695,13 @@ fn enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {
     let key: [u8; 32] = raw
         .try_into()
         .map_err(|_| "route-key credential must contain 32 bytes")?;
-    Enrollment::new(db, origin, mint, relays, key_id, &key)
-        .map_err(|_| "invalid enrollment configuration")
+    let enrollment = Enrollment::new(db, origin, mint, relays, key_id, &key)
+        .map_err(|_| "invalid enrollment configuration")?;
+    Ok(if organization_origin() {
+        enrollment.for_organization()
+    } else {
+        enrollment
+    })
 }
 
 fn url(name: &'static str) -> Result<Url, &'static str> {

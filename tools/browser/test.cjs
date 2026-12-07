@@ -196,8 +196,60 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByText("45 / 200 sats", {exact: true}).waitFor();
         assert.equal(await page.locator("#overlay-progress").evaluate((progress) => progress.value), 45);
         assert.equal(new URL(page.url()).hash, "");
+
+        const customDomain = "fixture.example.test";
+        let verified = false;
+        let accepted = false;
+        await page.route(origin + "/api/v1/organization/**", async (route) => {
+            const request = route.request();
+            const action = new URL(request.url()).pathname.split("/").pop();
+            if (action === "available") {
+                await route.fulfill({json: {available: true}});
+                return;
+            }
+            const body = request.postDataJSON();
+            if (action === "challenge") {
+                await route.fulfill({json: {sign_url:
+                    origin + "/api/v1/organization/" + body.action + "?challenge=" + "B".repeat(43)}});
+                return;
+            }
+            assert.match(request.headers().authorization, /^Nostr /);
+            if (action === "begin") {
+                assert.equal(body.domain, customDomain);
+                await route.fulfill({json: {name: "_cas." + customDomain + ".", value: "cas-domain-v1=fixture"}});
+            } else if (action === "verify") {
+                assert.equal(body.domain, customDomain);
+                verified = true;
+                await route.fulfill({json: {verified}});
+            } else if (action === "domains") {
+                await route.fulfill({json: {domains: verified ? [{
+                    domain: customDomain, routable: true, can_delegate: true, verified_until_unix: 1900000000,
+                }] : []}});
+            } else if (action === "invitations") {
+                await route.fulfill({json: {invitations: [{domain: customDomain, name: "alice", accepted}]}});
+            } else if (action === "accept") {
+                assert.deepEqual(body, {domain: customDomain, name: "alice"});
+                accepted = true;
+                await route.fulfill({json: {accepted}});
+            } else {
+                await route.abort();
+            }
+        });
+        await page.goto(origin + "/cas/organization");
+        await page.getByRole("heading", {name: "Organization domains"}).waitFor();
+        await page.getByLabel("Custom domain", {exact: true}).fill(customDomain);
+        await page.getByRole("button", {name: "Sign to start DNS proof"}).click();
+        await page.getByRole("heading", {name: "DNS TXT record"}).waitFor();
+        assert.equal(await page.locator("#organization-txt-name").inputValue(), "_cas." + customDomain + ".");
+        await page.getByRole("button", {name: "Sign to verify DNS"}).click();
+        await page.getByRole("status").filter({hasText: "DNS proof verified"}).waitFor();
+        await page.getByRole("button", {name: "Sign to view domains"}).click();
+        await page.getByText(/fixture.example.test · verified until/).waitFor();
+        await page.getByRole("button", {name: "Sign to view invitations"}).click();
+        await page.getByRole("button", {name: "Sign to accept", exact: true}).click();
+        await page.getByText(/Accepted. Set up your wallet/).waitFor();
         assert.deepEqual(pageErrors, []);
-        console.log("Chromium verified signed setup, QR flows, legacy NIP-05, private inbox, Member checkout, Creator overlay and webhook settings with synthetic responses.");
+        console.log("Chromium verified signed wallet setup, Creator controls and Organization DNS and recipient controls with synthetic responses.");
     } finally {
         await browser.close();
     }

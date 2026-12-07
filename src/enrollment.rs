@@ -47,6 +47,7 @@ pub struct Enrollment {
     relays: Vec<Url>,
     route_key_id: String,
     route_key: LessSafeKey,
+    organization_only: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -91,7 +92,13 @@ impl Enrollment {
             relays,
             route_key_id,
             route_key: LessSafeKey::new(key),
+            organization_only: false,
         })
+    }
+
+    pub fn for_organization(mut self) -> Self {
+        self.organization_only = true;
+        self
     }
 
     /// Issue a URL to sign as the NIP-98 `u` tag. The caller must apply HTTP
@@ -154,7 +161,7 @@ impl Enrollment {
         url.query_pairs_mut().append_pair("challenge", challenge);
         let owner =
             authorize(header, url.as_str(), body, now).ok_or(EnrollmentError::Authorization)?;
-        let name = generated_name(owner)?;
+        let generated = generated_name(owner)?;
         let owner = owner.serialize();
         let updated = sqlx::query(
             "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
@@ -172,8 +179,11 @@ impl Enrollment {
             .await
             .map_err(|_| EnrollmentError::Storage)?;
         let (version, disclose) = route.unwrap_or((0, false));
+        let name = self.recipient_name(&self.db, &owner, &generated).await?;
         Ok(CurrentSettings {
-            address: (version > 0).then(|| format!("{name}@{}", self.domain())),
+            address: name
+                .filter(|_| version > 0)
+                .map(|name| format!("{name}@{}", self.domain())),
             route_version: version,
             disclose_direct_request: disclose,
             profile,
@@ -220,7 +230,7 @@ impl Enrollment {
             .ok_or(EnrollmentError::Request)?;
         let request = LockedRequest::parse(&form.wallet_request, &self.mint, &self.relays)
             .map_err(|_| EnrollmentError::Request)?;
-        let name = generated_name(owner)?;
+        let generated = generated_name(owner)?;
         let owner = owner.serialize();
         let domain = self.domain();
         let aad = route_aad(domain, &owner, version, &self.route_key_id);
@@ -269,6 +279,10 @@ impl Enrollment {
             return Err(EnrollmentError::Suspended);
         }
 
+        let name = self
+            .recipient_name(&mut *tx, &owner, &generated)
+            .await?
+            .ok_or(EnrollmentError::AddressUnavailable)?;
         let current: i64 = sqlx::query_scalar(
             "SELECT coalesce(max(version), 0) FROM wallet_route WHERE owner = $1 AND domain = $2",
         )
@@ -280,7 +294,7 @@ impl Enrollment {
         if current != form.expected_version {
             return Err(EnrollmentError::StaleVersion);
         }
-        if version == 1 {
+        if version == 1 && name == generated {
             let inserted = sqlx::query(
                 "INSERT INTO address (domain, name, owner, kind) VALUES ($1, $2, $3, 'free')
                  ON CONFLICT DO NOTHING",
@@ -317,6 +331,21 @@ impl Enrollment {
         })
     }
 
+    async fn recipient_name<'a>(
+        &self,
+        db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        owner: &[u8; 32],
+        generated: &str,
+    ) -> Result<Option<String>, EnrollmentError> {
+        sqlx::query_scalar(
+            "SELECT CASE WHEN $3 OR EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain=$1)
+                THEN (SELECT name FROM organization_recipient_binding
+                      WHERE domain=$1 AND recipient=$2 ORDER BY name LIMIT 1)
+                ELSE $4 END",
+        ).bind(self.domain()).bind(owner.as_slice()).bind(self.organization_only).bind(generated)
+         .fetch_one(db).await.map_err(|_| EnrollmentError::Storage)
+    }
+
     /// Resolve a currently payable address into an immutable wallet snapshot.
     pub(crate) async fn payment_route(&self, name: &str) -> Result<PaymentRoute, EnrollmentError> {
         let selected = sqlx::query_as::<_, RouteRow>(
@@ -326,10 +355,12 @@ impl Enrollment {
                  SELECT version, key_id, nonce, encrypted_request FROM wallet_route
                  WHERE owner = a.owner AND domain = a.domain ORDER BY version DESC LIMIT 1
              ) r ON true
-             WHERE a.domain = $1 AND a.name = $2 AND u.suspended_at IS NULL",
+             WHERE a.domain = $1 AND a.name = $2 AND u.suspended_at IS NULL
+              AND (NOT $3 OR EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain=$1))",
         )
         .bind(self.domain())
         .bind(name)
+        .bind(self.organization_only)
         .fetch_optional(&self.db)
         .await
         .map_err(|_| EnrollmentError::Storage)?

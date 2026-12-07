@@ -566,6 +566,254 @@ paths:
           description: Subscription revoked
         "404":
           description: Subscription unavailable to the signer
+  /api/v1/organization/available:
+    get:
+      summary: Read whether the Organization control service is available
+      responses:
+        "200":
+          description: Control service available
+        "404":
+          description: Control service is disabled
+  /api/v1/organization/challenge:
+    post:
+      summary: Create a one-use signed action URL on the primary origin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {type: string, enum: [begin, verify, domains, admin, invite, accept, revoke, recipients, invitations]}
+      responses:
+        "200":
+          description: Canonical URL for NIP-98 signing
+  /api/v1/organization/begin:
+    post:
+      summary: Create or rotate a pending DNS proof
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/verify:
+    post:
+      summary: Verify the current DNS TXT proof and start a renewable lease
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/domains:
+    post:
+      summary: Read the owner's and delegated administrator's domains
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/admin:
+    post:
+      summary: Grant or revoke the domain owner's scoped administrator
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, identity, enabled]
+              properties:
+                domain: {type: string, maxLength: 248}
+                identity: {type: string, maxLength: 64}
+                enabled: {type: boolean}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/invite:
+    post:
+      summary: Invite a Nostr public key to an available domain address
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name, recipient]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+                recipient: {type: string, maxLength: 64}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/accept:
+    post:
+      summary: Accept an invitation as its intended recipient
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/revoke:
+    post:
+      summary: Revoke future payments without changing the historical owner
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain, name]
+              properties:
+                domain: {type: string, maxLength: 248}
+                name: {type: string, maxLength: 63}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/recipients:
+    post:
+      summary: Read domain recipient bindings as its owner or administrator
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, maxLength: 248}
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
+  /api/v1/organization/invitations:
+    post:
+      summary: Read the signer's invitations and accepted bindings
+      security: [{Nostr: []}]
+      parameters:
+        - $ref: '#/components/parameters/InboxChallenge'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Authenticated result for the requested action
+        "401":
+          description: Missing, invalid or consumed signed authorization
+        "404":
+          description: This signer cannot use the named record
+        "409":
+          description: Domain proof, scope, limit or address conflict
 components:
   schemas:
     MembershipOrder:

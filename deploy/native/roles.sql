@@ -3,9 +3,21 @@
 \set ON_ERROR_STOP on
 BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member, cas_webhook;
+GRANT USAGE ON SCHEMA public TO cas_web, cas_claimant, cas_inbox, cas_delivery, cas_signer, cas_metrics, cas_member, cas_webhook, cas_organization;
 GRANT SELECT ON cas_operator_summary TO cas_metrics;
 GRANT SELECT ON payable_address TO cas_web, cas_claimant;
+GRANT SELECT ON organization_routing_domain, organization_recipient_binding TO cas_web, cas_claimant;
+GRANT SELECT ON organization_routing_domain TO cas_organization;
+GRANT SELECT (pubkey, suspended_at) ON account TO cas_organization;
+GRANT SELECT (domain, name, owner, kind) ON address TO cas_organization;
+GRANT INSERT ON organization_address_write TO cas_organization;
+GRANT SELECT, INSERT, UPDATE, DELETE ON organization_domain_claim TO cas_organization;
+GRANT SELECT, INSERT ON organization_domain TO cas_organization;
+GRANT UPDATE (digest, verified_until, next_check_at, check_token) ON organization_domain TO cas_organization;
+GRANT SELECT, INSERT ON organization_recipient, organization_admin TO cas_organization;
+GRANT UPDATE (recipient, invited_by, expires_at, accepted_at, revoked_at) ON organization_recipient TO cas_organization;
+GRANT UPDATE (granted_at, revoked_at) ON organization_admin TO cas_organization;
+GRANT INSERT ON organization_audit TO cas_organization;
 GRANT SELECT (pubkey, suspended_at) ON account TO cas_member;
 GRANT SELECT (domain, name, owner, kind) ON address TO cas_member;
 GRANT INSERT ON membership_alias TO cas_member;
@@ -32,7 +44,7 @@ GRANT INSERT ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, public_request) ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, key_id, nonce, encrypted_request) ON wallet_route TO cas_claimant;
 GRANT SELECT, INSERT, UPDATE ON public_profile TO cas_web;
-GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox, cas_member;
+GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox, cas_member, cas_organization;
 
 GRANT SELECT, INSERT, UPDATE ON personal_payment TO cas_claimant;
 GRANT SELECT (operation, domain, paid_at) ON personal_payment TO cas_delivery, cas_signer;

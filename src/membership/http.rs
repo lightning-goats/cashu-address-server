@@ -372,7 +372,7 @@ fn respond(result: Result<Value, MemberError>) -> Response {
     }
 }
 
-async fn private(mut response: Response) -> Response {
+pub(crate) async fn private(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -383,11 +383,11 @@ async fn private(mut response: Response) -> Response {
     response
 }
 
-pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
+pub(crate) fn unix_client(socket: &Path) -> Result<reqwest::Client, &'static str> {
     if !socket.is_absolute() {
-        return Err("invalid membership socket path");
+        return Err("invalid account socket path");
     }
-    let client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .unix_socket(socket)
         .no_proxy()
         .retry(reqwest::retry::never())
@@ -395,7 +395,11 @@ pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(12))
         .build()
-        .map_err(|_| "invalid membership socket client")?;
+        .map_err(|_| "invalid account socket client")
+}
+
+pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
+    let client = unix_client(socket)?;
     Ok(Router::new()
         .route("/cas/member", get(crate::site::member_document))
         .route("/cas/overlay", get(crate::site::overlay_document))
@@ -420,7 +424,7 @@ pub fn edge_router(socket: &Path) -> Result<Router, &'static str> {
         .with_state(client))
 }
 
-async fn forward(
+pub(crate) async fn forward(
     State(client): State<reqwest::Client>,
     OriginalUri(uri): OriginalUri,
     method: Method,
