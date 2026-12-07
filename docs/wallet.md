@@ -108,12 +108,16 @@ It keeps up to 32 gifts in memory and has no mint or spending credentials. There
 is no production installation. The host owner can put it behind an approved
 disposable WSS hostname on the existing TLS ingress. Use an isolated staging
 vhost with WebSocket upgrade forwarding and restrict ingress to the CAS and
-device test sources. Configure that exact relay in both the stock app and
-the staged CAS allowlist before generating the locked request. Keep the mint
-and claimant interfaces on their respective origins.
+device test sources. Set that WSS URL as the only approved relay for this
+test in both the wallet and staged CAS configuration. Generate each disposable
+wallet's locked request with that relay configured and save the requests in
+private files. The fixture derives the transport keys from the requests and
+checks their relay scope. Keep the mint and claimant interfaces on their
+respective origins.
 
 ```sh
-cargo run --locked --example staging_relay -- 9482 "$A_TRANSPORT_PUBKEY" "$B_TRANSPORT_PUBKEY"
+cargo run --locked --example staging_relay -- \
+  9482 "$STAGING_MINT" "$STAGING_RELAY" alice-request.txt bob-request.txt
 ```
 
 Leave its terminal open for the test. Record each `gift_stored` slot while the

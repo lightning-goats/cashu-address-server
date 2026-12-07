@@ -2,13 +2,15 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, BufRead},
+    fs::File,
+    io::{self, BufRead, Read},
     net::Ipv4Addr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use cashu_address_server::{relay::valid_relay, request::LockedRequest};
 use futures_util::{SinkExt, StreamExt};
 use nostr::{Alphabet, Event, Filter, Kind, PublicKey, SingleLetterTag, filter::MatchEventOptions};
 use serde_json::{Value, json};
@@ -21,6 +23,7 @@ use tokio_tungstenite::{
     WebSocketStream, accept_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
+use url::Url;
 
 const MAX_GIFTS: usize = 32;
 const MAX_CONNECTIONS: usize = 8;
@@ -283,26 +286,55 @@ where
     }
 }
 
+fn recipient_from_request(request: &str, mint: &Url, relay: &Url) -> io::Result<PublicKey> {
+    let request =
+        LockedRequest::parse(request.trim(), mint, std::slice::from_ref(relay)).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "locked request does not match staging",
+            )
+        })?;
+    request
+        .transport_key()
+        .to_string()
+        .parse()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid transport public key"))
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: staging_relay <loopback port> <fixture transport hex pubkey> [additional pubkeys]",
+            "usage: staging_relay <loopback port> <staging mint HTTPS URL> <staging WSS relay> <locked request file> [more requests]",
         )
     };
     let port = args
         .next()
         .and_then(|port| port.parse::<u16>().ok())
         .ok_or_else(invalid)?;
-    let keys = args
-        .map(|key| key.parse::<PublicKey>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid())?;
-    let recipients: BTreeSet<_> = keys.iter().copied().collect();
-    if !(1..=4).contains(&keys.len()) || recipients.len() != keys.len() {
+    let mint: Url = args
+        .next()
+        .and_then(|mint| mint.parse().ok())
+        .ok_or_else(invalid)?;
+    let service: Url = args
+        .next()
+        .and_then(|relay| relay.parse().ok())
+        .ok_or_else(invalid)?;
+    let paths: Vec<_> = args.take(5).collect();
+    if mint.scheme() != "https" || !valid_relay(&service) || !(1..=4).contains(&paths.len()) {
         return Err(invalid());
+    }
+    let mut recipients = BTreeSet::new();
+    for path in paths {
+        let mut request = String::new();
+        File::open(path)?.take(8193).read_to_string(&mut request)?;
+        if request.len() > 8192
+            || !recipients.insert(recipient_from_request(&request, &mint, &service)?)
+        {
+            return Err(invalid());
+        }
     }
     let relay = Arc::new(Relay::new(recipients));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
@@ -355,6 +387,23 @@ mod tests {
     use nostr::{EventBuilder, Keys, Tag, nips::nip59};
     use tokio::io::DuplexStream;
     use tokio_tungstenite::client_async;
+
+    #[test]
+    fn derives_the_transport_key_from_a_locked_request_scoped_to_the_fixture() {
+        let mint = "https://mint.example.com/".parse().unwrap();
+        let relay = "wss://relay.example.com/".parse().unwrap();
+        let other_relay = "wss://other.example.com/".parse().unwrap();
+        let locked = include_str!("../tests/fixtures/android-locked.txt");
+        let ordinary = include_str!("../tests/fixtures/android-unlocked.txt");
+        assert_eq!(
+            recipient_from_request(locked, &mint, &relay)
+                .unwrap()
+                .to_hex(),
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        );
+        assert!(recipient_from_request(locked, &mint, &other_relay).is_err());
+        assert!(recipient_from_request(ordinary, &mint, &relay).is_err());
+    }
 
     async fn peer(relay: Arc<Relay>, connection: u64) -> WebSocketStream<DuplexStream> {
         let (client, server) = tokio::io::duplex(16_384);
