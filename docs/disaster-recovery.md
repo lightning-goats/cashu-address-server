@@ -6,6 +6,21 @@ encrypted journal. A database backup must include account, address, wallet route
 payment, publication and deduplication records. The independent journal covers
 original financial inputs that may be newer than the recovered database.
 
+## Journal storage errors
+
+If the recovery receiver cannot sync a record or its containing directory,
+it returns HTTP 503 without acknowledging the append. A new invoice
+requires a durable acknowledgment. After storage recovers, retry the
+original operation. If a matching record remains from an interrupted
+directory sync, the receiver durably syncs the directory before returning
+the acknowledgment.
+
+Run `tools/recovery/test-sync-failure.sh target/debug/cashu-address-server`
+after a development build. It uses `strace` to return `ENOSPC` at the file
+and directory sync calls of a disposable receiver. It verifies both refusals
+and compares the retained record before and after an exact retry. Device
+capacity and exhaustion on the deployed storage require a host rehearsal.
+
 ## PostgreSQL base backups and WAL
 
 `tools/postgres/pitr.py` provides native PostgreSQL base backups, WAL archiving, and a read-only point-in-time recovery setup. Use the same PostgreSQL major version as the source and a Python 3.11 release with `tarfile` extraction filters. The dedicated CAS cluster must use its default tablespaces. Keep the base and WAL together by cluster identity. Enroll the backup connection with its own replication identity and credential. The tool uses libpq's ordinary private credential lookup and does not take passwords on the command line.
