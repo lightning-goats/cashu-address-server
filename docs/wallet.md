@@ -99,6 +99,34 @@ observations prove consumption of the original proofs. The stock APK displays
 which balance it credited. Both are needed alongside the relay evidence and the
 CAS record of the same payment and issuance totals before and after replay.
 
+### Replay an original gift on the disposable relay
+
+For stock-device staging, the relay fixture binds to loopback and retains only
+signed gift wraps with NIP-44 v2 framing addressed to the supplied disposable
+transport public keys.
+It keeps up to 32 gifts in memory and has no mint or spending credentials. There
+is no production installation. The host owner can put it behind an approved
+disposable WSS hostname on the existing TLS ingress. Use an isolated staging
+vhost with WebSocket upgrade forwarding and restrict ingress to the CAS and
+device test sources. Configure that exact relay in both the stock app and
+the staged CAS allowlist before generating the locked request. Keep the mint
+and claimant interfaces on their respective origins.
+
+```sh
+cargo run --locked --example staging_relay -- 9482 "$A_TRANSPORT_PUBKEY" "$B_TRANSPORT_PUBKEY"
+```
+
+Leave its terminal open for the test. Record each `gift_stored` slot while the
+device is offline. The wallet's later subscription should produce
+`gift_sent` records with source `history`. Once the device has credited the
+payments and NUT-07 reports the proofs spent, enter `replay SLOT` in the relay
+terminal. A `gift_sent` record with source `replay` confirms that the relay sent
+the same signed event to a matching subscription. Use the local connection
+number to distinguish the test subscriptions. Check the wallet's balance and
+completed rows during the replay window to verify it added no credit. Enter
+`quit` to stop the fixture and discard its stored gifts. Keep any ingress
+records that contain test IP addresses private.
+
 ## Primal and Nostr Wallet Connect
 
 On Android open **Settings → Nostr → Wallet Connect** in Cashu Wallet, enable it and set a payment limit. Transfer the private connection QR or code directly to Primal's external wallet setup. In Primal Web this is under **Settings → Connected Wallets**. Keep the connection credentials in the wallet and client, and clear the clipboard after pairing. Use **Reset connection** in Cashu Wallet to replace the code and revoke the old pairing. [Primal external wallet instructions](https://nostr.com/nprofile1qqs9xtvrphl7p8qnua0gk9zusft33lqjkqqr7cwkr6g8wusu0lle8jcpr4mhxue69uhkummnw3ezucnfw33k76twv4ezuum0vd5kzmp0v9s4jy)
