@@ -175,7 +175,8 @@ async fn receipt_key_status() -> Result<(), &'static str> {
         .nth(2)
         .and_then(|arg| arg.parse().ok())
         .ok_or("receipt-key-status requires the former signer's public hex key")?;
-    let store = payment_store(database().await?, None)?;
+    let handoff = publication_key(PublicationKind::Receipt, "receipt-handoff-key")?;
+    let store = payment_store(database().await?, Some((handoff, key)))?;
     let status = store
         .receipt_key_status(key)
         .await

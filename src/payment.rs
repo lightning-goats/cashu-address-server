@@ -17,7 +17,7 @@ use crate::{
     invoice::{InvoiceTerms, VerifiedInvoice, verify_invoice, verify_recovery_invoice},
     issuance::{BlindSignature, ClaimPlan, Keyset},
     provider::RecoveryQuoteReply,
-    publication::{PublicationInput, PublicationKey, PublicationKind},
+    publication::{PUBLICATION_INPUT_AAD, PublicationInput, PublicationKey, PublicationKind},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,6 +96,8 @@ pub struct ReceiptKeyStatus {
     pub unpaid_expired: u64,
     pub paid_unfinished: u64,
     pub unknown_signer: u64,
+    pub conflicting_handoff: u64,
+    pub unreadable_handoff: u64,
     pub safe_to_retire: bool,
 }
 
@@ -747,18 +749,22 @@ impl PaymentStore {
         struct Obligation {
             #[sqlx(flatten)]
             payment: PaymentRow,
-            has_invoice: bool,
+            invoice: Option<String>,
             expired: bool,
             paid: bool,
+            handoff_nonce: Option<Vec<u8>>,
+            handoff_ciphertext: Option<Vec<u8>>,
         }
         let mut obligations = sqlx::query_as::<_, Obligation>(
             "SELECT p.operation, p.name, p.amount_msat, p.description_hash, p.zap_event, p.journal_key_id,
                     p.journal_nonce, p.encrypted_capsule, p.journal_digest,
                     p.journal_confirmed_at IS NOT NULL AS journaled, p.restore_only,
-                    p.invoice IS NOT NULL AS has_invoice, p.paid_at IS NOT NULL AS paid,
-                    coalesce(p.invoice_expires_at <= extract(epoch FROM statement_timestamp()), false) AS expired
+                    p.invoice, p.paid_at IS NOT NULL AS paid,
+                    coalesce(p.invoice_expires_at <= extract(epoch FROM statement_timestamp()), false) AS expired,
+                    h.nonce AS handoff_nonce, h.ciphertext AS handoff_ciphertext
              FROM personal_payment p
              LEFT JOIN personal_payment_job j ON j.operation = p.operation AND j.kind = 'zap_receipt'
+             LEFT JOIN cas_open_receipt_handoffs h ON h.operation = p.operation
              WHERE p.domain = $1 AND p.zap_event IS NOT NULL
                AND (p.paid_at IS NULL OR j.finished_at IS NULL)",
         ).bind(self.enrollment.domain()).fetch(&self.db);
@@ -771,15 +777,53 @@ impl PaymentStore {
             .await
             .map_err(|_| PaymentError::Storage)?
         {
-            let expected = self
-                .open(row.payment)
-                .ok()
+            let operation = row.payment.operation;
+            let payment = self.open(row.payment).ok();
+            let expected = payment
+                .as_ref()
                 .and_then(|payment| self.frozen_receipt_signer(&payment.capsule));
+            if row.handoff_ciphertext.is_some() || row.handoff_nonce.is_some() {
+                let handoff = self
+                    .receipt
+                    .as_ref()
+                    .zip(row.handoff_ciphertext.zip(row.handoff_nonce))
+                    .and_then(|((key, _), (ciphertext, nonce))| {
+                        key.open::<PublicationInput>(
+                            PUBLICATION_INPUT_AAD,
+                            operation,
+                            ciphertext,
+                            nonce,
+                        )
+                        .ok()
+                    });
+                let Some(PublicationInput::Receipt {
+                    raw,
+                    invoice,
+                    zap_id,
+                    receipt_key,
+                    ..
+                }) = handoff
+                else {
+                    status.unreadable_handoff += 1;
+                    status.safe_to_retire = false;
+                    continue;
+                };
+                if payment.as_ref().is_some_and(|payment| {
+                    payment.capsule.exact_description != raw
+                        || payment.capsule.zap_event != Some(zap_id)
+                }) || row.invoice.as_ref() != Some(&invoice)
+                    || expected.is_some_and(|key| key.to_string() != receipt_key)
+                {
+                    status.conflicting_handoff += 1;
+                    status.safe_to_retire = false;
+                    continue;
+                }
+            }
             match expected {
                 None => status.unknown_signer += 1,
                 Some(key) if key != signer => continue,
                 Some(_) if row.paid => status.paid_unfinished += 1,
-                Some(_) if !row.has_invoice => status.pending_quotes += 1,
+                Some(_) if row.invoice.is_none() => status.pending_quotes += 1,
                 Some(_) if row.expired => status.unpaid_expired += 1,
                 Some(_) => status.unpaid_current += 1,
             }

@@ -98,6 +98,7 @@ tools/ingress/test-roles.sh "$binary"
     umask 077
     openssl rand 32 > "$root/creds/payment-key"
     openssl rand 32 > "$root/creds/delivery-handoff-key"
+    openssl rand 32 > "$root/creds/receipt-handoff-key"
 )
 CAS_DB_USER=cas_claimant CREDENTIALS_DIRECTORY="$root/creds" CAS_ROUTE_KEY_ID=fixture \
     CAS_PAYMENT_KEY_ID=fixture CAS_ORIGIN=https://addresses.example.com \
@@ -108,5 +109,6 @@ import json
 import sys
 
 assert json.load(sys.stdin) == {"pending_quotes":0, "unpaid_current":0, "unpaid_expired":0,
-    "paid_unfinished":0, "unknown_signer":0, "safe_to_retire":True}
+    "paid_unfinished":0, "unknown_signer":0, "conflicting_handoff":0,
+    "unreadable_handoff":0, "safe_to_retire":True}
 '

@@ -15,7 +15,9 @@ use cashu_address_server::{
     enrollment::Enrollment,
     inbox::{self, Inbox},
     lnurl::{self, PayPolicy, PayRoutes, ZapPolicy},
-    payment::{MintInvoicePolicy, PaymentError, PaymentJobKind, PaymentStore, PollQueue},
+    payment::{
+        JournalRecord, MintInvoicePolicy, PaymentError, PaymentJobKind, PaymentStore, PollQueue,
+    },
     profile::{self, LegacyDirectory},
     proof_state::{ObservingError, ProofStatus, SpendState},
     provider::PrivateHttp,
@@ -28,7 +30,8 @@ use cashu_address_server::{
 };
 use lightning_invoice::{Bolt11Invoice, Currency};
 use nostr::{Event, EventBuilder, Keys, Kind, Tag, nips::nip59};
-use secp256k1::{SECP256K1, SecretKey};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use secp256k1::{SECP256K1, SecretKey, XOnlyPublicKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -48,6 +51,135 @@ const PAID_ALIAS: &str = "fixture-member";
 const MIN_MSAT: u64 = 2_000;
 const MAX_MSAT: u64 = 50_000;
 const ZAP_MSAT: u64 = 15_000;
+
+fn revise_fixture_capsule(
+    key: u8,
+    aad: &[u8],
+    nonce: &[u8],
+    ciphertext: &[u8],
+    edit: impl FnOnce(&mut Value),
+) -> ([u8; 12], Vec<u8>) {
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &[key; 32]).unwrap());
+    let mut input = ciphertext.to_vec();
+    let mut value: Value = serde_json::from_slice(
+        key.open_in_place(
+            Nonce::assume_unique_for_key(nonce.try_into().unwrap()),
+            Aad::from(aad),
+            &mut input,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    edit(&mut value);
+    let mut updated = serde_json::to_vec(&value).unwrap();
+    let nonce = rand::random();
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad),
+        &mut updated,
+    )
+    .unwrap();
+    (nonce, updated)
+}
+
+async fn check_legacy_retirement(
+    pool: &PgPool,
+    audit: &PaymentStore,
+    payment_hash: &str,
+    rotated_key: XOnlyPublicKey,
+) {
+    #[derive(sqlx::FromRow)]
+    struct LegacyRow {
+        operation: uuid::Uuid,
+        journal_key_id: String,
+        journal_nonce: Vec<u8>,
+        encrypted_capsule: Vec<u8>,
+        handoff_nonce: Vec<u8>,
+        handoff_ciphertext: Vec<u8>,
+        settled_at: i64,
+    }
+    let row: LegacyRow = sqlx::query_as(
+        "SELECT p.operation, p.journal_key_id, p.journal_nonce, p.encrypted_capsule,
+                i.nonce AS handoff_nonce, i.ciphertext AS handoff_ciphertext,
+                floor(extract(epoch FROM p.paid_at))::bigint AS settled_at
+         FROM personal_payment p JOIN personal_publication_input i USING (operation)
+         WHERE i.kind = 'zap_receipt' AND p.payment_hash = $1",
+    )
+    .bind(hex::decode(payment_hash).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let journal_aad = [
+        b"cas-personal-payment-capsule-v1".as_slice(),
+        row.operation.as_bytes(),
+        row.journal_key_id.as_bytes(),
+    ]
+    .concat();
+    let (nonce, ciphertext) = revise_fixture_capsule(
+        23,
+        &journal_aad,
+        &row.journal_nonce,
+        &row.encrypted_capsule,
+        |capsule| {
+            assert!(
+                capsule
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("receipt_signer")
+                    .is_some()
+            );
+        },
+    );
+    let record = JournalRecord {
+        operation: row.operation,
+        key_id: row.journal_key_id,
+        nonce,
+        ciphertext,
+    };
+    sqlx::query("UPDATE personal_payment SET journal_nonce=$2, encrypted_capsule=$3, journal_digest=$4 WHERE operation=$1")
+        .bind(record.operation).bind(record.nonce.as_slice()).bind(&record.ciphertext)
+        .bind(record.digest().as_slice()).execute(pool).await.unwrap();
+
+    let handoff_aad = [
+        b"cas-publication-input-v1".as_slice(),
+        row.operation.as_bytes(),
+        b"zap_receipt",
+    ]
+    .concat();
+    let (wrong_nonce, mut wrong_ciphertext) = revise_fixture_capsule(
+        41,
+        &handoff_aad,
+        &row.handoff_nonce,
+        &row.handoff_ciphertext,
+        |handoff| {
+            handoff["Receipt"]["receipt_key"] = json!(rotated_key.to_string());
+            handoff["Receipt"]["ts"] = json!(row.settled_at);
+        },
+    );
+    let replace = |nonce: Vec<u8>, ciphertext: Vec<u8>| async move {
+        sqlx::query(
+            "UPDATE personal_publication_input SET nonce=$2, ciphertext=$3
+                     WHERE operation=$1 AND kind='zap_receipt'",
+        )
+        .bind(row.operation)
+        .bind(nonce)
+        .bind(ciphertext)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    replace(wrong_nonce.to_vec(), wrong_ciphertext.clone()).await;
+    let conflicting = audit.receipt_key_status(rotated_key).await.unwrap();
+    assert_eq!(conflicting.conflicting_handoff, 1);
+    assert!(!conflicting.safe_to_retire);
+
+    wrong_ciphertext[0] ^= 1;
+    replace(wrong_nonce.to_vec(), wrong_ciphertext).await;
+    let unreadable = audit.receipt_key_status(rotated_key).await.unwrap();
+    assert_eq!(unreadable.unreadable_handoff, 1);
+    assert!(!unreadable.safe_to_retire);
+    replace(row.handoff_nonce, row.handoff_ciphertext).await;
+}
 
 async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
     let binaries = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap());
@@ -507,6 +639,7 @@ async fn native_application_against_disposable_mint() {
         "SELECT ciphertext FROM personal_publication_input",
     )
     .await;
+    assert_denied(&web_db, "SELECT ciphertext FROM cas_open_receipt_handoffs").await;
     assert_denied(&inbox_db, "SELECT invoice FROM personal_payment").await;
     assert_denied(
         &delivery_db,
@@ -572,6 +705,7 @@ async fn native_application_against_disposable_mint() {
     .unwrap();
     let delivery_signer = Keys::generate();
     let receipt_signer = Keys::generate();
+    let replacement_receipt_signer = Keys::generate();
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
     let delivery_key = PublicationKey::new(PublicationKind::Delivery, &[40; 32]).unwrap();
     let receipt_key_material = PublicationKey::new(PublicationKind::Receipt, &[41; 32]).unwrap();
@@ -745,11 +879,17 @@ async fn native_application_against_disposable_mint() {
     .unwrap();
 
     let payee = owners[0].public_key().to_hex();
+    let advertised = receipt_signer.public_key().to_hex();
     let zaps = [Keys::generate(), Keys::generate()].map(|payer| {
         serde_json::to_string_pretty(&event(
             &payer,
             Kind::ZapRequest,
-            &[&["p", &payee], &["amount", "15000"], &["relays", RELAY]],
+            &[
+                &["p", &payee],
+                &["P", &advertised],
+                &["amount", "15000"],
+                &["relays", RELAY],
+            ],
         ))
         .unwrap()
     });
@@ -1260,7 +1400,15 @@ async fn native_application_against_disposable_mint() {
         ..FixtureRelay::default()
     };
     let receipts = FixtureRelay::default();
-    let replacement_receipt_signer = Keys::generate();
+    let rotated_key: XOnlyPublicKey = replacement_receipt_signer
+        .public_key()
+        .to_hex()
+        .parse()
+        .unwrap();
+    check_legacy_retirement(&pool, &key_audit, &invoices[2].1, rotated_key).await;
+    let corrected = key_audit.receipt_key_status(receipt_key).await.unwrap();
+    assert_eq!(corrected.paid_unfinished, 2);
+    assert!(!corrected.safe_to_retire);
     let delivery = Publisher::new(
         delivery_db,
         "addresses.example.com".into(),
@@ -1330,6 +1478,13 @@ async fn native_application_against_disposable_mint() {
     .await
     .unwrap();
     assert_eq!(acknowledged, i64::try_from(zaps.len()).unwrap());
+    assert!(
+        key_audit
+            .receipt_key_status(rotated_key)
+            .await
+            .unwrap()
+            .safe_to_retire
+    );
     println!("The restricted receipt signer persisted and acknowledged both settled zap receipts.");
     let receipts = receipts.received.lock().unwrap().clone();
     assert_eq!(receipts.len(), zaps.len());

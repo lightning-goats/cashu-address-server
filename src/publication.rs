@@ -34,6 +34,7 @@ pub enum PublicationKind {
 }
 
 pub(crate) const RECOVERY_TARGET_AAD: &[u8] = b"cas-recovery-transport-v1";
+pub(crate) const PUBLICATION_INPUT_AAD: &[u8] = b"cas-publication-input-v1";
 
 impl PublicationKind {
     const fn as_str(self) -> &'static str {
@@ -116,7 +117,7 @@ impl PublicationKey {
         if self.kind != input.kind() {
             return Err(PublicationError::Configuration);
         }
-        let (nonce, bytes) = self.seal(b"cas-publication-input-v1", operation, input)?;
+        let (nonce, bytes) = self.seal(PUBLICATION_INPUT_AAD, operation, input)?;
         // The primary key is the only unique constraint. Targetless DO NOTHING
         // lets the claimant retry without SELECT on the publication inputs.
         sqlx::query(
@@ -428,12 +429,9 @@ impl<R: RelaySink> Publisher<R> {
         let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
             "SELECT nonce, ciphertext FROM personal_publication_input WHERE operation = $1 AND kind = $2",
         ).bind(lease.operation).bind(kind).fetch_one(&self.db).await.map_err(|_| PublicationError::Storage)?;
-        let input: PublicationInput = self.key.open(
-            b"cas-publication-input-v1",
-            lease.operation,
-            ciphertext,
-            nonce,
-        )?;
+        let input: PublicationInput =
+            self.key
+                .open(PUBLICATION_INPUT_AAD, lease.operation, ciphertext, nonce)?;
         if input.kind() != self.key.kind {
             return Err(PublicationError::Invalid);
         }
@@ -617,12 +615,9 @@ impl<R: RelaySink> Publisher<R> {
         let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
             "SELECT nonce, ciphertext FROM personal_publication_input WHERE operation = $1 AND kind = 'private_delivery'",
         ).bind(lease.operation).fetch_one(&self.db).await.map_err(|_| PublicationError::Storage)?;
-        let input: PublicationInput = self.key.open(
-            b"cas-publication-input-v1",
-            lease.operation,
-            ciphertext,
-            nonce,
-        )?;
+        let input: PublicationInput =
+            self.key
+                .open(PUBLICATION_INPUT_AAD, lease.operation, ciphertext, nonce)?;
         let PublicationInput::Delivery {
             request,
             mint,

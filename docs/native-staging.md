@@ -117,7 +117,7 @@ frozen for each invoice. Keep the request's allowed receipt relays reachable.
 Before removing the former credential, pause new zap admission and allow
 in-flight callbacks and recovery imports to finish. Run the aggregate
 retirement check on every CAS domain that used the former key, using the
-claimant's existing environment and journal decryption credentials. The
+claimant's existing environment and journal and receipt handoff credentials. The
 following command applies to the default native claimant configuration.
 
 ```sh
@@ -127,16 +127,25 @@ sudo systemd-run --wait --pipe --collect \
   -p LoadCredential=route-key:/etc/cashu-address/credentials/claimant/route-key \
   -p LoadCredential=payment-key:/etc/cashu-address/credentials/claimant/payment-key \
   -p LoadCredential=delivery-handoff-key:/etc/cashu-address/credentials/claimant/delivery-handoff-key \
+  -p LoadCredential=receipt-handoff-key:/etc/cashu-address/credentials/claimant/receipt-handoff-key \
   /opt/cashu-address/current/cashu-address-server receipt-key-status "$FORMER_RECEIPT_PUBLIC_KEY"
 ```
 
 Use the former signer's verified public hex key. Require `safe_to_retire: true`
 in every domain. The check counts pending quotes, unpaid current and expired
 invoices, unfinished paid receipts, and obligations whose original signer
-cannot be determined. An expired invoice can still settle. An empty paid
+cannot be determined. It checks a persisted receipt handoff against its
+journal evidence. An unreadable or conflicting handoff blocks retirement.
+Keep the affected credentials available while reconciling the handoff.
+An expired invoice can still settle. An empty paid
 receipt queue alone does not clear the key. Repeat the check immediately
 before removing the credential. Preserve a recoverable copy of the former
 key through the accepted journal and backup retention period.
+
+The signer supports one previous key at a time. Keep the current rotation
+open while obligations require the previous key. Before planning successive
+rotations, agree on authoritative mint evidence for terminal unpaid invoices,
+their retention policy, and additional historical signer slots if required.
 
 In isolated staging, admit a zap under the former key and let its BOLT11
 expire. Rotate the active signer while retaining the former key, verify the

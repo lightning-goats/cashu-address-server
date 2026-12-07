@@ -935,6 +935,14 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
     assert!(!settled.safe_to_retire);
     let unreadable = PaymentStore::new(pool.clone(), enrollment, "other-journal".into(), &[17; 32])
         .unwrap()
+        .with_publication(
+            PublicationKey::new(PublicationKind::Delivery, &[18; 32]).unwrap(),
+            Some((
+                PublicationKey::new(PublicationKind::Receipt, &[19; 32]).unwrap(),
+                former_signer,
+            )),
+        )
+        .unwrap()
         .receipt_key_status(former_signer)
         .await
         .unwrap();
