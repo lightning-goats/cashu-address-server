@@ -20,6 +20,8 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: node tools/recovery/test.mjs
       - run: tools/postgres/test.sh /usr/lib/postgresql/16/bin
+      - run: tools/ingress/test-socket-acl.sh
+      - run: tools/ingress/test-units.sh
       - run: tools/release/test-inventory.sh
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin --journal

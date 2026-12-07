@@ -39,6 +39,7 @@
 - [x] Optional bounded relay profile lookup and signer-approved kind 0 update export with explicit Lightning address replacement. [Browser evidence](browser.md#profile-lookup-and-signed-update)
 - [x] Optional signed profile relay publication rechecks active ownership and current metadata before forwarding to configured write relays. [Browser evidence](browser.md#profile-lookup-and-signed-update)
 - [x] Native service templates, scoped role checks, disabled-by-default ingress wiring, legacy preservation and admission pause verified in disposable fixtures. [Staging runbook](native-staging.md)
+- [x] Native edge starts and recreates its restricted socket under a disposable service identity. The proxy group connects and an unrelated identity is denied. [Native socket evidence](native-staging.md#evidence-and-remaining-gates)
 - [x] Per-source and per-destination invoice limits verified in the disposable primary and Organization ingress, with separate recovery and legacy routes. [Ingress runbook](native-staging.md#preserve-existing-ingress)
 - [x] New invoice requests stop reaching a failing dependency after the admission breaker opens. Existing zap invoices and settlement reconciliation remain available. [Outage evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
 - [x] Pinned native rehearsal packaging and bounded application capacity harness available. [Capacity method](capacity.md) and [release verification](rehearsal-release.md).
