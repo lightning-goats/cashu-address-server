@@ -10,7 +10,7 @@ excludes packages present only in the lockfile. The inventory covers Cargo's
 build, while `elf.txt` records the binary's linkage checks. Keep both files
 with the checksummed bundle. [Cargo build messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#artifact-messages)
 
-This pre-release packages the native executable, ordered migrations, systemd
+The rehearsal bundle packages the native executable, ordered migrations, systemd
 templates, scoped PostgreSQL roles, the ingress manifest renderer, and operator
 documentation. It includes the personal payment flow, recipient-locked proof
 delivery, signed zap receipts, opt-in payment pages, and the owner recovery
@@ -47,15 +47,27 @@ including compiler and package hashes, is part of the reproducibility record.
 
 ## Verify on the receiving host
 
-Obtain the release identifier, full reviewed SHA and expected signer
+Obtain the release identifier, full reviewed SHA, target and primary signer
 fingerprint through the established handoff. Download the exact archive,
-SHA-256 file and detached signature from that release. Verify the signature
-against the previously verified release key before extracting.
+SHA-256 file and detached signature from that release. Keep the three files
+together and use the verifier from a reviewed source checkout. The verifier
+requires Python 3.11 or newer and `gpgv`. Supply a keyring containing the
+independently verified public release key.
 
 ```sh
-gpg --verify ARTIFACT.tar.gz.sha256.asc ARTIFACT.tar.gz.sha256
-sha256sum --strict --check ARTIFACT.tar.gz.sha256
-tar -xzf ARTIFACT.tar.gz -C /path/to/empty/staging-directory
+python3 tools/release/verify.py /path/to/ARTIFACT.tar.gz \
+  --keyring /path/to/verified-release-key.gpg \
+  --revision REVIEWED_FULL_GIT_SHA --target x86_64-unknown-linux-musl \
+  --fingerprint EXPECTED_UPPERCASE_PRIMARY_FINGERPRINT
+```
+
+The verifier checks the signature, archive digest, build metadata and
+per-file checksums without extracting files or running the executable. Record
+the verified commit, target, fingerprint and archive SHA-256 from its JSON
+output. After successful verification, use the same archive to stage:
+
+```sh
+tar -xzf /path/to/ARTIFACT.tar.gz -C /path/to/empty/staging-directory
 cd /path/to/empty/staging-directory/ARTIFACT
 sha256sum --strict --check SHA256SUMS
 ./cashu-address-server version

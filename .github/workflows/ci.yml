@@ -31,6 +31,7 @@ jobs:
       - run: tools/ingress/test-socket-acl.sh
       - run: tools/ingress/test-units.sh
       - run: tools/release/test-inventory.sh
+      - run: python3 -m unittest discover -s tools/release
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin
       - run: tools/postgres/pitr-test.sh /usr/lib/postgresql/16/bin --journal
       - run: tools/private-tls/test.sh
