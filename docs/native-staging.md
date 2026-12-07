@@ -132,6 +132,13 @@ requests, while admitted invoices continue through the claimant's settlement
 and recovery workers. Verify that another destination and the inbox remain
 available after exercising the invoice limit in staging.
 
+The claimant pauses new invoice creation for ten seconds after three failed
+dependency calls. After the pause, one new invoice can test recovery. A
+successful attempt restores regular admission. Another dependency failure
+starts a new pause. Exact retries of a verified zap can return its previously
+recorded, unexpired invoice during the pause. Settlement, issuance, delivery,
+and inbox recovery continue on their existing paths.
+
 Exercise every legacy name and cached callback with its raw query, plus unknown
 names, oversized and valid zap requests, CAS callback HEAD, and NIP-05 with
 and without `name`. Keep CAS and legacy upstreams failure-isolated. Verify that
@@ -149,7 +156,7 @@ curl -sS --unix-socket /run/cas-claimant-ops/http.sock -o /dev/null -w '%{http_c
 curl -sS --unix-socket /run/cas-claimant-ops/http.sock -w '\n%{http_code}\n' http://localhost/ready
 ```
 
-`/live` checks the claimant operations listener. `/ready` is `200` when the last fresh sample sees admission open, PostgreSQL available, an authenticated private mint keyset response, and an authenticated recovery-directory response. Otherwise it returns `503`. The claimant samples every 30 seconds and stops treating a sample as current after 75 seconds. A request to the operations socket reads the cached result. A readiness failure leaves the existing claim and delivery workers available for reconciliation. An intentional admissions pause reports `503` with `checks.admissions_paused=true`.
+`/live` checks the claimant operations listener. `/ready` is `200` when the last fresh sample sees admission open, PostgreSQL available, an authenticated private mint keyset response, and an authenticated recovery-directory response. Otherwise it returns `503`. The claimant samples every 30 seconds and stops treating a sample as current after 75 seconds. A request to the operations socket reads the cached result. A readiness failure leaves existing claim and delivery workers available for reconciliation. An intentional pause reports `checks.admissions_paused=true`. The automatic invoice cooldown or an in-flight recovery probe reports `checks.invoice_admission_blocked=true`. The breaker state is local to the claimant process.
 
 The recovery ingress owner must allow the exact `GET /private/cas/v1/recovery/ready` route under the same mTLS and claimant application credential controls used for recovery appends. This read-only probe checks that the configured directory exists with mode `0700`. Confirm free space and successful fsync separately during the journal drill. The mint probe verifies the configured private keyset contract and identity. Lightning settlement and reserve liquidity require separate evidence.
 

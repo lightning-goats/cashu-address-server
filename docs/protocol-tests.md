@@ -49,7 +49,9 @@ payment attempts.
 
 The fixture closes the claimant's private mint connections without responding
 while the reserve records settlement for all three admitted invoices. A new
-invoice callback returns the temporary-unavailability error. The public
+invoice callback returns the temporary-unavailability error. After three
+failed attempts, the breaker refuses a fourth without contacting the mint.
+An exact signed zap retry still returns its stored invoice. The public
 payment page and signed inbox list still work, and there is no issuance
 before CAS observes settlement. Once the adapter responds again, the claimant
 reconciles all three invoices through its regular polling schedule. The

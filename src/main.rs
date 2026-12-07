@@ -302,6 +302,7 @@ async fn claimant() -> Result<(), &'static str> {
                     mint_keyset,
                     journal_directory,
                     admissions_paused: routes.admission_paused(),
+                    invoice_admission_blocked: routes.invoice_admission_blocked(),
                     invoice_callbacks: routes.invoice_callbacks(),
                 }
             }

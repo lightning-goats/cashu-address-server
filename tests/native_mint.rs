@@ -266,12 +266,16 @@ async fn native_application_against_disposable_mint() {
     let edge_task =
         tokio::spawn(async move { axum::serve(edge_listener, edge_router).await.unwrap() });
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .resolve("addresses.example.com", "127.0.0.1:0".parse().unwrap())
-        .build()
-        .unwrap();
+    let fixture_client = |address: &str| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .local_address(address.parse::<std::net::IpAddr>().unwrap())
+            .timeout(Duration::from_secs(10))
+            .resolve("addresses.example.com", "127.0.0.1:0".parse().unwrap())
+            .build()
+            .unwrap()
+    };
+    let client = fixture_client("127.0.0.1");
     let edge = std::env::var("CAS_TEST_NATIVE_EDGE")
         .unwrap()
         .replace("127.0.0.1", "addresses.example.com");
@@ -351,16 +355,30 @@ async fn native_application_against_disposable_mint() {
     fs::write(&disconnect, "").unwrap();
     fs::write(root.join("settlement"), hashes.join("\n")).unwrap();
 
-    let unavailable = json_response(
-        client
-            .get(format!("{edge}/lnurlp/{}/callback", names[0]))
-            .query(&[("amount", "15000")]),
+    let outage_client = fixture_client("127.0.0.2");
+    let callback = format!("{edge}/lnurlp/{}/callback", names[0]);
+    let refused = json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"});
+    for _ in 0..3 {
+        assert_eq!(
+            json_response(outage_client.get(&callback).query(&[("amount", "15000")])).await,
+            refused
+        );
+    }
+    assert!(routes.invoice_admission_blocked());
+    let count = root.join("mint-disconnected-count");
+    assert_eq!(fs::read_to_string(&count).unwrap(), "3");
+    assert_eq!(
+        json_response(outage_client.get(&callback).query(&[("amount", "15000")])).await,
+        refused
+    );
+    let existing = json_response(
+        outage_client
+            .get(&callback)
+            .query(&[("amount", "15000"), ("nostr", zap.as_str())]),
     )
     .await;
-    assert_eq!(
-        unavailable,
-        json!({"status":"ERROR","reason":"Invoice service temporarily unavailable"})
-    );
+    assert_eq!(existing["pr"], invoices[2].0);
+    assert_eq!(fs::read_to_string(&count).unwrap(), "3");
     assert!(root.join("settlement-recorded").is_file());
     assert_eq!(routes.claimant.poll(8).await.unwrap(), (0, 3));
     assert!(!routes.claimant.issue_one().await.unwrap());
