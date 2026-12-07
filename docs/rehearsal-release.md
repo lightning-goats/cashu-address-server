@@ -14,7 +14,11 @@ This pre-release packages the native executable, ordered migrations, systemd
 templates, scoped PostgreSQL roles, the ingress manifest renderer, and operator
 documentation. It includes the personal payment flow, recipient-locked proof
 delivery, signed zap receipts, opt-in payment pages, and the owner recovery
-inbox. Membership purchases and paid alias activation remain pending.
+inbox. The source also contains the optional Member, Creator and Organization
+flows. The packaged environment templates disable those features by default.
+Enabling paid terms requires a provisioned merchant and an acceptance run
+for both rails. Verify the other integration gates listed in the feature guides.
+[Member](membership.md) · [Creator](creator.md) · [Organization](organization.md)
 
 The selected target is `x86_64-unknown-linux-musl` for isolated rehearsal.
 Confirm lg1's architecture and runtime before installing this build. The
@@ -63,11 +67,14 @@ libraries from the HOME OS. PostgreSQL and Nginx remain separately managed
 host packages. Verify platform compatibility, staffing and disk headroom
 with the lg1 owner.
 
-For upgrades apply numeric migrations in their tracked order and record
-`_sqlx_migrations` after execution. This first rehearsal artifact has no
-prior production version. A binary rollback requires a tested compatible
-schema and must preserve original claims, proof material and pending work.
-Use disposable restore tests and the admission pause before staging changes.
+For upgrades compare the packaged migrations against the staging database's
+`_sqlx_migrations` history, then use the explicit migration unit. Record the
+resulting ordered history and checksums. Before staging an upgrade, identify
+the previous artifact by full SHA and verify it against the migrated schema
+in a disposable database with queued work. Keep admission paused during the
+switch and preserve original claims, proof material and pending work. The
+first rehearsal has no prior installed CAS binary. It can rehearse legacy
+ingress restoration and queue drain. [Staging and rollback](native-staging.md)
 
 A GitHub pre-release asset has no configured automatic expiry. Keep its
 signature and checksum with the authorized handoff. A replacement build

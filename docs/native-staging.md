@@ -37,17 +37,16 @@ still require the measured lg1 baseline and benchmark.
    and previous verified artifacts.
 2. Review the service accounts in `deploy/native/sysusers.conf` and create the
    lg1 roles with `systemd-sysusers /path/to/sysusers.conf`. Grant the effective
-   Nginx worker the `cas-edge` group for its socket. The web unit receives
-   supplementary access to `cas-claimant-http` and `cas-inbox-http` only.
-   Review effective group memberships before startup.
+   Nginx worker the `cas-edge` group for its socket. The web unit's
+   `SupplementaryGroups` lists the claimant, inbox, membership, Organization,
+   Organization automation and profile service socket groups. Review effective
+   group memberships and the enabled upstreams before startup.
 3. Prepare a dedicated PostgreSQL database on lg1. With the local database
    administrator, review and apply `deploy/native/create-db.sql` in the
    maintenance database. Add the dedicated peer-authentication clauses from
    `deploy/native/pg_hba.conf.example` before the general rules. Validate the
-   merged host file before any reload. Run `cas-migrate.service` explicitly,
-   then apply `deploy/native/roles.sql` as `cas_migrate` to the CAS database.
-   Application units use their own database login and only connect via the
-   PostgreSQL Unix socket.
+   merged host file before any reload. Application units use role-specific
+   database logins over the PostgreSQL Unix socket.
 4. Place per-role env files and systemd credentials under
    `/etc/cashu-address` according to the templates. Provision independently
    scoped mint and journal client identities. Use the same route key on the web
@@ -55,13 +54,20 @@ still require the measured lg1 baseline and benchmark.
    delivery. Give the receipt signer its own signing key and scoped handoff key.
    Add the claimant's receipt credential drop-in only when zaps are staged.
    Keep the mint and reserve database on HOME.
-5. Copy the reviewed systemd unit files into the staging service manager.
-   Validate and run the selected units explicitly. Use an owned parent
+5. Copy the reviewed systemd unit files and `cas.slice` into the staging
+   service manager. Validate them and reload the unit definitions. With
+   `/etc/cashu-address/migrate.env` in place, run `cas-migrate.service`
+   explicitly, then apply `deploy/native/roles.sql` as `cas_migrate` to the
+   CAS database. Record the applied versions and checksums before starting
+   any application unit.
+6. Start the selected application units explicitly. Use an owned parent
    directory with traversal for the intended proxy group and no group writes.
    The process binds a mode 0660 Unix socket. systemd cleans the runtime
    directory on service stop. Verify access using the real proxy identity and
    denial using an unrelated identity. Test restart and reboot behavior, then
-   check owner, group and mode again.
+   check owner, group and mode again. The templates use
+   `CAS_EDGE_ENDPOINT=/run/cas-edge/http.sock`. Configure the staged proxy
+   to use that exact path.
 
 The recovery owner uses `cas-recovery.service` on an independent protected
 host. Place the encrypted records in its systemd state directory with mode 0700.
@@ -95,8 +101,9 @@ storage under the [privacy and retention policy](privacy-retention.md).
 Build a reviewed manifest with the canonical domain, all legacy Lightning names
 including aliases and cached callback names, and a snapshot of the public
 legacy NIP-05 directory. Compare it against the running lg1 routes and the
-current public responses. A fixture is available at
-`tools/ingress/manifest.json`.
+current public responses. The bundled synthetic `tools/ingress/manifest.json`
+shows the input format. Supply the reviewed host-specific manifest to the
+renderer for actual staging.
 
 ```sh
 python3 deploy/ingress/render.py reviewed-manifest.json /path/to/stage/rendered
