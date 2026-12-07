@@ -22,6 +22,7 @@
 - [x] Recovery receiver verified for duplicate appends, conflicts, restart, and durable acknowledgment ordering on disposable storage.
 - [x] Encrypted wallet publication and settled-zap receipt workers with durable same-event retries verified in the disposable payment fixture. [Publication](publication.md)
 - [x] NUT-07 observation and aged gift refresh verified with partial, pending, spent and outage fixtures.
+- [x] Acknowledged relay eviction and recovery verified in the CAS outbox fixture. A separate disposable mint run models eight offline days and rejects a duplicate redemption. [Publication evidence](publication.md)
 - [ ] CAS-specific HOME adapter agreement, independent recovery storage restore drill, and staging. [Proposed contract](mint-interface.md)
 - [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.

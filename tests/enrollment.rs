@@ -961,13 +961,47 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     }
 
     #[derive(Clone, Default)]
-    struct Relay(Arc<Mutex<Vec<nostr::Event>>>);
+    struct Relay(Arc<Mutex<RelayState>>);
+
+    #[derive(Default)]
+    struct RelayState {
+        attempts: Vec<nostr::Event>,
+        retained: BTreeMap<nostr::EventId, nostr::Event>,
+    }
+
+    impl Relay {
+        fn attempts(&self) -> Vec<nostr::Event> {
+            self.0.lock().unwrap().attempts.clone()
+        }
+
+        fn evict(&self, id: nostr::EventId) {
+            assert!(self.0.lock().unwrap().retained.remove(&id).is_some());
+        }
+
+        fn inbox(&self, receiver: nostr::PublicKey) -> Vec<nostr::Event> {
+            self.0
+                .lock()
+                .unwrap()
+                .retained
+                .values()
+                .filter(|event| {
+                    event.kind == nostr::Kind::GiftWrap
+                        && event.tags.public_keys().any(|key| *key == receiver)
+                })
+                .cloned()
+                .collect()
+        }
+    }
 
     impl RelaySink for Relay {
         async fn publish(&self, _relay: &Url, event: &nostr::Event) -> bool {
             let mut seen = self.0.lock().unwrap();
-            seen.push(event.clone());
-            seen.len() >= 2
+            seen.attempts.push(event.clone());
+            if seen.attempts.len() == 1 {
+                return false;
+            }
+            seen.retained.insert(event.id, event.clone());
+            true
         }
     }
 
@@ -1366,8 +1400,8 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         assert!(!publisher.run_one().await.unwrap());
     }
 
-    let private_events = delivered.0.lock().unwrap().clone();
-    let receipt_events = receipted.0.lock().unwrap().clone();
+    let private_events = delivered.attempts();
+    let receipt_events = receipted.attempts();
     assert_eq!(private_events.len(), 2);
     assert_eq!(receipt_events.len(), 2);
     assert_eq!(private_events[0], private_events[1]);
@@ -1420,6 +1454,13 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         "SELECT count(*) FROM personal_publication_relay WHERE operation = $1 AND attempts = 2 AND acknowledged_at IS NOT NULL"
     ).bind(operation).fetch_one(&pool).await.unwrap();
     assert_eq!(total, 2);
+    assert_eq!(
+        delivered.inbox(wallet_transport.public_key()),
+        vec![wrap.clone()]
+    );
+    delivered.evict(wrap.id);
+    assert!(delivered.inbox(wallet_transport.public_key()).is_empty());
+    assert!(!delivery.run_one().await.unwrap());
     sqlx::query(
         "UPDATE personal_delivery_observation SET refresh_after = clock_timestamp() - interval '8 days',
            next_observation_at = clock_timestamp() WHERE operation = $1",
@@ -1431,6 +1472,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
             .is_err()
     );
     assert!(!delivery.run_one().await.unwrap());
+    assert!(delivered.inbox(wallet_transport.public_key()).is_empty());
 
     let snapshot = StatusFixture {
         result: Some(vec![
@@ -1445,7 +1487,9 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     ).bind(operation).execute(&pool).await.unwrap();
     assert!(delivery.observe_one(&snapshot).await.unwrap());
     assert!(delivery.run_one().await.unwrap());
-    let refreshed = delivered.0.lock().unwrap().last().unwrap().clone();
+    let recovered_inbox = delivered.inbox(wallet_transport.public_key());
+    assert_eq!(recovered_inbox.len(), 1);
+    let refreshed = recovered_inbox.into_iter().next().unwrap();
     assert_ne!(refreshed.id, wrap.id);
     let rumor = nostr::nips::nip59::extract_rumor(&wallet_transport, &refreshed)
         .await
@@ -1697,7 +1741,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         .unwrap();
     assert!(restored_delivery.observe_one(&snapshot).await.unwrap());
     assert!(restored_delivery.run_one().await.unwrap());
-    let recovered_event = restored_relay.0.lock().unwrap()[0].clone();
+    let recovered_event = restored_relay.attempts()[0].clone();
     let recovered_message = nostr::nips::nip59::extract_rumor(&wallet_transport, &recovered_event)
         .await
         .unwrap();
@@ -1716,7 +1760,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     )
     .unwrap();
     assert!(restored_receipts.run_one().await.unwrap());
-    assert_eq!(restored_receipt_relay.0.lock().unwrap()[0].id, receipt.id);
+    assert_eq!(restored_receipt_relay.attempts()[0].id, receipt.id);
     let totals: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM personal_payment WHERE paid_at IS NOT NULL),
                 (SELECT count(*) FROM personal_issuance),
