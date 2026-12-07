@@ -1,0 +1,52 @@
+name: Stock Android request
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stock-android.yml
+      - tools/wallet-fixtures/stock-android.py
+      - examples/issuance_fixture.rs
+      - src/request.rs
+      - src/request/**
+
+permissions:
+  contents: read
+
+jobs:
+  stock-locked-qr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Prepare request check and APK
+        run: |
+          cargo build --locked --example issuance_fixture
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zbar-tools
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/cashubtc/wallet/releases/download/v1.0.2/cashu-wallet-android-v1.0.2.apk \
+            -o "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+          (cd "$RUNNER_TEMP" && sha256sum --strict --check <<'EOF'
+          5ec4055506f0d58a9964b4d31efe769945ca52a68de1e0ca6b244ff70dce9d66  cashu-wallet-android-v1.0.2.apk
+          EOF
+          )
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$build_tools/apksigner" verify --print-certs "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+      - name: Enable emulator acceleration
+        run: |
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Create and parse a stock wallet request
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: python3 tools/wallet-fixtures/stock-android.py "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk" target/debug/examples/issuance_fixture
