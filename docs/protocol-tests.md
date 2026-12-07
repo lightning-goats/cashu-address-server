@@ -104,7 +104,11 @@ its signed inbox reports the original payment as paid and issued. A fresh
 owner signature can export the same proofs as the gift, while the other
 account's signed export receives HTTP 404. The owner redeems the 32-sat
 proof from the 50-sat invoice, exports only the remaining 18 sats after
-a real Nutshell NUT-07 query, then redeems that remainder. Two swaps
+a real Nutshell NUT-07 query. The owner and a new receiving identity sign
+a recovery request that preserves the original spending key. The new
+inbox cannot open the original gift. Its fresh gift contains exactly the
+same 18 unspent sats, under the original request ID and lock, and the
+original spending key redeems that remainder. Two swaps
 return 31 and 17 sats after
 fees. After both spends, export returns HTTP 409 with no proofs to recover.
 
