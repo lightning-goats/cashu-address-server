@@ -59,10 +59,11 @@ def verify_qr(fixture):
     }), capture_output=True, text=True, timeout=10)
     if check.returncode != 0 or not isinstance(json.loads(check.stdout), str):
         raise RuntimeError("CAS rejected the released app's locked request")
+    return result.stdout.strip()
 
 
 def main():
-    apk, fixture = sys.argv[1:]
+    apk, fixture, output = sys.argv[1:]
     adb("install", apk)
     adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
     adb("shell", "svc", "wifi", "disable")
@@ -79,7 +80,10 @@ def main():
     tap("Settings")
     tap("Locked Ecash", scroll=True)
     tap("Show QR")
-    verify_qr(fixture)
+    request = verify_qr(fixture)
+    path = Path(output)
+    path.touch(mode=0o600, exist_ok=False)
+    path.write_text(request)
     print("The unmodified Cashu Wallet v1.0.2 APK generated a locked receive QR accepted by CAS.")
 
 
