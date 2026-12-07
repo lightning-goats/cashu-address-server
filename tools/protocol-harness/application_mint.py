@@ -59,6 +59,8 @@ class Adapter(BaseHTTPRequestHandler):
                 # The reserve can settle while the claimant receives no mint
                 # response. Leave the journal route available during this test.
                 if (self.server.root / "mint-disconnected").is_file():
+                    self.server.disconnected_requests += 1
+                    (self.server.root / "mint-disconnected-count").write_text(str(self.server.disconnected_requests))
                     self.close_connection = True
                     return
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -247,6 +249,7 @@ def run(support, test_binary, pg_bin):
             server.journal_authorization = "Bearer " + (root / "recovery-token").read_text().strip()
             server.keyset, server.keys = current["id"], current["keys"]
             server.errors, server.quotes, server.settled_at, server.issued = [], {}, {}, []
+            server.disconnected_requests = 0
             with httpx.Client(transport=httpx.HTTPTransport(uds=str(root / "journal.sock")),
                               base_url="http://journal", timeout=5) as journal, background(server):
                 server.journal = journal

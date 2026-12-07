@@ -25,6 +25,7 @@ pub struct Checks {
     pub mint_keyset: bool,
     pub journal_directory: bool,
     pub admissions_paused: bool,
+    pub invoice_admission_blocked: bool,
     pub invoice_callbacks: InvoiceCallbacks,
 }
 
@@ -83,6 +84,7 @@ async fn ready(State(samples): State<watch::Receiver<Option<Sample>>>) -> impl I
             && sample.checks.mint_keyset
             && sample.checks.journal_directory
             && !sample.checks.admissions_paused
+            && !sample.checks.invoice_admission_blocked
     });
     let status = if ready {
         StatusCode::OK
@@ -130,6 +132,7 @@ mod tests {
             mint_keyset: true,
             journal_directory: true,
             admissions_paused: false,
+            invoice_admission_blocked: false,
             invoice_callbacks: InvoiceCallbacks {
                 returned_invoice: 2,
                 unavailable: 1,
@@ -149,6 +152,14 @@ mod tests {
             (
                 Checks {
                     mint_keyset: false,
+                    ..checks
+                },
+                0,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Checks {
+                    invoice_admission_blocked: true,
                     ..checks
                 },
                 0,

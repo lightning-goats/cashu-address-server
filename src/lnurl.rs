@@ -2,7 +2,7 @@
 
 use std::{
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -23,6 +23,9 @@ use crate::{
     payment::{PaymentError, PaymentIntent},
     quote::{Mint, QuoteError, QuoteService, RecoveryJournal},
 };
+
+mod admission;
+use admission::InvoiceBreaker;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LnurlError {
@@ -294,6 +297,7 @@ pub struct PayRoutes<M, J> {
     pub policy: PayPolicy,
     pub claimant: QuoteService<M, J>,
     admission: tokio::sync::Semaphore,
+    invoice_breaker: InvoiceBreaker,
     pause: Option<std::path::PathBuf>,
     returned_invoice: std::sync::atomic::AtomicU64,
     unavailable_invoice: std::sync::atomic::AtomicU64,
@@ -306,6 +310,7 @@ impl<M, J> PayRoutes<M, J> {
             policy,
             claimant,
             admission: tokio::sync::Semaphore::new(8),
+            invoice_breaker: InvoiceBreaker::default(),
             pause: None,
             returned_invoice: 0.into(),
             unavailable_invoice: 0.into(),
@@ -340,6 +345,10 @@ impl<M, J> PayRoutes<M, J> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound
             )
         })
+    }
+
+    pub fn invoice_admission_blocked(&self) -> bool {
+        self.invoice_breaker.blocks_admission(Instant::now())
     }
 }
 
@@ -416,20 +425,25 @@ async fn callback_inner<M: Mint, J: RecoveryJournal>(
         exact_description: &exact_description,
         verified_zap,
     };
-    let pr = if routes.admission_paused() {
-        routes
+    if intent.verified_zap.is_some()
+        && let Some(pr) = routes
             .claimant
             .existing_invoice(&intent, now)
             .await
             .map_err(map_error)?
-            .ok_or(LnurlError::Unavailable)?
-    } else {
-        routes
-            .claimant
-            .invoice(intent, now)
-            .await
-            .map_err(map_error)?
-    };
+    {
+        return Ok(Invoice { pr, routes: [] });
+    }
+    if routes.admission_paused() {
+        return Err(LnurlError::Unavailable);
+    }
+    let attempt = routes
+        .invoice_breaker
+        .begin(Instant::now())
+        .ok_or(LnurlError::Unavailable)?;
+    let result = routes.claimant.invoice(intent, now).await;
+    attempt.complete(&result, Instant::now());
+    let pr = result.map_err(map_error)?;
     Ok(Invoice { pr, routes: [] })
 }
 
