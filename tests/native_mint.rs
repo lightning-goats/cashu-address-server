@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     process::{Command, Stdio},
@@ -71,13 +71,18 @@ impl ProofStatus for FixtureProofStatus {
 }
 
 #[derive(Default, Clone)]
-struct FixtureRelay(Arc<Mutex<Vec<Event>>>);
+struct FixtureRelay {
+    received: Arc<Mutex<Vec<Event>>>,
+    drop_first_ack: bool,
+}
 
 impl RelaySink for FixtureRelay {
     async fn publish(&self, _relay: &Url, event: &Event) -> bool {
         event.verify().unwrap();
-        self.0.lock().unwrap().push(event.clone());
-        true
+        let mut received = self.received.lock().unwrap();
+        let acknowledge = !self.drop_first_ack || !received.is_empty();
+        received.push(event.clone());
+        acknowledge
     }
 }
 
@@ -909,7 +914,10 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(full_export.headers()["cache-control"], "no-store");
     let full_proofs = exported_proofs(&full_export.json().await.unwrap(), 50);
 
-    let delivered = FixtureRelay::default();
+    let delivered = FixtureRelay {
+        drop_first_ack: true,
+        ..FixtureRelay::default()
+    };
     let receipts = FixtureRelay::default();
     let delivery = Publisher::new(
         pool.clone(),
@@ -929,15 +937,40 @@ async fn native_application_against_disposable_mint() {
         receipts.clone(),
     )
     .unwrap();
-    for _ in &invoices {
-        assert!(delivery.run_one().await.unwrap());
+    assert!(delivery.run_one().await.unwrap());
+    let dropped = delivered.received.lock().unwrap()[0].clone();
+    let relay_status = || async {
+        sqlx::query_as::<_, (i64, bool)>(
+            "SELECT r.attempts, r.acknowledged_at IS NOT NULL
+             FROM personal_publication_relay r
+             JOIN personal_publication p USING (operation, kind)
+             WHERE p.event_id = $1",
+        )
+        .bind(dropped.id.as_bytes().as_slice())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(relay_status().await, (1, false));
+    let mut attempts = 1;
+    for _ in 0..16 {
+        if delivery.run_one().await.unwrap() {
+            attempts += 1;
+            if attempts == payment_count + 1 {
+                break;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
+    assert_eq!(attempts, payment_count + 1);
+    assert_eq!(relay_status().await, (2, true));
     assert!(!delivery.run_one().await.unwrap());
     for _ in &zaps {
         assert!(signer.run_one().await.unwrap());
     }
     assert!(!signer.run_one().await.unwrap());
-    let receipts = receipts.0.lock().unwrap().clone();
+    let receipts = receipts.received.lock().unwrap().clone();
     assert_eq!(receipts.len(), zaps.len());
     assert!(receipts.iter().all(|receipt| {
         receipt.kind == Kind::ZapReceipt && receipt.pubkey == receipt_signer.public_key()
@@ -955,7 +988,22 @@ async fn native_application_against_disposable_mint() {
                 && tags.contains(&json!(["bolt11", invoice]))
         }));
     }
-    let gifts = delivered.0.lock().unwrap().clone();
+    let mut gifts = delivered.received.lock().unwrap().clone();
+    let repeated: Vec<_> = gifts
+        .iter()
+        .filter(|event| event.id == dropped.id)
+        .collect();
+    assert_eq!(repeated.len(), 2);
+    assert_eq!(
+        serde_json::to_vec(repeated[0]).unwrap(),
+        serde_json::to_vec(repeated[1]).unwrap()
+    );
+    let mut received_ids = BTreeSet::new();
+    gifts.retain(|gift| received_ids.insert(gift.id));
+    assert_eq!(gifts.len(), payment_count);
+    println!(
+        "After the relay stored the gift and lost its acknowledgment, CAS resent the same signed gift and persisted the second acknowledgment."
+    );
     let mut counts = [0, 0];
     let mut proofs_for_redemption = Vec::new();
     for gift in gifts {

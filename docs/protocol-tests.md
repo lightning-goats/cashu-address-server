@@ -58,8 +58,11 @@ The bridge checks the submitted outputs against the frozen quote. It is only
 a test adapter. HOME still needs to provision and verify the production
 contract, including mint-side enforcement on every claim path.
 
-The Rust workers publish into a local event sink. Each gift opens only with
-the intended transport key and retains its reusable request ID. Python
+The Rust workers publish into a local event sink. The sink stores the first
+private gift and withholds its acknowledgment. The publisher retries the
+exact signed envelope and records the second acknowledgment in PostgreSQL.
+The receiver deduplicates by the unchanged event ID. Each gift opens only
+with the intended transport key and retains its reusable request ID. Python
 independently checks each receipt's Nostr event ID and Schnorr signature,
 BOLT11 commitment, and settlement. In single swaps the mint pays 1 sat
 from the 2-sat invoice and 14 sats from each 15-sat zap after the input
