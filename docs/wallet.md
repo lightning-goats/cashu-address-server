@@ -40,7 +40,7 @@ The hosted `stock-locked-qr` workflow verifies the released APK, creates an offl
 
 1. Set up wallets A and B with the steps above. Check that the signed enrollment works with the Android signer and that an ordinary request is rejected. Reuse A's locked request for the rest of the run.
 2. Put A's phone in airplane mode. From an independent payer send two distinct Lightning invoices of the same authorized amount to A, plus one signed zap. Pay B separately. Confirm A's three payments settle and issue while its phone is offline. Independently verify the zap receipt signer, tags and invoice description commitment.
-3. Reconnect A, open the wallet, and compare its three receipts and net balance change with CAS. Check that B receives its own payment only. Trigger one authorized inbox retry and verify A's balance does not increase again.
+3. Reconnect A, open the wallet, and compare its three receipts and net balance change with CAS. Check that B receives its own payment only. In the disposable relay, repeat delivery of an original signed gift to A, confirm the relay actually sent that event to A's subscription, and verify the wallet balance and receipt count stay the same. Test the inbox retry separately. It checks the mint and suppresses proofs that are already spent.
 4. From a compatible sender wallet pay A's public direct request with funds already at the mint. Record the sender's input and fee and A's actual receipt. Check that CAS creates no invoice or inbox entry for it.
 5. For recovery, leave a separate payment's receiving wallet offline. Export from its CAS inbox, restore the corresponding key into a clean wallet and redeem the export. Reopen the original wallet and verify the same payment adds no value a second time. Record relay eviction and an aged fresh wrap as a separate run when the staging relay can reproduce them.
 
@@ -63,11 +63,41 @@ python3 tools/wallet-fixtures/stock_ui.py replay --serial "$ADB_SERIAL" --net 14
 ```
 
 The net amounts above are examples for two 15-sat payments with a 1-sat
-redemption fee each. Use the amounts from the actual fixture. Save the observer
-outputs with the independent relay acknowledgment and mint proof-state
-results. The observer verifies the displayed balance and completed ecash rows.
-The relay and mint evidence establish which deliveries it observed. Use a
-fresh disposable wallet for each run and keep unrelated payments off it.
+redemption fee each. Use the amounts from the actual fixture. Use a fresh
+disposable wallet for each run and keep unrelated payments off it. A second
+relay acknowledgment alone can be a duplicate ACK without another event sent
+to the device. Record the disposable relay's repeated send to the subscription
+before treating the replay window as evidence.
+
+### Independently verify consumption at the disposable mint
+
+While the wallet is still offline, take the authenticated CAS inbox export for
+each issued payment. Keep the export responses in private files. Do not paste
+the tokens into a wallet or use them for a separate redemption. The example
+below expects two inbox export JSON responses. The index keeps the public
+lookup points and face values in payment order and discards token and proof
+secrets. Keep the index private too because the lookup points correlate with
+individual mint payments.
+
+```sh
+umask 077
+cargo build --locked --example staging_receipt
+jq -s . export-a.json export-b.json |
+  target/debug/examples/staging_receipt index "$STAGING_MINT" > receipt-index.json
+target/debug/examples/staging_receipt unspent "$STAGING_MINT" < receipt-index.json
+# After the stock app shows both completed credits
+target/debug/examples/staging_receipt spent "$STAGING_MINT" < receipt-index.json
+# After the repeated relay send and the wallet replay observation
+target/debug/examples/staging_receipt spent "$STAGING_MINT" < receipt-index.json
+```
+
+Compare each face value against its authorized invoice and require the same
+index SHA-256 for every observation. Share the aggregate observations, wallet
+balance and completed rows, and redacted relay timing. Keep the exports, lookup
+points, exact event IDs, and routing identifiers out of the issue. The mint
+observations prove consumption of the original proofs. The stock APK displays
+which balance it credited. Both are needed alongside the relay evidence and the
+CAS record of the same payment and issuance totals before and after replay.
 
 ## Primal and Nostr Wallet Connect
 
