@@ -1,0 +1,2 @@
+[Service]
+LoadCredential=receipt-handoff-key:/etc/cashu-address/credentials/claimant/receipt-handoff-key

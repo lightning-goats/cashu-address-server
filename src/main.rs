@@ -162,10 +162,16 @@ async fn claimant() -> Result<(), &'static str> {
         zap_policy,
     )
     .map_err(|_| "invalid LNURL policy")?;
-    let routes = Arc::new(lnurl::PayRoutes::new(
+    let mut routes = lnurl::PayRoutes::new(
         policy,
         QuoteService::new(store, mint, journal, currency, signer, max_lifetime),
-    ));
+    );
+    if let Some(path) = env::var_os("CAS_ADMISSION_PAUSE_FILE") {
+        routes = routes
+            .with_admission_pause_file(PathBuf::from(path))
+            .map_err(|_| "invalid admission pause path")?;
+    }
+    let routes = Arc::new(routes);
     let listener = bind("CAS_CLAIMANT_ENDPOINT")?;
     let reconciliation = routes.clone();
     let polling = tokio::spawn(async move {

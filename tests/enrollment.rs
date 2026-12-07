@@ -891,7 +891,12 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
         receipted.clone(),
     )
     .unwrap();
-    let routes = Arc::new(PayRoutes::new(policy, claimant));
+    let pause = directory.0.join("pause-admission");
+    let routes = Arc::new(
+        PayRoutes::new(policy, claimant)
+            .with_admission_pause_file(pause.clone())
+            .unwrap(),
+    );
     let socket = std::env::temp_dir().join(format!("cas-lnurl-{}.sock", Uuid::new_v4()));
     struct RemoveSocket(std::path::PathBuf);
     impl Drop for RemoveSocket {
@@ -936,7 +941,7 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 0);
     permit.store(true, Ordering::SeqCst);
     assert_eq!(request(endpoint.clone()).await["status"], "ERROR");
-    let paid = request(endpoint).await;
+    let paid = request(endpoint.clone()).await;
     let invoice: lightning_invoice::Bolt11Invoice = paid["pr"].as_str().unwrap().parse().unwrap();
     assert_eq!(
         invoice.description().to_string(),
@@ -944,6 +949,11 @@ async fn claimant_recovers_lost_acceptance_before_reissuing(pool: PgPool) {
     );
     assert_eq!(seen.lock().unwrap().quote_attempts, 2);
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+    std::fs::write(&pause, "").unwrap();
+    assert_eq!(request(endpoint).await["pr"], paid["pr"]);
+    let anonymous = request(format!("/lnurlp/{}/callback?amount=15000", address.name)).await;
+    assert_eq!(anonymous["status"], "ERROR");
+    assert_eq!(seen.lock().unwrap().quote_attempts, 2);
     assert!(!receipts.run_one().await.unwrap());
     assert!(!delivery.run_one().await.unwrap());
     assert_eq!(routes.claimant.poll(4).await.unwrap(), (1, 0));

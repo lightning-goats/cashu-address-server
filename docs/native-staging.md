@@ -1,0 +1,114 @@
+# Native staging and rollback
+
+Use the [deployment issue](https://github.com/lightning-goats/cashu-address-server/issues/1)
+for the selected artifact, owner acknowledgments, host baseline and staging
+results. These templates prepare an isolated deployment. Current resource limits
+still require the measured lg1 baseline and benchmark.
+
+## Set up the application boundary on lg1
+
+1. Verify the release SHA and manifest against the approved handoff. Place
+   the binary in `/opt/cashu-address/releases/<sha>/` and direct
+   `/opt/cashu-address/current` to that exact directory. Keep both the current
+   and previous verified artifacts.
+2. Review the service accounts in `deploy/native/sysusers.conf` and create the
+   lg1 roles with `systemd-sysusers /path/to/sysusers.conf`. Grant the effective
+   Nginx worker the `cas-edge` group for its socket. The web unit receives
+   supplementary access to `cas-claimant-http` and `cas-inbox-http` only.
+   Review effective group memberships before startup.
+3. Prepare a dedicated PostgreSQL database on lg1. With the local database
+   administrator, review and apply `deploy/native/create-db.sql` in the
+   maintenance database. Add the dedicated peer-authentication clauses from
+   `deploy/native/pg_hba.conf.example` before the general rules. Validate the
+   merged host file before any reload. Run `cas-migrate.service` explicitly,
+   then apply `deploy/native/roles.sql` as `cas_migrate` to the CAS database.
+   Application units use their own database login and only connect via the
+   PostgreSQL Unix socket.
+4. Place per-role env files and systemd credentials under
+   `/etc/cashu-address` according to the templates. Provision independently
+   scoped mint and journal client identities. Use the same route key on the web
+   and claimant units. Share the delivery handoff key among claimant, inbox and
+   delivery. Give the receipt signer its own signing key and scoped handoff key.
+   Add the claimant's receipt credential drop-in only when zaps are staged.
+   Keep the mint and reserve database on HOME.
+5. Copy the reviewed systemd unit files into the staging service manager.
+   Validate and run the selected units explicitly. Use an owned parent
+   directory with traversal for the intended proxy group and no group writes.
+   The process binds a mode 0660 Unix socket. systemd cleans the runtime
+   directory on service stop. Verify access using the real proxy identity and
+   denial using an unrelated identity. Test restart and reboot behavior, then
+   check owner, group and mode again.
+
+The recovery owner uses `cas-recovery.service` on an independent protected
+host. Place the encrypted records in its systemd state directory with mode 0700.
+Give its private TLS frontend the `cas-recovery-http` group. Verify the
+separate mTLS and bearer boundary and perform an off-host restore drill before
+enabling invoice admission.
+
+## Preserve existing ingress
+
+Build a reviewed manifest with the canonical domain, all legacy Lightning names
+including aliases and cached callback names, and a snapshot of the public
+legacy NIP-05 directory. Compare it against the running lg1 routes and the
+current public responses. A fixture is available at
+`tools/ingress/manifest.json`.
+
+```sh
+python3 deploy/ingress/render.py reviewed-manifest.json /path/to/stage/rendered
+psql -d cashu_address -f /path/to/stage/rendered/reserve-legacy.sql
+```
+
+Run the SQL as `cas_migrate`. The transaction reserves every allocatable legacy
+name and aborts if CAS already assigned one. Set `CAS_LEGACY_NIP05_FILE` to
+the rendered JSON, and set `CAS_PUBLIC_PAGES_ENABLED=yes` on the staged web
+unit to enable the merged directory. Record `manifest.sha256` in the handoff.
+
+Use the `http.conf` and generated `legacy-map.conf` at Nginx HTTP scope.
+Declare `cas_edge_origin` with the CAS edge Unix socket and
+`cas_legacy_origin` with the existing legacy transport. In the staging
+HTTPS vhost reconcile overlapping LNURL and NIP-05 locations with
+`server.conf`. Preserve any effective legacy headers and policy while
+moving its original targets to the named legacy locations. Leave unrelated
+site routes and mint proxies untouched. Inspect the patch against the actual
+site and run `nginx -t` before an explicitly approved reload.
+
+Exercise every legacy name and cached callback with its raw query, plus unknown
+names, oversized and valid zap requests, CAS callback HEAD, and NIP-05 with
+and without `name`. Keep CAS and legacy upstreams failure-isolated. Verify that
+the authorized edge route reaches CAS over the expected Unix socket. Exercise
+both a stopped CAS process and a stopped private mint path. Only the merged
+NIP-05 directory falls back during a CAS outage. Unknown payment names never
+fall through to the herd.
+
+## Pause and roll back
+
+Set `CAS_ADMISSION_PAUSE_FILE=/etc/cashu-address/pause-admission` on the
+claimant before startup. Create the file to stop new invoice admissions.
+The claimant can still return a previously stored, unexpired invoice for an
+exact zap retry. An already admitted request can finish. Workers continue
+polling for late settlement, issuing locked proofs and publishing. Keep the
+inbox and delivery available while pausing.
+
+For a staged ingress rollback, restore the saved legacy site include and test
+it before an approved reload. Keep the claimant and recovery lanes alive for
+existing invoices. Keep an approved CAS callback route reachable while
+already issued invoices drain. Confirm unpaid, paid, queued and issued counts
+against authoritative state. A binary rollback requires schema compatibility and
+a verified handoff of in-flight work. Restore drills use separate databases and
+credentials. Production recovery must preserve every committed financial
+operation and original proof set.
+
+## Evidence and remaining gates
+
+- `tools/ingress/test.sh` checks generated Nginx routes against two disposable
+  socket origins. It verifies raw query preservation, no CAS invoice on HEAD,
+  and continued legacy resolution during a CAS outage.
+- `tools/postgres/test.sh` checks migrations, legacy reservations, role
+  restrictions and application behavior using disposable PostgreSQL.
+- `tools/ingress/test-units.sh` validates systemd syntax with an existing
+  executable. The real unit manager, identities, boot ordering and egress
+  policy are verified on the intended hosts during staging.
+- The PostgreSQL roles and Nginx includes are templates for the operators'
+  effective configuration. Stage and verify actual role grants, lease
+  processing and proxy access using fixture credentials before enabling payment
+  features.

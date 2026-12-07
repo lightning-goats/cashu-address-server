@@ -1,0 +1,46 @@
+# Role for independent recovery host. Review the deployment gate before activation.
+[Unit]
+Description=Cashu Address Server Independent encrypted recovery journal
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=cas_recovery
+Group=cas-recovery-http
+EnvironmentFile=/etc/cashu-address/recovery.env
+ExecStart=/opt/cashu-address/current/cashu-address-server journal
+RuntimeDirectory=cas-recovery
+RuntimeDirectoryMode=0750
+StateDirectory=cas-recovery
+StateDirectoryMode=0700
+LoadCredential=journal-token:/etc/cashu-address/credentials/recovery/journal-token
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+Slice=cas.slice
+
+[Install]
+WantedBy=multi-user.target

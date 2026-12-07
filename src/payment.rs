@@ -165,6 +165,29 @@ impl PaymentStore {
         Ok(self)
     }
 
+    /// During an admission pause, return only a previously recorded invoice
+    /// for identical committed terms. No provider call is necessary.
+    pub async fn prior_invoice(
+        &self,
+        intent: &PaymentIntent<'_>,
+        now: u64,
+    ) -> Result<Option<String>, PaymentError> {
+        let Some(row) = self.find_existing(intent).await? else {
+            return Ok(None);
+        };
+        let stored = self.reopen(row, intent)?;
+        sqlx::query_scalar(
+            "SELECT invoice FROM personal_payment WHERE operation = $1 AND domain = $2
+              AND invoice_expires_at > $3 AND invoice IS NOT NULL",
+        )
+        .bind(stored.operation())
+        .bind(self.enrollment.domain())
+        .bind(i64::try_from(now).map_err(|_| PaymentError::Terms)?)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| PaymentError::Storage)
+    }
+
     pub async fn recipient(&self, name: &str) -> Result<secp256k1::XOnlyPublicKey, PaymentError> {
         let route = self
             .enrollment
