@@ -17,13 +17,14 @@ function toToken(frame, subscription, receiver, config) {
         if (type !== "EVENT" || id !== subscription || wrap?.kind !== 1059
             || !addressedTo(wrap, receiver.pubkey) || !verifyEvent(wrap)) return;
         const rumor = unwrapEvent(wrap, receiver.secret);
-        if (rumor.kind !== 14 || rumor.pubkey !== config.deliverySigner
+        const lightning = rumor.pubkey === config.deliverySigner;
+        if (rumor.kind !== 14 || (!lightning && !config.directCashu)
             || !addressedTo(rumor, receiver.pubkey) || rumor.id !== getEventHash(rumor)) return;
         const payment = JSON.parse(rumor.content);
         if (payment.id !== receiver.requestId || ![config.mint, config.mint + "/"].includes(payment.mint)
             || payment.unit !== "sat" || !Array.isArray(payment.proofs)
             || payment.proofs.length === 0 || payment.proofs.length > 64) return;
-        return {id: wrap.id, token: getEncodedTokenV3(payment)};
+        return {id: wrap.id, token: getEncodedTokenV3(payment), lightning};
     } catch {
         // Relay messages are untrusted and can contain encrypted payment data.
         return;
@@ -78,7 +79,7 @@ export function startAutomaticClaims(session, config, {canClaim, onChange, onSta
                 return;
             }
             try {
-                const result = await importToken(session, config, item.token, true, signal);
+                const result = await importToken(session, config, item.token, item.lightning, signal, true);
                 queue.delete(item.id);
                 seen.add(item.id);
                 if (seen.size > queueLimit * 2) seen.delete(seen.values().next().value);
@@ -91,8 +92,8 @@ export function startAutomaticClaims(session, config, {canClaim, onChange, onSta
                 if (signal.aborted) return;
                 item.failures++;
                 queue.delete(item.id);
-                if (item.failures < 3) queue.set(item.id, item);
-                else onStatus("A payment could not be claimed automatically. Check your Lightning payments.");
+                if (item.lightning && item.failures < 3) queue.set(item.id, item);
+                else if (item.lightning) onStatus("A payment could not be claimed automatically. Check your Lightning payments.");
                 runAfter(retryDelay);
                 return;
             }

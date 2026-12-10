@@ -70,7 +70,7 @@ async function loadRuntimeConfig(base) {
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         throw new Error();
     }
-    const {owner, relay, multipleAccounts, deliverySigner} = await response.json();
+    const {owner, relay, multipleAccounts, deliverySigner, directCashu} = await response.json();
     if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
         throw new Error();
     }
@@ -80,6 +80,7 @@ async function loadRuntimeConfig(base) {
     }
     return {...base, owner, relay: url.href,
         multipleAccounts: base.multipleAccounts && multipleAccounts === true,
+        directCashu: base.directCashu && directCashu === true && url.href === base.deliveryRelay,
         deliverySigner: url.href === base.deliveryRelay && typeof deliverySigner === "string"
             && /^[a-f0-9]{64}$/.test(deliverySigner) ? deliverySigner : undefined};
 }
@@ -104,7 +105,7 @@ function stopReceiving() {
 
 function startReceiving() {
     stopReceiving();
-    if (!session || !config.deliverySigner) return;
+    if (!session || !(config.deliverySigner || config.directCashu)) return;
     const active = session;
     const status = node("automatic-claim-status");
     status.hidden = false;

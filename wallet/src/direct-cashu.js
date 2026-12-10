@@ -76,3 +76,8 @@ export function sendDirectGift(event, relay) {
         });
     });
 }
+
+export function sameDirectRecipient(before, after) {
+    return after && before.address === after.address && before.requestId === after.requestId
+        && before.spendingKey === after.spendingKey && before.transportKey === after.transportKey;
+}

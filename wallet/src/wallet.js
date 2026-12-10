@@ -187,14 +187,14 @@ async function commitOutputs(session, box, state, wallet, proofs) {
     return {kind: "credited", sats: state.pending.amount};
 }
 
-export function importToken(session, config, encoded, receipt = false, automaticSignal) {
+export function importToken(session, config, encoded, receipt = false, automaticSignal, requireLocked = receipt) {
     return withWalletWriter(async () => {
         automaticSignal?.throwIfAborted();
         const {box, state} = await session.read();
         requireReconciled(state);
         if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
         const wallet = await openMint(config.mint);
-        const {token, locked} = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending, receipt);
+        const {token, locked} = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending, requireLocked);
         const ids = await fingerprints(token.proofs);
         if (new Set(ids).size !== ids.length) throw new Error("The token repeats an input proof.");
         const prior = ids.filter(id => state.imported.includes(id)).length;

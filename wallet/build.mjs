@@ -28,6 +28,7 @@ if (process.env.WALLET_DELIVERY_RELAY) {
         throw new Error("Set the approved delivery relay and its CAS signing public key.");
     }
     config.deliveryRelay = deliveryRelay.href;
+    config.directCashu = process.env.WALLET_DIRECT_CASHU === "yes";
     if (!runtime) config.deliverySigner = signer;
 }
 const addressOrigins = (process.env.WALLET_LIGHTNING_ADDRESS_ORIGINS ??
