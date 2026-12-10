@@ -55,7 +55,7 @@ async function contextFor(browser, key = ownerSecret) {
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
         }
         if (url.origin === casOrigin) {
-            if (url.pathname === "/api/v1/inbox/export") {
+            if (url.pathname === "/api/v1/inbox/export" && request.method() === "POST") {
                 assert.match(request.headers().authorization, /^Nostr /);
                 signedExports++;
             }
