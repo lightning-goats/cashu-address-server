@@ -6,6 +6,7 @@ from hashlib import sha256
 import sqlite3
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 from coincurve import PrivateKey
 
@@ -21,10 +22,16 @@ delivery_fence = os.environ.get("CAS_WALLET_TEST_DELIVERY_FENCE") == "yes"
 assert not delivery_fence or os.environ.get("CAS_WALLET_TEST_AUTOMATIC") == "yes"
 direct = os.environ.get("CAS_WALLET_TEST_DIRECT") == "yes"
 real_direct = os.environ.get("CAS_WALLET_TEST_DIRECT_REAL") == "yes"
+real_auto = os.environ.get("CAS_WALLET_TEST_AUTOMATIC_INBOX_REAL") == "yes"
+assert not (real_direct and real_auto)
 assert not real_direct or (direct and os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes")
-cas_origin = "https://lightning-goats.com" if real_direct else "https://addresses.example.com"
-wallet_origin = "https://wallet.lightning-goats.com" if real_direct else "https://wallet.fixture.test"
-runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault or direct or delivery_fence else None
+assert not real_auto or (os.environ.get("CAS_WALLET_TEST_AUTOMATIC_INBOX") == "yes"
+                         and os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes")
+canonical = real_direct or real_auto
+cas_origin = "https://lightning-goats.com" if canonical else "https://addresses.example.com"
+wallet_origin = "https://wallet.lightning-goats.com" if canonical else "https://wallet.fixture.test"
+runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault or direct or delivery_fence or real_auto else None
+
 def verify_delivery_fence(sql, boundary, root, adapter, executable, mint, owner):
     assert sql(f"""SELECT count(*) FROM personal_payment
                    WHERE delivery_admitted_at >= to_timestamp({boundary})""") == "1"
@@ -118,7 +125,14 @@ with ExitStack() as stack:
     edge_env = {}
     fixed_owner = PrivateKey(bytes([27])*32).public_key_xonly.format().hex()
 
+    auto_cutoff = int(time.time()) - 2
+
     def start_with_fixture_inbox(args, *pos, **kwargs):
+        if isinstance(args, list) and args in ([binary, "inbox"], [binary, "serve"]) and real_auto:
+            kwargs["env"] = {**kwargs["env"], "CAS_INBOX_AUTOMATIC_ENABLED": "yes",
+                "CAS_FIXED_FREE_OWNER": os.environ["CAS_WALLET_TEST_OWNER"],
+                "CAS_FIXED_FREE_ALIAS": "recipient",
+                "CAS_DELIVERY_NEW_SINCE_UNIX": str(auto_cutoff)}
         if isinstance(args, list) and args == [binary, "inbox"]:
             args = [inbox]
             kwargs["env"] = {**kwargs["env"], "CAS_FIXTURE_MINT_HTTP": mint["wallet_upstream"]}
