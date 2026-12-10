@@ -35,7 +35,10 @@ for the wallet origin. Set `WALLET_MULTIPLE_ACCOUNTS=yes` to allow switching
 local vaults with the browser signer. That setting does not change CAS
 enrollment, admission or inbox ownership. With `WALLET_RUNTIME_CONFIG=yes`,
 serve the pinned build's owner and relay as same-origin no-store JSON instead
-of embedding them in the bundle. Keep an older wallet build as a rollback for
+of embedding them in the bundle. In that mode the bundle also requires
+`multipleAccounts: true` in the same-origin configuration before it offers
+local account selection. The default runtime policy remains owner-pinned.
+Keep an older wallet build as a rollback for
 legacy single-account data. Account-scoped vaults created by the successor
 require the successor or an encrypted backup restore.
 

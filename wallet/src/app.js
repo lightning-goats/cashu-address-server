@@ -28,7 +28,7 @@ async function loadRuntimeConfig(base) {
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         throw new Error();
     }
-    const {owner, relay} = await response.json();
+    const {owner, relay, multipleAccounts} = await response.json();
     if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
         throw new Error();
     }
@@ -36,7 +36,8 @@ async function loadRuntimeConfig(base) {
     if (url.protocol !== "wss:" || !url.hostname || url.username || url.password || url.hash || url.search || url.port) {
         throw new Error();
     }
-    return {...base, owner, relay: url.href};
+    return {...base, owner, relay: url.href,
+        multipleAccounts: base.multipleAccounts && multipleAccounts === true};
 }
 
 const baseConfig = __WALLET_RUNTIME_CONFIG__
