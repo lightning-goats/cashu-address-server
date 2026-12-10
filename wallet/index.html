@@ -250,7 +250,11 @@
                         <p>Anyone with this token can spend it.</p>
                         <label for="handoff-token">Bearer Cashu token</label>
                         <textarea id="handoff-token" rows="3" readonly spellcheck="false"></textarea>
-                        <button id="copy-token" type="button">Copy bearer token</button>
+                        <div class="actions">
+                            <button id="copy-token" type="button">Copy bearer token</button>
+                            <button id="show-token-qr" class="secondary" type="button" aria-expanded="false" aria-controls="token-qr">Show Cashu QR</button>
+                        </div>
+                        <canvas id="token-qr" class="payment-qr" role="img" aria-label="Bearer Cashu token QR" hidden></canvas>
                     </div>
                 </div>
             </section>

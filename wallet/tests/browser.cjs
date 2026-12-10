@@ -456,7 +456,10 @@ async function qrImage(page, text) {
 }
 
 async function scanPayment(page, text) {
-    const image = await qrImage(page, text);
+    await scanQrFrame(page, (await qrImage(page, text)).buffer);
+}
+
+async function scanQrFrame(page, image) {
     await page.evaluate(bytes => {
         Object.defineProperty(navigator.mediaDevices, "getUserMedia", {configurable:true, value:async options => {
             if (options.audio || options.video.facingMode.ideal !== "environment") throw new Error("Unexpected camera request");
@@ -478,7 +481,7 @@ async function scanPayment(page, text) {
             }, 80);
             return stream;
         }});
-    }, [...image.buffer]);
+    }, [...image]);
     await page.getByRole("button", {name:"Scan QR",exact:true}).click();
     await page.waitForFunction(() => window.fixtureCamera?.readyState === "ended" && !document.querySelector("#scan-dialog").open);
 }
@@ -721,9 +724,17 @@ async function sendInBrowser(browser, context, wallet) {
     const recipient = await contextFor(browser, multipleAccounts ? Array(32).fill(28) : ownerSecret, true);
     const receiver = await recipient.newPage();
     await openWallet(receiver,false);
-    await expand(receiver,"#manual-claim");
-    await receiver.getByLabel("Read token from a QR image").setInputFiles(await qrImage(receiver,token));
-    await receiver.getByRole("status").filter({hasText:"QR read"}).waitFor();
+    if (cameraPayments) {
+        await page.getByRole("button",{name:"Show Cashu QR"}).click();
+        const qr = await page.getByRole("img",{name:"Bearer Cashu token QR"}).screenshot();
+        await scanQrFrame(receiver, qr);
+        assert.equal(await receiver.getByLabel("Cashu token",{exact:true}).inputValue(),token);
+        console.log("Camera detected the sending wallet’s bearer QR and opened Cashu import.");
+    } else {
+        await expand(receiver,"#manual-claim");
+        await receiver.getByLabel("Read token from a QR image").setInputFiles(await qrImage(receiver,token));
+        await receiver.getByRole("status").filter({hasText:"QR read"}).waitFor();
+    }
     assert.equal(await receiver.locator("#balance").textContent(),"0");
     await receiver.getByRole("button",{name:"Import token"}).click();
     await receiver.getByRole("status").filter({hasText:"Credited 1 sats"}).waitFor();
@@ -943,7 +954,7 @@ async function directInBrowser(browser, relay, sender) {
         await waitForFile("issuance-ready");
         let token;
         let gifts;
-        if (integratedReceive && !automatic && !automaticInbox && !cameraPayments) {
+        if (integratedReceive && !automatic && !automaticInbox) {
             await wallet.getByRole("button",{name:"Load Lightning payments"}).click();
             await wallet.getByText("Ecash issued",{exact:false}).waitFor();
             const exported = wallet.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export" && response.request().method()==="POST");
@@ -976,11 +987,6 @@ async function directInBrowser(browser, relay, sender) {
             } else if (automaticInbox) {
                 if (productionAssets) await wallet.getByText("Automatic claiming is connected.").waitFor();
                 fallbackToken = token;
-            } else if (cameraPayments) {
-                const {getDecodedToken, getEncodedTokenV4} = await import("@cashu/cashu-ts");
-                await scanPayment(wallet, getEncodedTokenV4(getDecodedToken(token)));
-                await wallet.getByRole("button", {name:"Import token",exact:true}).click();
-                console.log("Camera detected an ecash token and opened the Cashu import.");
             } else {
                 await paste(wallet,token);
             }

@@ -2,7 +2,7 @@ import qrcode from "../../web/vendor/qrcode.js";
 import jsQR from "../../web/vendor/jsQR.js";
 
 export function drawQr(canvas, text) {
-    const code = qrcode(0, "M");
+    const code = qrcode(0, text.length > 2000 ? "L" : "M");
     code.addData(text);
     code.make();
     const modules = code.getModuleCount();

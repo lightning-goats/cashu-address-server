@@ -193,6 +193,7 @@ async function render() {
         node("restore").hidden = exists;
         node("request").value = "";
         clearReceiveQr();
+        clearTokenQr();
         node("token").value = "";
         node("passphrase").value = "";
         resetAddress();
@@ -258,6 +259,7 @@ async function render() {
     node("direct-deliveries").hidden = Boolean(state.restoreCheck || !transfers.length);
     node("handoff-token").value = "";
     node("handoff-result").hidden = true;
+    clearTokenQr();
     showSpendReview();
     showDirectReview();
     showSendReview();
@@ -965,17 +967,43 @@ for (const [button,retry] of [["send-check",false],["send-retry",true]]) {
 node("handoff-list").onchange = () => {
     node("handoff-token").value = "";
     node("handoff-result").hidden = true;
+    clearTokenQr();
 };
 
 node("show-token").onclick = () => action(async () => {
     node("handoff-result").hidden = true;
     node("handoff-token").value = "";
+    clearTokenQr();
     try {
         node("handoff-token").value = await readCashuHandoff(session,config,node("handoff-list").value);
     } catch {
         throw new PublicError("The saved token could not be confirmed unspent.");
     }
     node("handoff-result").hidden = false;
+});
+
+function clearTokenQr() {
+    const canvas = node("token-qr");
+    canvas.hidden = true;
+    canvas.width = canvas.height = 0;
+    node("show-token-qr").setAttribute("aria-expanded", "false");
+    node("show-token-qr").textContent = "Show Cashu QR";
+}
+
+node("show-token-qr").onclick = () => action(async () => {
+    const canvas = node("token-qr");
+    if (!canvas.hidden) {
+        clearTokenQr();
+        return;
+    }
+    let token;
+    try { token = await readCashuHandoff(session, config, node("handoff-list").value); }
+    catch { throw new PublicError("The saved token could not be confirmed unspent."); }
+    try { drawQr(canvas, token); }
+    catch { throw new PublicError("This token is too large for one QR code. Copy it instead."); }
+    canvas.hidden = false;
+    node("show-token-qr").setAttribute("aria-expanded", "true");
+    node("show-token-qr").textContent = "Hide Cashu QR";
 });
 
 node("copy-token").onclick = () => action(async () => {
