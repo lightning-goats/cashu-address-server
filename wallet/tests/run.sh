@@ -51,16 +51,23 @@ fi
 recipient=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(28)))')
 canonical=${CAS_WALLET_TEST_DIRECT_REAL:-no}
 if [[ "${CAS_WALLET_TEST_AUTOMATIC_INBOX_REAL:-no}" == yes ]]; then canonical=yes; fi
-WALLET_FIXTURE=yes WALLET_FIXTURE_CANONICAL="$canonical" WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
-    WALLET_DELIVERY_RELAY="$delivery_relay" WALLET_DELIVERY_SIGNER_PUBKEY="$delivery_signer" \
-    WALLET_MULTIPLE_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
-    WALLET_DIRECT_CASHU="${CAS_WALLET_TEST_DIRECT:-no}" WALLET_AUTOMATIC_INBOX="${CAS_WALLET_TEST_AUTOMATIC_INBOX:-no}" \
-    WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
+release_dist=${CAS_WALLET_TEST_RELEASE_DIST:-}
+if [[ -n "$release_dist" ]]; then
+    [[ "${CAS_WALLET_TEST_AUTOMATIC_INBOX_REAL:-no}" == yes ]]
+    dist=$(realpath "$release_dist")
+else
+    dist="$project/wallet/dist-fixture"
+    WALLET_FIXTURE=yes WALLET_FIXTURE_CANONICAL="$canonical" WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
+        WALLET_DELIVERY_RELAY="$delivery_relay" WALLET_DELIVERY_SIGNER_PUBKEY="$delivery_signer" \
+        WALLET_MULTIPLE_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
+        WALLET_DIRECT_CASHU="${CAS_WALLET_TEST_DIRECT:-no}" WALLET_AUTOMATIC_INBOX="${CAS_WALLET_TEST_AUTOMATIC_INBOX:-no}" \
+        WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
+fi
 env -i PATH="$PATH" \
     PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
     PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
     CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
-    CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
+    CAS_WALLET_TEST_DIST="$dist" CAS_WALLET_TEST_RELEASE_DIST="$release_dist" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
     CAS_WALLET_TEST_DIRECT="${CAS_WALLET_TEST_DIRECT:-no}" \

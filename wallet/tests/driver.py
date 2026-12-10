@@ -30,6 +30,8 @@ assert not real_auto or (os.environ.get("CAS_WALLET_TEST_AUTOMATIC_INBOX") == "y
 canonical = real_direct or real_auto
 cas_origin = "https://lightning-goats.com" if canonical else "https://addresses.example.com"
 wallet_origin = "https://wallet.lightning-goats.com" if canonical else "https://wallet.fixture.test"
+production_assets = bool(os.environ.get("CAS_WALLET_TEST_RELEASE_DIST"))
+mint_origin = "https://mint.lightning-goats.com" if production_assets else "https://mint.example.com"
 runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault or direct or delivery_fence or real_auto else None
 
 def verify_delivery_fence(sql, boundary, root, adapter, executable, mint, owner):
@@ -148,7 +150,7 @@ with ExitStack() as stack:
 
     with patch("subprocess.Popen", side_effect=start_with_fixture_inbox):
         processes = start_cas(stack, binary, pg, adapter, mint,
-                             edge, cas_origin, "https://mint.example.com",
+                             edge, cas_origin, mint_origin,
                              "wss://relay.example.com", None, True)
     def sql(query):
         return subprocess.check_output([

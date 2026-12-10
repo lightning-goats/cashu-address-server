@@ -13,7 +13,9 @@ const realAutomaticInbox = process.env.CAS_WALLET_TEST_AUTOMATIC_INBOX_REAL === 
 const canonicalFixture = realDirectLookup || realAutomaticInbox;
 const walletOrigin = canonicalFixture ? "https://wallet.lightning-goats.com" : "https://wallet.fixture.test";
 const casOrigin = canonicalFixture ? "https://lightning-goats.com" : "https://addresses.example.com";
-const mintOrigin = "https://mint.example.com";
+const productionAssets = Boolean(process.env.CAS_WALLET_TEST_RELEASE_DIST);
+const mintOrigin = productionAssets ? "https://mint.lightning-goats.com" : "https://mint.example.com";
+const relay = productionAssets ? "wss://nos.lol/" : "wss://relay.example.com/";
 const nostr = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
 const assets = process.env.CAS_WALLET_TEST_DIST;
 const ownerSecret = Array(32).fill(27);
@@ -137,6 +139,9 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin === walletOrigin) {
+            if (productionAssets && url.pathname === "/wallet-config.json") {
+                return route.fulfill({json:{owner:process.env.CAS_WALLET_TEST_OWNER, relay, automaticInbox:true}});
+            }
             const files = {"/": ["index.html", "text/html"], "/wallet.js": ["wallet.js","text/javascript"],
                 "/wallet.css":["wallet.css", "text/css"], "/wallet-icon-192.png":["wallet-icon-192.png", "image/png"]};
             const asset = files[url.pathname];
@@ -297,7 +302,7 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
 async function interceptDelivery(context) {
     const {verifyEvent} = await import("nostr-tools/pure");
     const clients = new Map();
-    await context.routeWebSocket("wss://relay.example.com/", route => {
+    await context.routeWebSocket(relay, route => {
         const challenge = randomBytes(24).toString("hex");
         let recipient;
         let authenticated = false;
@@ -312,7 +317,7 @@ async function interceptDelivery(context) {
                 assert.equal(verifyEvent(event), true);
                 assert.equal(event.kind, 22242);
                 assert.equal(event.pubkey, recipient);
-                assert.deepEqual(event.tags, [["relay","wss://relay.example.com/"],["challenge",challenge]]);
+                assert.deepEqual(event.tags, [["relay",relay],["challenge",challenge]]);
                 assert.equal(event.content, "");
                 authenticated = true;
                 route.send(JSON.stringify(["OK","unrelated",true,""]));
@@ -346,7 +351,7 @@ function interceptDirectRelay() {
     const subscribers = new Map();
     const published = [];
     async function attach(context) {
-        await context.routeWebSocket("wss://relay.example.com/", route => {
+        await context.routeWebSocket(relay, route => {
             route.onClose(() => subscribers.delete(route));
             route.onMessage(raw => {
                 const [verb, ...fields] = JSON.parse(raw);
