@@ -15,8 +15,12 @@ from mint_acceptance import invoice
 root, support, binary, inbox = map(Path, sys.argv[1:])
 pg = Path("/usr/lib/postgresql/18/bin")
 melt_fault = os.environ.get("CAS_WALLET_TEST_MELT_FAULT")
+expiry_test = os.environ.get("CAS_WALLET_TEST_EXPIRY") == "yes"
 runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault else None
 with ExitStack() as stack:
+    if expiry_test:
+        assert melt_fault == "before" and runtime
+        stack.enter_context(patch.dict(os.environ, {"MELT_QUOTE_TTL": "15"}))
     adapter, mint = stack.enter_context(fixture(support, binary, 0, issuer_runtime=runtime, wallet_spend=bool(melt_fault)))
     if melt_fault:
         metadata = json.dumps([["text/plain","Disposable browser recipient"]], separators=(",",":"))
@@ -62,15 +66,15 @@ with ExitStack() as stack:
     adapter.settlement_requests.put_nowait(1)
     wait_for(lambda: snapshot() == "1:1:1", processes, "one CAS-issued paid invoice", 45)
     (root / "issuance-ready").touch(exist_ok=False)
-    if melt_fault:
+    if melt_fault and not expiry_test:
         wait_for((root / "settle-melt").is_file, processes, "browser observed a durable pending melt", 90)
         assert adapter.reserve.pay_attempts == 1
         adapter.reserve.complete_sends = True
         (root / "melt-ready").touch(exist_ok=False)
     assert child.wait(timeout=60) == 0
     assert snapshot() == "1:1:1"
-    assert adapter.reserve.pay_attempts == (1 if melt_fault else 0)
-    if melt_fault:
+    assert adapter.reserve.pay_attempts == (1 if melt_fault and not expiry_test else 0)
+    if melt_fault and not expiry_test:
         database = adapter.root / "mint/db/mint.sqlite3"
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             db.execute("PRAGMA query_only=ON")
@@ -80,4 +84,9 @@ with ExitStack() as stack:
             assert db.execute("SELECT count(*) FROM proofs_pending WHERE melt_quote=?", (quote[0],)).fetchone() == (0,)
             assert db.execute("SELECT sum(amount) FROM promises WHERE melt_quote=? AND c_ IS NOT NULL", (quote[0],)).fetchone() == (4,)
         print("Issuer spent 14 sats of original wallet inputs, debited 8 plus 1 Lightning fee, and signed 4 sats change.")
+    if expiry_test:
+        with sqlite3.connect((adapter.root / "mint/db/mint.sqlite3").as_uri() + "?mode=ro", uri=True) as db:
+            assert db.execute("SELECT state, count(*) FROM melt_quotes GROUP BY state").fetchall() == [("UNPAID", 1)]
+            assert db.execute("SELECT count(*) FROM proofs_pending").fetchone() == (0,)
+        print("Exact issuer retained one unpaid quote with zero pending proofs and zero reserve payment attempts.")
     print("CAS fixture state 1:0:0 -> 1:1:1. Synthetic outgoing payments:", adapter.reserve.pay_attempts)

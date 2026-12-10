@@ -31,6 +31,9 @@ assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
 const meltFault = process.env.CAS_WALLET_TEST_MELT_FAULT;
 assert(!meltFault || ["before", "after"].includes(meltFault));
+const expiryTest = process.env.CAS_WALLET_TEST_EXPIRY === "yes";
+let expiryReply;
+let expiryReads = 0;
 let meltRequests = 0;
 let meltQuotes = 0;
 let acceptedMelts = 0;
@@ -145,6 +148,34 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
                 headers:body ? {"content-type":"application/json"} : {},
             });
             const data = Buffer.from(await result.arrayBuffer());
+            if (expiryReply) {
+                if (/^\/v1\/melt\/quote\/bolt11\//.test(url.pathname)) {
+                    expiryReads++;
+                    const quote = JSON.parse(data);
+                    const issuerTime = Date.parse(result.headers.get("x-fixture-origin-date")) / 1000;
+                    assert(Number.isSafeInteger(issuerTime));
+                    assert.equal(quote.state,"UNPAID");
+                    cors["cache-control"] = expiryReply === "cacheable" ? "public" : "no-store";
+                    if (expiryReply !== "unexposed") cors["access-control-expose-headers"] = "X-Cashu-Issuer-Time";
+                    if (expiryReply !== "missing") {
+                        cors["x-cashu-issuer-time"] = String(expiryReply === "early" ? quote.expiry : issuerTime);
+                    }
+                    if (expiryReply === "wrong-quote") quote.quote = "00000000-0000-0000-0000-000000000000";
+                    if (expiryReply === "pending-quote") quote.state = "PENDING";
+                    return route.fulfill({status:result.status,headers:cors,json:quote});
+                }
+                if (url.pathname === "/v1/checkstate" && ["partial","wrong-y","pending-input"].includes(expiryReply)) {
+                    const reply = JSON.parse(data);
+                    assert(reply.states.length > 0);
+                    if (expiryReply === "partial") reply.states.pop();
+                    if (expiryReply === "wrong-y") reply.states[0].Y = "02" + "00".repeat(32);
+                    if (expiryReply === "pending-input") reply.states[0].state = "PENDING";
+                    return route.fulfill({headers:cors,json:reply});
+                }
+                if (url.pathname === "/v1/restore" && expiryReply === "nonempty-restore") {
+                    return route.fulfill({headers:cors,json:{outputs:[],signatures:[{}]}});
+                }
+            }
             if (url.pathname === "/v1/swap" && result.ok && sendPhase && !recipient) {
                 acceptedSends++;
                 if (meltFault === "after" && acceptedSends === 1) return route.abort("failed");
@@ -331,6 +362,66 @@ async function restoreBackup(browser, path) {
     await page.getByText("Backup restored. Resolve any pending operation").waitFor();
     assert.equal(await page.locator("#balance").textContent(),"0");
     return {context,page};
+}
+
+async function releaseInBrowser(wallet) {
+    await wallet.getByLabel("BOLT11 invoice").fill(fs.readFileSync(root+"/spend-invoice","utf8"));
+    await wallet.getByRole("button",{name:"Review payment"}).click();
+    await wallet.getByRole("button",{name:"Confirm payment"}).click();
+    await wallet.getByRole("status").filter({hasText:"Lightning payment pending"}).waitFor();
+    assert.equal(meltRequests,1);
+    assert.equal(acceptedMelts,0);
+    assert.equal(await wallet.locator("#balance").textContent(),"0");
+    const saved = fs.readFileSync(await downloadBackup(wallet));
+    const selectRelease = () => wallet.getByText("Release proofs from an expired unpaid payment",{exact:true}).click();
+    const release = () => wallet.getByRole("button",{name:"Verify expiry and release proofs"}).click();
+    await selectRelease();
+    expiryReply = "missing";
+    await release();
+    await wallet.getByRole("status").filter({hasText:"Confirm all other wallet copies"}).waitFor();
+    assert.equal(expiryReads,0);
+    await selectRelease();
+
+    const {quote} = JSON.parse(firstMelt);
+    // The page is deliberately wrong about time. Wait for expiry according to
+    // Date from exact 7994 on its loopback quote route, never the page clock.
+    await wallet.clock.setFixedTime(new Date(Date.now()+86400000));
+    const url = new URL("/v1/melt/quote/bolt11/"+quote,mintUpstream);
+    const deadline = Date.now()+22000;
+    for (;;) {
+        const response = await fetch(url);
+        const status = await response.json();
+        assert.equal(status.state,"UNPAID");
+        const issuerTime = Date.parse(response.headers.get("x-fixture-origin-date")) / 1000;
+        assert(Number.isSafeInteger(issuerTime) && status.expiry - issuerTime <= 15, "Fixture quote TTL or issuer clock is wrong");
+        if (issuerTime > status.expiry) break;
+        assert(Date.now()<deadline, "Issuer did not observe expiry within the fixture window");
+        await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    for (const mode of ["missing","unexposed","early","cacheable","wrong-quote","pending-quote",
+        "partial","wrong-y","pending-input","nonempty-restore"]) {
+        expiryReply = mode;
+        await selectRelease();
+        await wallet.getByLabel("I stopped payment retries").check();
+        await release();
+        await wallet.getByRole("status").filter({hasText:"Proofs remain reserved"}).waitFor();
+        assert.equal(await wallet.locator("#balance").textContent(),"0");
+        assert(saved.equals(fs.readFileSync(await downloadBackup(wallet))), "Vault changed during " + mode);
+    }
+    expiryReply = "valid";
+    await selectRelease();
+    await wallet.getByLabel("I stopped payment retries").check();
+    await release();
+    await wallet.getByRole("status").filter({hasText:"Expired payment cleared"}).waitFor();
+    assert.equal(await wallet.locator("#balance").textContent(),"14");
+    await openWallet(wallet,true);
+    assert.equal(await wallet.locator("#balance").textContent(),"14");
+    assert(await wallet.getByRole("button",{name:"Check pending payment"}).isHidden());
+    assert.equal(meltRequests,1);
+    assert.equal(meltQuotes,1);
+    console.log(JSON.stringify({expired_unpaid_release:true,unsigned_time_or_failed_checks_held:10,
+        quiescence_required:true,vault_bytes_unchanged_on_denial:true,balance_after_reload:14,
+        accepted_melts:acceptedMelts,replacement_quotes:0}));
 }
 
 async function sendInBrowser(browser, context, wallet) {
@@ -565,7 +656,12 @@ async function sendInBrowser(browser, context, wallet) {
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,
             net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));
-        if (meltFault) {
+        if (expiryTest) {
+            await restored.close();
+            await secondTab.close();
+            await cas.close();
+            await releaseInBrowser(wallet);
+        } else if (meltFault) {
             await spendInBrowser(wallet,secondTab);
             await sendInBrowser(browser,context,wallet);
         }

@@ -69,6 +69,9 @@ class WalletMint(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         self.send_response(response.status_code)
+        if os.environ.get("CAS_WALLET_TEST_EXPIRY") == "yes" and self.path.startswith("/v1/melt/quote/bolt11/"):
+            assert "X-Cashu-Issuer-Time" not in response.headers
+            self.send_header("X-Fixture-Origin-Date", response.headers["date"])
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response.content)))
         self.end_headers()

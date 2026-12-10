@@ -4,14 +4,15 @@ import {casClient, CasError} from "./cas.js";
 import {drawQr, readQr} from "./qr.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, reconcileRestored, recoverPending} from "./wallet.js";
-import {confirmSpend, recoverSpend, reviewSpend, SpendError} from "./spend.js";
+import {confirmSpend, recoverSpend, releaseExpiredSpend, reviewSpend, SpendError} from "./spend.js";
 import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} from "./cashu-send.js";
 import {resolveLightningAddress} from "./lightning-address.js";
 
 const node = id => document.getElementById(id);
-const controls = [...document.querySelectorAll("button, select")];
+const controls = [...document.querySelectorAll("button, select, #spend-quiescent")];
 let session;
 let spendReview;
+let spendRelease;
 let sendReview;
 let busy = false;
 let enrollmentRequest;
@@ -87,11 +88,12 @@ async function render() {
         node("activity-list").replaceChildren();
         for (const id of ["invoice", "address", "address-amount", "send-amount", "handoff-token"]) node(id).value = "";
         spendReview = undefined;
+        spendRelease = undefined;
         sendReview = undefined;
         node("access").hidden = !config.owner;
         return;
     }
-    const {state} = await session.read();
+    const {box, state} = await session.read();
     const melt = state.pending?.kind === "melt";
     const send = state.pending?.kind === "send";
     const inputs = melt ? state.pending.payload.inputs : send ? state.pending.inputs : [];
@@ -112,6 +114,9 @@ async function render() {
     node("spend-form").hidden = blocked;
     node("spend-pending").hidden = !melt;
     node("spend-retry").hidden = true;
+    node("spend-quiescent").checked = false;
+    node("spend-release-options").open = false;
+    spendRelease = melt ? {vaultId:box.id, revision:box.revision, quote:state.pending.quote.quote} : undefined;
     node("restore-proof-check").hidden = !state.restoreCheck;
     node("check-restored-proofs").hidden = Boolean(state.pending);
     node("cashu-send-form").hidden = blocked;
@@ -501,6 +506,19 @@ for (const [button, retry] of [["spend-check", false], ["spend-retry", true]]) {
         showSpendResult(result);
     });
 }
+
+node("spend-release").onclick = () => action(async () => {
+    if (!spendRelease || !node("spend-quiescent").checked) {
+        notice("Confirm all other wallet copies and payment retries have stopped.");
+        return;
+    }
+    const result = await releaseExpiredSpend(session, config, {...spendRelease, quiescent:true});
+    await render();
+    if (result.kind === "released") notice("Expired payment cleared. Its proofs remain in the wallet.");
+    else if (result.kind === "expiry-unverified") {
+        notice("The mint did not confirm expiry for this exact unpaid quote. Proofs remain reserved.");
+    } else notice("The release checks did not pass. Proofs remain reserved.");
+});
 
 node("check-restored-proofs").onclick = () => action(async () => {
     const result = await reconcileRestored(session, config);

@@ -173,3 +173,44 @@ Use `CAS_WALLET_TEST_RECEIVE=yes` and `CAS_WALLET_TEST_ACCOUNTS=yes` to
 exercise integrated receipt and account selection. Set
 `CAS_WALLET_TEST_MOBILE=yes` for the narrow mobile viewport and
 `CAS_WALLET_TEST_SCREENSHOTS` to a local output directory for redacted screens.
+
+## Clearing an expired unpaid payment
+
+The operator must stop payment retries and close other tabs and restored
+copies before confirming release. The wallet rechecks the same vault revision
+under the writer lock. It matches the pinned mint, the saved quote and invoice,
+and the exact inputs. It clears only the local pending marker after the mint
+confirms every original input is unspent and restores no signatures or outputs
+for the saved blanks. A restored vault still needs its normal proof check.
+
+The quote status GET must return `Cache-Control: no-store` and
+`X-Cashu-Issuer-Time: <Unix seconds>`. The issuer must set that value using the
+same clock it uses to reject expired melts. Ingress must preserve the value,
+prevent caching of the response, and expose the header to the approved wallet
+origin through `Access-Control-Expose-Headers`. A browser clock or a proxy
+`Date` header is insufficient. Exact issuer 7994 retains expired unpaid quotes
+but does not emit this header. Reservations therefore stay held on the
+existing deployment until the issuer and CORS contract is provided. The
+dependent change is on the exact melt quote status route.
+
+LG1's read-only probe found `Date` on the current public unknown-quote
+response without `Access-Control-Expose-Headers`. Both melt POST preflights
+accepted JSON headers with credentials omitted. Browser visibility of
+`Date` on a successful quote GET remains unverified. Treat it as unreadable
+on today's ingress and keep reservations held.
+
+A staging variant may use `Date` from the pinned mint only if the successful
+`GET /v1/melt/quote/bolt11/{quote}` response explicitly exposes `Date` to the
+approved wallet origin. The value must come from the issuer clock that
+enforces melt expiry. Verify that the proxy preserves it without substituting
+its own time or serving a cached response. Verify the header from the browser
+on a successful disposable quote with credentials omitted, including that
+missing or unexposed `Date` keeps the reservation held. The current wallet
+continues to require `X-Cashu-Issuer-Time`.
+
+Run the disposable browser expiry check with the exact issuer archive and
+`CAS_WALLET_TEST_MELT_FAULT=before CAS_WALLET_TEST_EXPIRY=yes`. The fixture
+drops the first melt request before it reaches the issuer. Its loopback
+transport maps the exact issuer's response time to the proposed header for
+the positive case. It also exercises the current missing-header case and
+checks that each denied release leaves the encrypted vault byte-identical.

@@ -137,6 +137,12 @@
                         <button id="spend-check" type="button">Check pending payment</button>
                         <button id="spend-retry" type="button" class="secondary" hidden>Retry saved payment</button>
                     </div>
+                    <details id="spend-release-options">
+                        <summary>Release proofs from an expired unpaid payment</summary>
+                        <label><input id="spend-quiescent" type="checkbox">
+                            I stopped payment retries and closed other wallet tabs and copies.</label>
+                        <button id="spend-release" type="button" class="secondary">Verify expiry and release proofs</button>
+                    </details>
                 </div>
             </section>
             <section class="panel">
