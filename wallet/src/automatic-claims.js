@@ -1,6 +1,6 @@
 import {getEncodedTokenV3} from "@cashu/cashu-ts";
 import {unwrapEvent} from "nostr-tools/nip59";
-import {getEventHash, getPublicKey, verifyEvent} from "nostr-tools/pure";
+import {finalizeEvent, getEventHash, getPublicKey, verifyEvent} from "nostr-tools/pure";
 import {importToken, lockedProofsTo, publicKey, recoverPending} from "./wallet.js";
 
 const queueLimit = 100;
@@ -10,12 +10,9 @@ function addressedTo(event, recipient) {
     return Array.isArray(event.tags) && event.tags.some(tag => tag[0] === "p" && tag[1] === recipient);
 }
 
-function toToken(frame, subscription, receiver, config) {
-    if (typeof frame !== "string" || frame.length > 128 * 1024) return;
+function toToken(wrap, receiver, config) {
     try {
-        const [type, id, wrap] = JSON.parse(frame);
-        if (type !== "EVENT" || id !== subscription || wrap?.kind !== 1059
-            || !addressedTo(wrap, receiver.pubkey) || !verifyEvent(wrap)) return;
+        if (wrap?.kind !== 1059 || !addressedTo(wrap, receiver.pubkey) || !verifyEvent(wrap)) return;
         const rumor = unwrapEvent(wrap, receiver.secret);
         const lightning = rumor.pubkey === config.deliverySigner;
         if (rumor.kind !== 14 || (!lightning && !config.directCashu)
@@ -108,31 +105,82 @@ export function startAutomaticClaims(session, config, {canClaim, onChange, onSta
 
     function connect(receiver) {
         if (signal.aborted) return;
-        const subscription = crypto.randomUUID();
         const connection = new WebSocket(config.deliveryRelay);
         socket = connection;
-        const connectTimeout = setTimeout(() => {
-            if (connection.readyState === WebSocket.CONNECTING) connection.close();
-        }, 12000);
-        connection.addEventListener("open", () => {
-            clearTimeout(connectTimeout);
-            if (signal.aborted) return;
+        let subscription;
+        let lastChallenge;
+        let authId;
+        let challenges = 0;
+        let deadline;
+        function expectResponse() {
+            clearTimeout(deadline);
+            deadline = setTimeout(() => connection.close(), 12000);
+        }
+        expectResponse();
+
+        function subscribe() {
+            if (subscription) connection.send(JSON.stringify(["CLOSE", subscription]));
+            subscription = crypto.randomUUID();
             connection.send(JSON.stringify(["REQ", subscription, {
                 kinds: [1059], "#p": [receiver.pubkey], limit: queueLimit,
             }]));
+            expectResponse();
+        }
+        function connected() {
+            clearTimeout(deadline);
+            delay = 1000;
             onStatus("Automatic claiming is connected.");
+        }
+        connection.addEventListener("open", () => {
+            if (!signal.aborted) subscribe();
         });
         connection.addEventListener("message", ({data}) => {
-            if (signal.aborted || socket !== connection) return;
-            if (data === JSON.stringify(["EOSE", subscription])) delay = 1000;
-            const item = toToken(data, subscription, receiver, config);
+            if (signal.aborted || socket !== connection || typeof data !== "string"
+                || data.length > 128 * 1024) return;
+            let frame;
+            try { frame = JSON.parse(data); } catch { return; }
+            if (!Array.isArray(frame)) return;
+            const [verb, id, value] = frame;
+            if (verb === "AUTH") {
+                const challenge = id;
+                if (typeof challenge !== "string" || !challenge.length || challenge.length > 1024
+                    || challenge === lastChallenge || challenges >= 3) return;
+                challenges++;
+                lastChallenge = challenge;
+                // Authenticate the recipient's dedicated relay identity only.
+                const event = finalizeEvent({
+                    kind: 22242, created_at: Math.floor(Date.now() / 1000), content: "",
+                    tags: [["relay", config.deliveryRelay], ["challenge", challenge]],
+                }, receiver.secret);
+                authId = event.id;
+                connection.send(JSON.stringify(["AUTH", event]));
+                expectResponse();
+                return;
+            }
+            if (verb === "OK" && authId && id === authId) {
+                authId = undefined;
+                if (value === true) subscribe();
+                else connection.close();
+                return;
+            }
+            if (id !== subscription) return;
+            if (verb === "CLOSED") {
+                if (typeof value === "string" && value.startsWith("auth-required:")) {
+                    onStatus("Waiting for the relay to authorize automatic claims.");
+                    expectResponse();
+                } else connection.close();
+                return;
+            }
+            if (verb === "EOSE" && !authId) connected();
+            if (verb !== "EVENT") return;
+            const item = toToken(value, receiver, config);
             if (item && !seen.has(item.id) && !queue.has(item.id) && queue.size < queueLimit) {
                 queue.set(item.id, {...item, failures: 0});
                 runAfter();
             }
         });
         connection.addEventListener("close", () => {
-            clearTimeout(connectTimeout);
+            clearTimeout(deadline);
             if (signal.aborted || socket !== connection) return;
             onStatus("Automatic claiming is reconnecting.");
             reconnect = setTimeout(() => connect(receiver), delay);

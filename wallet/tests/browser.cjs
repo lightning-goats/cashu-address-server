@@ -231,13 +231,40 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
 }
 
 async function interceptDelivery(context) {
+    const {verifyEvent} = await import("nostr-tools/pure");
     const clients = new Map();
     await context.routeWebSocket("wss://relay.example.com/", route => {
+        const challenge = randomBytes(24).toString("hex");
+        let recipient;
+        let authenticated = false;
         route.onMessage(message => {
             const [kind, id, filter] = JSON.parse(message);
+            if (kind === "CLOSE") {
+                clients.delete(route);
+                return;
+            }
+            if (kind === "AUTH") {
+                const event = id;
+                assert.equal(verifyEvent(event), true);
+                assert.equal(event.kind, 22242);
+                assert.equal(event.pubkey, recipient);
+                assert.deepEqual(event.tags, [["relay","wss://relay.example.com/"],["challenge",challenge]]);
+                assert.equal(event.content, "");
+                authenticated = true;
+                route.send(JSON.stringify(["OK","unrelated",true,""]));
+                route.send(JSON.stringify(["OK",event.id,true,""]));
+                return;
+            }
             assert.equal(kind, "REQ");
             assert.deepEqual(filter.kinds, [1059]);
             assert.equal(filter["#p"].length, 1);
+            if (!authenticated) {
+                [recipient] = filter["#p"];
+                route.send(JSON.stringify(["CLOSED",id,"auth-required: fixture"]));
+                route.send(JSON.stringify(["AUTH",challenge]));
+                return;
+            }
+            assert.equal(filter["#p"][0],recipient);
             clients.set(route, id);
             route.send(JSON.stringify(["EOSE", id]));
         });
