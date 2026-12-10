@@ -8,8 +8,10 @@ use std::{
 use cashu_address_server::{
     inbox::Inbox,
     proof_state::{ObservingError, ProofStatus, SpendState},
-    publication::{PublicationKey, PublicationKind},
+    publication::{PublicationKey, PublicationKind, Publisher},
+    relay::RelaySink,
 };
+use nostr::{Event, JsonUtil, Keys};
 use serde::Deserialize;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::UnixListener;
@@ -75,9 +77,31 @@ impl ProofStatus for FixtureStatus {
     }
 }
 
+struct CaptureDelivery(PathBuf);
+
+impl RelaySink for CaptureDelivery {
+    async fn publish(&self, relay: &Url, event: &Event) -> bool {
+        use std::io::Write;
+        assert_eq!(relay.as_str(), "wss://relay.example.com/");
+        let mut output = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&self.0)
+            .unwrap();
+        output.write_all(event.as_json().as_bytes()).unwrap();
+        true
+    }
+}
+
 #[tokio::main]
 async fn main() {
-    assert_eq!(env::var("CAS_DB_USER").unwrap(), "cas_inbox");
+    let capture = env::var_os("CAS_FIXTURE_CAPTURE_DELIVERY").map(PathBuf::from);
+    let role = if capture.is_some() {
+        "cas_delivery"
+    } else {
+        "cas_inbox"
+    };
+    assert_eq!(env::var("CAS_DB_USER").unwrap(), role);
     let credential = PathBuf::from(env::var_os("CREDENTIALS_DIRECTORY").unwrap());
     let raw: [u8; 32] = std::fs::read(credential.join("delivery-handoff-key"))
         .unwrap()
@@ -89,7 +113,7 @@ async fn main() {
         .connect_with(
             PgConnectOptions::new()
                 .socket(db_socket)
-                .username("cas_inbox")
+                .username(role)
                 .database("cashu_address"),
         )
         .await
@@ -117,16 +141,41 @@ async fn main() {
         origin.as_str(),
         "https://addresses.example.com/" | "https://lightning-goats.com/"
     ));
-    let inbox = Inbox::router(
-        pg,
-        origin,
-        PublicationKey::new(PublicationKind::Delivery, &raw).unwrap(),
-        FixtureStatus {
-            endpoint: mint,
-            client,
-        },
-    )
-    .unwrap();
+    let status = FixtureStatus {
+        endpoint: mint,
+        client,
+    };
+    let key = PublicationKey::new(PublicationKind::Delivery, &raw).unwrap();
+    if let Some(path) = capture {
+        let publisher = Publisher::new(
+            pg,
+            origin.domain().unwrap().into(),
+            key,
+            Keys::parse(&"21".repeat(32)).unwrap(),
+            vec![Url::parse("wss://relay.example.com/").unwrap()],
+            CaptureDelivery(path),
+        )
+        .unwrap()
+        .with_delivery_fence(
+            env::var("CAS_FIXED_FREE_OWNER").unwrap().parse().unwrap(),
+            env::var("CAS_FIXED_FREE_ALIAS").unwrap(),
+            env::var("CAS_DELIVERY_NEW_SINCE_UNIX")
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        let mut observations = 0;
+        while publisher.observe_one(&status).await.unwrap() {
+            observations += 1;
+            assert!(observations <= 1, "fence observed a parked job");
+        }
+        assert_eq!(observations, 1);
+        assert!(publisher.run_one().await.unwrap());
+        assert!(!publisher.run_one().await.unwrap());
+        return;
+    }
+    let inbox = Inbox::router(pg, origin, key, status).unwrap();
     let socket = UnixListener::bind(env::var("CAS_INBOX_ENDPOINT").unwrap()).unwrap();
     axum::serve(socket, inbox).await.unwrap();
 }

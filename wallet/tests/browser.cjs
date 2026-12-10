@@ -33,6 +33,7 @@ const fallbackOperation = "474e7e3a-e408-4787-8f60-de17caef66c0";
 let fallbackToken;
 let automaticPolls = 0;
 let automaticSessions = 0;
+const deliveryFence = process.env.CAS_WALLET_TEST_DELIVERY_FENCE === "yes";
 const direct = process.env.CAS_WALLET_TEST_DIRECT === "yes";
 let directLookup;
 let recipientSwaps = 0;
@@ -920,7 +921,13 @@ async function directInBrowser(browser, relay, sender) {
                 await wallet.getByText("Automatic claiming is connected.").waitFor();
                 sendGift(gifts.invalid);
                 assert.equal(swapRequests,0);
-                sendGift([gifts.first,gifts.first]);
+                if (deliveryFence) {
+                    fs.closeSync(fs.openSync(root+"/fence-exported","wx",0o600));
+                    await waitForFile("fenced-gift-ready");
+                    const emitted = JSON.parse(fs.readFileSync(root+"/fenced-gift.json", "utf8"));
+                    gifts.first = emitted;
+                    sendGift([emitted,emitted]);
+                } else sendGift([gifts.first,gifts.first]);
             } else if (automaticInbox) {
                 fallbackToken = token;
             } else {
@@ -1009,7 +1016,8 @@ async function directInBrowser(browser, relay, sender) {
         console.log(JSON.stringify({wrong_owner_denied:true,nip98_export:true,integratedReceive,fault,
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,
-            net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));
+            net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true,
+            actual_fenced_gift_auto_claimed:deliveryFence && automatic}));
         if (automaticInbox) {
             await secondTab.close();
             await restored.close();

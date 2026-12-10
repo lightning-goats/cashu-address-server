@@ -324,8 +324,10 @@ impl PaymentStore {
         let inserted = sqlx::query(
             "INSERT INTO personal_payment
              (operation, domain, name, owner, route_version, mint, amount_msat, keyset_id, redemption_fee,
-              description_hash, zap_event, journal_key_id, journal_nonce, encrypted_capsule, journal_digest)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING",
+              description_hash, zap_event, journal_key_id, journal_nonce, encrypted_capsule, journal_digest,
+              delivery_admitted_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp())
+             ON CONFLICT DO NOTHING",
         ).bind(intent.operation).bind(&capsule.domain).bind(&capsule.name).bind(capsule.owner.as_slice())
           .bind(capsule.route_version).bind(&capsule.mint).bind(intent.amount_msat as i64)
           .bind(&keyset.id).bind(fee as i64).bind(terms_hash.as_slice())

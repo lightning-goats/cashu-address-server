@@ -29,6 +29,27 @@ for the selected artifact, owner acknowledgments, host baseline and staging
 results. These templates prepare an isolated deployment. Current resource limits
 still require the measured lg1 baseline and benchmark.
 
+## Fixed-pilot automatic delivery
+
+Apply migration 0027 and the updated native role grants before starting the
+new claimant and delivery workers. To opt in, set
+`CAS_DELIVERY_NEW_SINCE_UNIX` in `delivery.env` to a fixed UTC Unix-seconds
+boundary. Also set `CAS_FIXED_FREE_OWNER` and `CAS_FIXED_FREE_ALIAS` there to
+the approved owner and alias already configured for CAS web. Choose the
+boundary before opening new admissions. Stop any unfenced delivery worker
+before starting fenced delivery. Leave the boundary unchanged across restarts.
+
+The delivery worker publishes and observes only original ordinary Lightning
+admissions at or after the boundary, in its configured domain and for that
+owner and alias. The same filter covers refresh and retry. Legacy rows
+without the migration's original-admission stamp, reconstructed journal
+rows, and earlier admissions stay parked. A later settlement does not move
+an older admission across the fence. Manual inbox access continues under
+its existing owner policy. Omitting the fence retains the existing
+domain-wide delivery behavior, so keep it configured throughout the pilot.
+Receipt signing and wallet runtime delivery-signer configuration remain
+separate.
+
 ## Set up the application boundary on lg1
 
 1. Verify the release SHA and manifest against the approved handoff. Place

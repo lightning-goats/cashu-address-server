@@ -64,6 +64,7 @@ GRANT SELECT, INSERT, UPDATE ON enrollment_challenge TO cas_web, cas_inbox, cas_
 
 GRANT SELECT, INSERT, UPDATE ON personal_payment TO cas_claimant;
 GRANT SELECT (operation, domain, paid_at) ON personal_payment TO cas_delivery, cas_signer;
+GRANT SELECT (owner, name, zap_event, delivery_admitted_at) ON personal_payment TO cas_delivery;
 GRANT SELECT ON owner_payment_inbox TO cas_inbox;
 GRANT SELECT, INSERT ON personal_issuance TO cas_claimant;
 GRANT SELECT (operation) ON personal_issuance TO cas_inbox;
