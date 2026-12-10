@@ -89,6 +89,8 @@ async function check() {
             await page.reload();
             await page.getByRole("heading", {name:"Wallet offline"}).waitFor();
             await context.setOffline(false);
+            await page.getByRole("link", {name:"Try again"}).click();
+            await page.getByRole("heading", {name:"Predecessor wallet"}).waitFor();
             await page.evaluate(async () => {
                 const registration = await navigator.serviceWorker.getRegistration();
                 await registration?.update();
