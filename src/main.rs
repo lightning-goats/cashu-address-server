@@ -14,7 +14,9 @@ use cashu_address_server::{
     quote::{QuoteService, recover_record},
     recovery,
     relay::DirectRelay,
-    site, web, webhook,
+    site,
+    wallet_browser::WalletBrowser,
+    web, webhook,
 };
 use sqlx::{
     PgPool,
@@ -226,7 +228,12 @@ async fn serve() -> Result<(), &'static str> {
         .filter(|_| enrollment_enabled)
         .map(|pool| web_enrollment(pool.clone()).map(Arc::new))
         .transpose()?;
-    let mut router = web::router(enrollment.clone());
+    let wallet_browser = match env::var("CAS_WALLET_API_ORIGIN") {
+        Ok(origin) => Some(WalletBrowser::new(&origin)?),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_WALLET_API_ORIGIN"),
+    };
+    let mut router = web::router_with_wallet(enrollment.clone(), wallet_browser.as_ref());
     router = router.merge(site::appearance_router(
         env::var("CAS_SITE_BRAND").ok().as_deref(),
         env::var("CAS_BROWSER_WALLET_ORIGIN").ok().as_deref(),
@@ -243,7 +250,10 @@ async fn serve() -> Result<(), &'static str> {
         router = router.merge(routes);
     }
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
-        router = router.merge(inbox::edge_router(std::path::Path::new(&path))?);
+        router = router.merge(inbox::edge_router_with_wallet(
+            std::path::Path::new(&path),
+            wallet_browser.as_ref(),
+        )?);
     }
     if let Some(path) = env::var_os("CAS_MEMBERSHIP_UPSTREAM") {
         router = router.merge(membership::http::edge_router(std::path::Path::new(&path))?);

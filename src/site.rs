@@ -78,18 +78,8 @@ pub fn appearance_router(
     };
     let wallet = wallet
         .map(|value| {
-            let url = url::Url::parse(value).map_err(|_| "invalid CAS_BROWSER_WALLET_ORIGIN")?;
-            if url.scheme() != "https"
-                || url.host().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.path() != "/"
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                return Err("CAS_BROWSER_WALLET_ORIGIN must be an HTTPS origin");
-            }
-            Ok(url)
+            crate::wallet_browser::https_origin(value)
+                .ok_or("CAS_BROWSER_WALLET_ORIGIN must be an HTTPS origin")
         })
         .transpose()?;
     let appearance = serde_json::json!({

@@ -30,6 +30,7 @@ use crate::{
     proof_state::{ProofStatus, SpendState, checked_proofs},
     publication::{PublicationInput, PublicationKey, PublicationKind, RECOVERY_TARGET_AAD},
     request::LockedRequest,
+    wallet_browser::WalletBrowser,
 };
 
 const LIST: &str = "/api/v1/inbox";
@@ -603,6 +604,13 @@ async fn private(mut response: Response) -> Response {
 
 /// The public edge does not hold the inbox decryption key.
 pub fn edge_router(socket: &std::path::Path) -> Result<Router, &'static str> {
+    edge_router_with_wallet(socket, None)
+}
+
+pub fn edge_router_with_wallet(
+    socket: &std::path::Path,
+    wallet: Option<&WalletBrowser>,
+) -> Result<Router, &'static str> {
     if !socket.is_absolute() {
         return Err("invalid inbox socket path");
     }
@@ -615,15 +623,27 @@ pub fn edge_router(socket: &std::path::Path) -> Result<Router, &'static str> {
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|_| "invalid inbox socket client")?;
-    Ok(Router::new()
+    let wallet_routes = Router::new()
         .route(CHALLENGE, post(forward))
         .route(LIST, post(forward))
         .route(EXPORT, post(forward))
+        .with_state(client.clone());
+    let wallet_routes = match wallet {
+        Some(wallet) => wallet.allow(wallet_routes),
+        None => wallet_routes,
+    };
+    let retry = Router::new()
         .route(RETRY, post(forward))
+        .with_state(client.clone());
+    let retarget = Router::new()
+        .route(RETARGET, post(forward))
+        .layer(DefaultBodyLimit::max(12_288))
+        .with_state(client);
+    Ok(wallet_routes
+        .merge(retry)
         .layer(DefaultBodyLimit::max(2048))
-        .route(RETARGET, post(forward).layer(DefaultBodyLimit::max(12_288)))
-        .layer(middleware::map_response(private))
-        .with_state(client))
+        .merge(retarget)
+        .layer(middleware::map_response(private)))
 }
 
 async fn forward(
