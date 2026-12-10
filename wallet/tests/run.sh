@@ -30,6 +30,15 @@ install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$suppo
 install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.py" \
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
 
+issuer_runtime=""
+if [[ -n "${CAS_WALLET_TEST_MELT_FAULT:-}" ]]; then
+    issuer_archive=$(realpath "${CAS_WALLET_TEST_ISSUER_ARCHIVE:?Provide the approved exact 7994 HOME issuer archive}")
+    printf 'b25de819fb70d886e414c4403bc06634474515fa9b6194e9c903fcdcd1a657f6  %s\n' "$issuer_archive" | sha256sum -c -
+    issuer_runtime="$root/exact-issuer"
+    mkdir "$issuer_runtime"
+    tar --no-same-owner -xf "$issuer_archive" -C "$issuer_runtime"
+fi
+
 cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
 WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
@@ -41,5 +50,6 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
+    CAS_WALLET_TEST_MELT_FAULT="${CAS_WALLET_TEST_MELT_FAULT:-}" CAS_WALLET_TEST_ISSUER_RUNTIME="$issuer_runtime" \
     "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
         "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"

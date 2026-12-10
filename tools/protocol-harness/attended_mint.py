@@ -7,15 +7,17 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import secrets
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import patch
 
 from coincurve import PrivateKey
 import httpx
 
-from application_mint import Adapter, background, fixture_credentials, prepare_mint_support, private_adapter
+from application_mint import PRIVATE, Adapter, background, fixture_credentials, prepare_mint_support, private_adapter
 from direct_issuance import FEE_PPK
 from mint_acceptance import Fixture, TEST_SIGNER, start_mint
 
@@ -33,13 +35,18 @@ class WalletMint(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/v1/info", "/v1/keys", "/v1/keysets") or re.fullmatch(
             r"/v1/keys/[a-f0-9]{16,66}", self.path
-        ):
+        ) or (self.server.wallet_spend and re.fullmatch(
+            r"/v1/melt/quote/bolt11/[a-f0-9-]{36}", self.path
+        )):
             self.forward()
         else:
             self.send_error(404)
 
     def do_POST(self):
-        if self.path not in ("/v1/checkstate", "/v1/restore", "/v1/swap"):
+        paths = ("/v1/checkstate", "/v1/restore", "/v1/swap")
+        if self.server.wallet_spend:
+            paths += ("/v1/melt/quote/bolt11", "/v1/melt/bolt11")
+        if self.path not in paths:
             self.send_error(404)
             return
         try:
@@ -73,6 +80,28 @@ class WalletMint(BaseHTTPRequestHandler):
 
 
 class AttendedAdapter(Adapter):
+    def handle_request(self, raw):
+        server = self.server
+        if not server.exact_issuer or self.path.startswith(PRIVATE + "recovery/"):
+            return super().handle_request(raw)
+        if self.path.startswith(PRIVATE + "keysets/") and self.command == "GET":
+            operation = None
+        elif self.path.startswith(PRIVATE + "quotes/"):
+            operation, _, action = self.path.removeprefix(PRIVATE + "quotes/").partition("/")
+            if (self.command, action) not in {("PUT", ""), ("GET", ""), ("POST", "restore"),
+                                               ("PUT", "issuance"), ("GET", "recovery")}:
+                return {}, 404
+        else:
+            return {}, 404
+        response = server.mint.request(self.command, self.path, content=raw or None, headers={
+            "Authorization": self.headers["Authorization"], "Content-Type": "application/json",
+        })
+        result = response.json()
+        if response.is_success and operation and self.command == "PUT" and not action:
+            server.quotes[operation] = json.loads(raw), result
+            report(pending_fixture_invoices=len(self.pending()))
+        return result, response.status_code
+
     def pending(self):
         known = {quote["payment_hash"] for _, quote in self.server.quotes.values()}
         return known - self.server.settled_at.keys()
@@ -96,6 +125,12 @@ class AttendedAdapter(Adapter):
         for payment_hash in pending:
             self.server.settled_at[payment_hash] = settled_at
             self.server.reserve.paid.add(payment_hash)
+            if self.server.exact_issuer:
+                original, = [request for request, quote in self.server.quotes.values()
+                             if quote["payment_hash"] == payment_hash]
+                self.server.reserve.settlements[payment_hash] = {
+                    "amount_sat": original["amount_sat"], "settled_at": settled_at,
+                }
         report(settled_fixture_invoices=len(pending))
 
 
@@ -137,8 +172,20 @@ def claimant_credentials(root):
     return directory
 
 
+def start_fixture_mint(mint_root, root, runtime):
+    args = (mint_root, root / "mint.sock", root / "reserve.sock", root)
+    if runtime is None:
+        return start_mint(*args, input_fee_ppk=FEE_PPK)
+    interpreter = runtime / "python/bin/python3.11"
+    modules = os.pathsep.join(str(runtime / name) for name in ("nutshell", "site-packages"))
+    with patch.object(sys, "executable", str(interpreter)), patch.dict(os.environ, {
+        "PYTHONPATH": modules, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+    }):
+        return start_mint(*args, input_fee_ppk=FEE_PPK)
+
+
 @contextmanager
-def fixture(support, binary, port):
+def fixture(support, binary, port, *, issuer_runtime=None, wallet_spend=False):
     os.umask(0o077)
     prepare_mint_support(support)
     with TemporaryDirectory(prefix="cas-attended-") as raw, ExitStack() as stack:
@@ -149,18 +196,24 @@ def fixture(support, binary, port):
         stack.enter_context(background(reserve))
         mint_root = root / "mint"
         mint_root.mkdir()
+        if issuer_runtime is not None:
+            for name, target in (("token", "cas-quote-token"), ("mint-lookup-token", "cas-recovery-token")):
+                value = secrets.token_hex(32)
+                (root / name).write_text(value)
+                (root / target).write_text(value)
+            (mint_root / "cas-admission.enabled").touch()
         try:
-            process, mint = start_mint(
-                mint_root, root / "mint.sock", root / "reserve.sock", root, input_fee_ppk=FEE_PPK,
-            )
+            process, mint = start_fixture_mint(mint_root, root, issuer_runtime)
         except RuntimeError:
             raise RuntimeError("disposable attended mint failed to start") from None
         stack.callback(stop_process, process)
         stack.callback(mint.close)
         adapter = stack.enter_context(private_adapter(root, mint, reserve, AttendedAdapter))
         adapter.settlement_requests = Queue(maxsize=1)
+        adapter.exact_issuer = issuer_runtime is not None
         wallet = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", port), WalletMint))
         wallet.mint = mint
+        wallet.wallet_spend = wallet_spend
         stack.enter_context(background(wallet))
         private_origin = f"https://127.0.0.1:{adapter.server_port}/"
         yield adapter, dict(

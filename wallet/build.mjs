@@ -2,14 +2,16 @@ import {build} from "esbuild";
 import {copyFile, mkdir, writeFile} from "node:fs/promises";
 
 const fixture = process.env.WALLET_FIXTURE === "yes";
+const runtime = process.env.WALLET_RUNTIME_CONFIG === "yes";
+if (fixture && runtime) throw new Error("Fixture builds use disposable build-time configuration.");
 const owner = process.env.WALLET_OWNER_PUBKEY ?? "";
-const relay = new URL(process.env.WALLET_RECEIVE_RELAY ?? "invalid:");
-if (!/^[a-f0-9]{64}$/.test(owner) || relay.protocol !== "wss:" || !relay.hostname ||
-    relay.username || relay.password || relay.hash || relay.search || relay.port) {
+const relay = new URL(runtime ? "invalid:" : process.env.WALLET_RECEIVE_RELAY ?? "invalid:");
+if (!runtime && (!/^[a-f0-9]{64}$/.test(owner) || relay.protocol !== "wss:" || !relay.hostname ||
+    relay.username || relay.password || relay.hash || relay.search || relay.port)) {
     throw new Error("Set the approved NIP-07 public key and WSS receive relay.");
 }
 const config = {
-    owner, relay: relay.href,
+    ...(runtime ? {} : {owner, relay: relay.href}),
     cas: fixture ? "https://addresses.example.com" : "https://lightning-goats.com",
     mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
     origin: fixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
@@ -19,11 +21,11 @@ const out = fixture ? "dist-fixture" : "dist";
 await mkdir(out, {recursive: true});
 await build({
     entryPoints: ["src/app.js"], bundle: true, format: "esm", outfile: `${out}/wallet.js`,
-    define: {__WALLET_CONFIG__: JSON.stringify(config)}, legalComments: "linked",
+    define: {__WALLET_CONFIG__: JSON.stringify(config), __WALLET_RUNTIME_CONFIG__: JSON.stringify(runtime)}, legalComments: "linked",
 });
 for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
 await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
-    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${config.mint}${config.casReceive ? " " + config.cas : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
+    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${runtime ? "'self' " : ""}${config.mint}${config.casReceive ? " " + config.cas : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
 for (const [path, name] of [
     ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
     ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],

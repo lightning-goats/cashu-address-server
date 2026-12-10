@@ -79,3 +79,47 @@ tabs, duplicate imports, and encrypted backup restore.
   Complete trusted mint TLS/CORS and scoped mint/journal readiness checks,
   plus lg1's separate fixed-owner apex alias design. Keep production paused
   through review and explicit activation approval.
+
+## Disposable BOLT11 pay slice
+
+The unlocked wallet can review a whole-sat mainnet-format BOLT11 invoice.
+The review shows the invoice amount, Lightning fee reserve, mint input
+fee and maximum total. Confirming stores the quote, exact selected
+inputs and NUT-08 blanks with their blinding factors in the same
+encrypted vault transaction before sending the melt.
+
+A pending melt reserves its inputs across reload, browser lock and
+competing tabs. Check payment reads the saved quote and checks proof
+states. An unexpired UNPAID quote with all inputs unspent and no
+restored outputs permits a separate retry of the same saved request.
+A paid quote must show the invoice's payment preimage, spent inputs,
+and change restored against the saved blanks. The wallet verifies the
+change signatures, DLEQ, proof states and fee bound before atomically
+replacing the inputs, recording the paid invoice, and clearing the
+pending transaction. A held, expired, or inconsistent payment remains
+pending for reconciliation.
+
+The spend fixture adds three mint-facing browser requests to the existing
+receive contract:
+
+- `POST /v1/melt/quote/bolt11`
+- `POST /v1/melt/bolt11`
+- `GET /v1/melt/quote/bolt11/{quote}`
+
+LG1 needs to verify those exact methods and paths with the wallet
+origin's CORS before any live use. The wallet has no dependency on new
+CAS pages, LNURL resolvers or new private HOME endpoints for this slice.
+Keep the signed live CAS and issued mint releases independently pinned.
+
+To test the spend path, run the same browser fixture with
+`CAS_WALLET_TEST_ISSUER_ARCHIVE` pointing to the verified HOME
+`7994dcdda0d4` archive. Set `CAS_WALLET_TEST_MELT_FAULT` to `before`
+or `after`. The fixture extracts and starts the exact issuer on scratch
+state, forwards only the necessary local HTTP routes, and uses generated
+fixture credentials and a simulated reserve. Both runs also exercise
+the NIP-98 inbox receive path. There is no real Lightning payment.
+
+An older backup may omit a confirmed or pending spend, its change
+material, or later received proofs. Fencing the old profile and
+reconciling restored proof states and pending intents are separate
+recovery work. The paid-invoice history is local to the vault snapshot.
