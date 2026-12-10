@@ -3,6 +3,28 @@
 Use the [disaster recovery runbook](disaster-recovery.md) for a lost host or
 stale database. Keep any restore-only operations on a compatible binary.
 
+## Current Lightning Goats pilot
+
+The owner chose a limited, browser-first production pilot. The private staged
+Android acceptance test was waived for this pilot. Android compatibility has
+its own evidence requirements. The examples below still describe an isolated
+rehearsal and remain available for validating upgrades and recovery.
+
+The current production pins are CAS web and inbox `9718889cef11`, wallet
+`94d1b78aa91e`, HOME issuer `7994dcdda0d4`, and additive CAS schema 28. Claimant
+and relay delivery retain the separately verified existing pins. The four
+automatic inbox routes and the wallet runtime setting are scoped to the
+existing pilot owner and address. Broader enrollment, paid plans and the
+announcement remain gated by the owner.
+
+Use the [live deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7602532573)
+for artifact digests, rollback and exact ingress checks, and the
+[attended payment and wallet release record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7602889879)
+for settlement, proof consumption and the latest wallet artifact. The encrypted
+schema-28 CAS checkpoint restored off-host and retained the scoped inbox grants.
+The remaining live acceptance covers an outgoing payment, Cashu transfer and
+fresh-profile wallet restore. Only the operator initiates live payments.
+
 ## Read-only operator report
 
 After applying the migrations and grants, run the aggregate report through the

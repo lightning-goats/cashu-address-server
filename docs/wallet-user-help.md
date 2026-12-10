@@ -21,16 +21,25 @@ site and account shown in the prompt, then start the action again.
 
 ## Receive
 
+Open **Receive → Load Lightning address**. If you are setting up a new
+address, review the wallet fingerprint and sharing choices, then select
+**Confirm and sign**. Copy the address or show its Lightning QR. The web
+wallet can link its own receive request during setup.
+
 Your Lightning address can receive repeat payments while the browser is
 closed. The sender pays a Lightning invoice. The mint issues locked ecash
 for the wallet that was bound to the address when the invoice was opened.
 The wallet can then redeem it with the matching spending key. The net credit
 may be smaller than the Lightning payment after mint fees.
 
-In the existing pilot, use your signed [CAS inbox](https://lightning-goats.com/cas/inbox)
-to open the payment and export unspent ecash. In the wallet, choose **Claim a
-payment**, paste the export, and select **Import token**. Keep the export
-private. Repeating an already redeemed export does not add to your balance.
+For new ordinary Lightning payments in the pilot, keep the wallet unlocked.
+In **Receive → Incoming payments**, look for **Signed inbox sync is active**
+and check **Activity** for the credit. For a missed payment, older receipt, or
+zap, use **Load Lightning payments** and **Claim payment** on an issued entry.
+The signed [CAS inbox](https://lightning-goats.com/cas/inbox) also lets you
+export unspent ecash for recovery. In **Receive → Import a Cashu token**, paste
+the export and select **Import token**. Keep the export private. Repeating an
+already redeemed export adds zero sats.
 
 If a payment is waiting for settlement or issuance, keep the sending wallet's
 confirmation private and check the same inbox entry again. If an import is
@@ -39,17 +48,28 @@ encrypted local state records the mint operation needed for recovery.
 
 ## Send and follow up
 
-When the Send feature is available, review the destination, amount, and fee or
-fee reserve before confirming. For a pending outgoing Lightning payment,
-reopen the same vault and wait for the wallet to reconcile the mint quote and
-change. Creating another invoice can pay twice. For a shareable Cashu token,
-send it privately to its intended recipient. Anyone who can read a bearer
-token can try to redeem it.
+Use **Send** to enter a supported Lightning address or BOLT11 invoice. You
+can also use **Scan QR** for a Lightning invoice, Lightning address, compatible
+locked Cashu request, or Cashu token. Choose a QR image or paste the details if
+you cannot use the camera. A scan opens the corresponding review, amount, or
+import screen. Review the destination, amount, and fee or fee reserve before
+confirming. Share bearer tokens privately. Anyone holding a bearer token can
+redeem it. Copy the token if it exceeds the size of one QR code.
 
-If you restore after the most recent payment, compare the wallet's recovered
-activity with your encrypted backup before spending. The mint determines
-whether a proof can still be spent. A balance displayed in an old browser or
-backup is not a reason to repeat a pending payment.
+For a pending Lightning payment, reopen the same vault and choose **Check
+pending payment**. The wallet checks the original quote and any change. Use a
+retry only if the wallet offers one for that saved payment. Creating another
+invoice can pay twice. For a pending Cashu send, use **Check pending send** or
+retry delivery of the saved transfer if offered.
+
+## Recover on another device
+
+Lock the original wallet and close its other tabs. Open the wallet in a fresh
+browser profile with the original Nostr account. Restore the encrypted backup
+and enter its passphrase. Resolve any saved pending operation, then use **Check
+restored proofs** before spending. A backup can omit payments or change that
+arrived after it was created. Keep the original browser data if you need to
+return to the more recent vault. Use only one active copy when spending.
 
 ## Ask for help
 
