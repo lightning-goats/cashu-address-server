@@ -18,6 +18,8 @@ const mime = new Map([
 
 async function check() {
     const csp = (await fs.readFile(path.join(dist, "CONTENT-SECURITY-POLICY.txt"), "utf8")).trim();
+    const retirement = await fs.readFile(path.join(__dirname, "../operator/retire-worker.js"));
+    let rolledBack = false;
     const server = http.createServer(async (request, response) => {
         const type = mime.get(request.url);
         if (!type) {
@@ -25,7 +27,9 @@ async function check() {
             return;
         }
         const asset = request.url === "/" ? "index.html" : request.url.slice(1);
-        const body = await fs.readFile(path.join(dist, asset)).catch(() => null);
+        const body = rolledBack && asset === "wallet-sw.js" ? retirement
+            : rolledBack && asset === "index.html" ? Buffer.from("<h1>Predecessor wallet</h1>")
+            : await fs.readFile(path.join(dist, asset)).catch(() => null);
         if (!body) {
             response.writeHead(404).end();
             return;
@@ -73,6 +77,38 @@ async function check() {
             await page.getByRole("link", {name:"Try again"}).click();
             await page.getByRole("heading", {name:"Cashu Wallet"}).waitFor();
             console.log("Standalone manifest, icon dimensions, offline-only cache, and online recovery passed.");
+
+            await page.evaluate(() => new Promise((resolve, reject) => {
+                const request = indexedDB.open("wallet-test-state", 1);
+                request.onupgradeneeded = () => request.result.createObjectStore("wallet").put("keep", "pending");
+                request.onsuccess = () => { request.result.close(); resolve(); };
+                request.onerror = () => reject(request.error);
+            }));
+            await context.setOffline(true);
+            rolledBack = true;
+            await page.reload();
+            await page.getByRole("heading", {name:"Wallet offline"}).waitFor();
+            await context.setOffline(false);
+            await page.evaluate(async () => {
+                const registration = await navigator.serviceWorker.getRegistration();
+                await registration?.update();
+            });
+            await page.waitForFunction(async () => !await navigator.serviceWorker.getRegistration()
+                && !(await caches.keys()).some(name => name.startsWith("lightning-goats-wallet-offline-")));
+            await page.reload();
+            await page.getByRole("heading", {name:"Predecessor wallet"}).waitFor();
+            const pending = await page.evaluate(() => new Promise((resolve, reject) => {
+                const request = indexedDB.open("wallet-test-state");
+                request.onsuccess = () => {
+                    const db = request.result;
+                    const saved = db.transaction("wallet").objectStore("wallet").get("pending");
+                    saved.onsuccess = () => { db.close(); resolve(saved.result); };
+                    saved.onerror = () => { db.close(); reject(saved.error); };
+                };
+                request.onerror = () => reject(request.error);
+            }));
+            assert.equal(pending, "keep");
+            console.log("Retired the worker after reconnect and preserved wallet-origin IndexedDB.");
         } finally {
             await browser.close();
         }

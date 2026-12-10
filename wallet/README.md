@@ -258,3 +258,8 @@ as `application/manifest+json`. The worker caches only a generic offline
 message. Wallet code, balances, configuration, and payment data are
 fetched or loaded by the wallet as usual. Opening, sending, and syncing
 require a connection. Continue to keep a current encrypted backup.
+
+For rollback after installation, serve `operator/retire-worker.js` in place
+of `/wallet-sw.js` during the recovery window. Restore the predecessor wallet
+shell. The retirement worker removes its offline cache and unregisters
+itself while leaving wallet-origin IndexedDB and pending operations intact.
