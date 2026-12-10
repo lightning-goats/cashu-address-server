@@ -235,3 +235,26 @@ drops the first melt request before it reaches the issuer. Its loopback
 transport maps the exact issuer's response time to the proposed header for
 the positive case. It also exercises the current missing-header case and
 checks that each denied release leaves the encrypted vault byte-identical.
+
+## Install the wallet
+
+Open the wallet in a supported browser. Open **Settings** and select
+**Install wallet** when offered, or use the browser menu to install the
+app or add it to the Home Screen. The wallet opens on **Home**, with
+balance, **Send**, **Receive**, and recent activity. **Activity** shows
+the full payment history. **Settings** contains account access and backups.
+
+To pay another Lightning Goats user, open **Send**, enter their
+Lightning Address and a whole-sat amount, and review the destination
+and fees before confirming. The wallet pays through the configured mint.
+Use **Pay a Lightning invoice** for BOLT11 or **Send Cashu** to export
+a bearer token. A same-mint Lightning Address payment completes when the
+receiving wallet claims the locked ecash. Automatic claims require a
+configured delivery signer and an unlocked wallet.
+
+Serve the manifest, both icons, the service worker, and the offline page
+from the wallet origin. Serve the worker as JavaScript and the manifest
+as `application/manifest+json`. The worker caches only a generic offline
+message. Wallet code, balances, configuration, and payment data are
+fetched or loaded by the wallet as usual. Opening, sending, and syncing
+require a connection. Continue to keep a current encrypted backup.

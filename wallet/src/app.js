@@ -23,6 +23,45 @@ let activityLimit = 10;
 let stopAutomaticClaims;
 const notice = value => { node("status").textContent = value; };
 
+const views = [...document.querySelectorAll("[data-wallet-view]")];
+const navigation = [...document.querySelectorAll(".wallet-nav a")];
+
+function showView(focus = false) {
+    const view = views.find(panel => "#" + panel.id === location.hash) ?? node("home");
+    for (const panel of views) panel.hidden = panel !== view;
+    for (const link of navigation) {
+        if (link.hash === "#" + view.id) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+    }
+    if (focus && session) {
+        window.scrollTo(0, 0);
+        view.querySelector("h2[tabindex]")?.focus({preventScroll: true});
+    }
+}
+
+window.addEventListener("hashchange", () => showView(true));
+
+let installPrompt;
+window.addEventListener("beforeinstallprompt", event => {
+    event.preventDefault();
+    installPrompt = event;
+    node("install-wallet").hidden = false;
+});
+window.addEventListener("appinstalled", () => {
+    installPrompt = undefined;
+    node("install-wallet").hidden = true;
+});
+node("install-wallet").onclick = async () => {
+    const prompt = installPrompt;
+    installPrompt = undefined;
+    node("install-wallet").hidden = true;
+    await prompt?.prompt().catch(() => {});
+};
+
+if ("serviceWorker" in navigator) {
+    void navigator.serviceWorker.register("/wallet-sw.js").catch(() => {});
+}
+
 async function loadRuntimeConfig(base) {
     if (location.origin !== base.origin || !window.isSecureContext) throw new Error();
     const response = await fetch("/wallet-config.json", {
@@ -75,6 +114,7 @@ function startReceiving() {
         onChange: result => {
             if (session !== active || busy) return;
             if (result.kind === "credited") notice(`Automatically credited ${result.sats} sats.`);
+            if (result.kind === "pending") notice("Import pending. The wallet will check it automatically.");
             void render().catch(() => notice("Reopen the wallet to refresh its balance."));
         },
         onStatus: message => { if (session === active) status.textContent = message; },
@@ -104,6 +144,9 @@ async function render() {
     node("active-owner").textContent = config.owner
         ? npubEncode(config.owner) : "Choose an account in your browser signer.";
     if (!session) {
+        node("account-host").append(node("wallet-account"));
+        node("recent-list").replaceChildren();
+        node("pending-balance").hidden = true;
         node("access").hidden = true;
         node("wallet").hidden = true;
         const exists = config.owner ? await walletExists(config) : false;
@@ -170,11 +213,14 @@ async function render() {
     showSpendReview();
     showSendReview();
     node("access").hidden = true;
+    node("settings-account").append(node("wallet-account"));
+    node("wallet-mint").textContent = "Mint: " + new URL(config.mint).hostname;
     node("wallet").hidden = false;
+    showView();
 }
 
 function renderActivity(entries) {
-    const rows = entries.slice(-activityLimit).reverse().map(entry => {
+    const rowFor = entry => {
         const row = document.createElement("li");
         const label = document.createElement("strong");
         label.textContent = `${entry.direction === "sent" ? "Sent" : "Received"} ${entry.amount} sats`;
@@ -186,7 +232,10 @@ function renderActivity(entries) {
         time.textContent = date.toLocaleString();
         row.append(label, detail, time);
         return row;
-    });
+    };
+    const rows = entries.slice(-activityLimit).reverse().map(rowFor);
+    node("recent-list").replaceChildren(...entries.slice(-4).reverse().map(rowFor));
+    node("recent-empty").hidden = rows.length !== 0;
     node("activity-list").replaceChildren(...rows);
     node("activity-empty").hidden = rows.length !== 0;
     node("show-earlier-activity").hidden = entries.length <= activityLimit;
@@ -468,7 +517,9 @@ function showSpendReview() {
     node("spend-review").hidden = !spendReview;
     node("invoice").readOnly = Boolean(spendReview);
     node("review-payment").hidden = Boolean(spendReview);
-    node("address-form").hidden = Boolean(spendReview || node("spend-form").hidden);
+    const hideInputs = Boolean(spendReview || node("spend-form").hidden);
+    node("address-form").hidden = hideInputs;
+    node("invoice-options").hidden = hideInputs;
     node("spend-address-review").hidden = !spendReview?.address;
     if (!spendReview) return;
     if (spendReview.address) {

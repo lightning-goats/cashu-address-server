@@ -52,3 +52,91 @@ a { color: var(--yellow); text-underline-offset: .18em; }
 #address-form, #cashu-handoffs { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid #cbd6cb; }
 #send-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; }
 #send-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+
+/* The wallet uses one screen at a time in both browser and standalone mode. */
+:root {
+    background: #121015;
+    --surface: #201d24;
+    --line: #48414e;
+    --yellow: #ffdf79;
+    --muted: #c9c1cf;
+}
+body { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+main { width: min(100% - 2rem, 35rem); margin: max(1.5rem, env(safe-area-inset-top)) auto 3rem; }
+.app-header { display: flex; align-items: center; gap: .8rem; }
+.app-header img { border-radius: .8rem; }
+.app-header h1 { font-size: 1.4rem; margin: 0; letter-spacing: -.035em; }
+.project { font-size: .76rem; }
+.view-title { font-size: 1.6rem; letter-spacing: -.035em; }
+.wallet-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: .25rem;
+    gap: .15rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+}
+.wallet-nav a {
+    justify-content: center;
+    padding-inline: .2rem;
+    border-radius: .7rem;
+    font-size: .86rem;
+    text-decoration: none;
+    color: var(--muted);
+}
+.wallet-nav a[aria-current] { background: #40364b; color: #fff; font-weight: 700; }
+.balance {
+    display: block;
+    padding: clamp(1.2rem, 6vw, 2.1rem);
+    border-radius: 1.2rem;
+    background: linear-gradient(155deg, #3d2e44, #25202d 67%);
+}
+.balance > span { color: #e7ddea; }
+.balance p { font-size: clamp(2.25rem, 8vw, 3.6rem); letter-spacing: -.055em; margin: 0 0 1.1rem; }
+.balance p span { font-size: .43em; letter-spacing: normal; color: #e7ddea; }
+.balance output { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.home-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.home-actions a {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 3rem;
+    gap: .45rem;
+    border-radius: .7rem;
+    background: var(--yellow);
+    color: #21190b;
+    font-weight: 750;
+    text-decoration: none;
+}
+.home-actions a + a { background: #ece1f2; color: #2b1e33; }
+.home-actions span { font-size: 1.15rem; }
+.panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: .7rem; }
+.panel-head h2 { margin: 0; }
+.payment-list { list-style: none; padding: 0; margin: .5rem 0 0; }
+.payment-list:empty { display: none; }
+.payment-list li, #activity-list li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: .15rem .65rem;
+    padding: .75rem 0;
+    border-bottom: 1px solid var(--line);
+}
+.payment-list li:last-child { border-bottom: 0; }
+.payment-list li span { grid-row: 2; color: var(--muted); font-size: .86rem; }
+.payment-list li time { grid-row: 1 / span 2; align-self: center; color: var(--muted); font-size: .78rem; text-align: right; }
+.operation-status { padding: .7rem 1rem; color: var(--yellow); border: 1px solid var(--line); border-radius: .7rem; }
+details { margin-block: .8rem 0; }
+details > summary { color: var(--yellow); cursor: pointer; padding-block: .55rem; }
+#address-form { margin: 0; padding: 0; border: 0; }
+#address-form > p:first-child { margin-top: 0; }
+input[type="checkbox"] { width: auto; }
+@media (max-width: 38rem) {
+    body:has(#wallet:not([hidden])) main { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+    .wallet-nav {
+        position: fixed;
+        z-index: 1;
+        inset: auto .6rem max(.6rem, env(safe-area-inset-bottom));
+        box-shadow: 0 .4rem 1.8rem #070609a8;
+    }
+}

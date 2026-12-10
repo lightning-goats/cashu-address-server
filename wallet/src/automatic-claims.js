@@ -83,6 +83,10 @@ export function startAutomaticClaims(session, config, {canClaim, onChange, onSta
                 seen.add(item.id);
                 if (seen.size > queueLimit * 2) seen.delete(seen.values().next().value);
                 if (!signal.aborted) onChange(result);
+                if (result.kind === "pending") {
+                    runAfter(retryDelay);
+                    return;
+                }
             } catch {
                 if (signal.aborted) return;
                 item.failures++;

@@ -51,10 +51,13 @@ await build({
     entryPoints: ["src/app.js"], bundle: true, format: "esm", outfile: `${out}/wallet.js`,
     define: {__WALLET_CONFIG__: JSON.stringify(config), __WALLET_RUNTIME_CONFIG__: JSON.stringify(runtime)}, legalComments: "linked",
 });
-for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
+for (const file of [
+    "index.html", "wallet.css", "LICENSES.md", "wallet.webmanifest",
+    "wallet-sw.js", "wallet-offline.html", "wallet-icon-192.png", "wallet-icon-512.png",
+]) await copyFile(file, `${out}/${file}`);
 for (const file of ["qrcode.LICENSE", "jsQR.LICENSE"]) await copyFile(`../web/vendor/${file}`, `${out}/${file}`);
 await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
-    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${connections.join(" ")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
+    `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src ${connections.join(" ")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
 for (const [path, name] of [
     ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
     ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],

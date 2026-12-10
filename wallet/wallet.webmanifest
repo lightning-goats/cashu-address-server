@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Lightning Goats Cashu Wallet",
+  "short_name": "Goats Wallet",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#121015",
+  "theme_color": "#121015",
+  "icons": [
+    {"src": "/wallet-icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/wallet-icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

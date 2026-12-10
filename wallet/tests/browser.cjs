@@ -252,15 +252,27 @@ async function fixtureGifts(request, token) {
     };
 }
 
-async function openWallet(page, existing) {
+async function view(page, name) {
+    const link = page.locator(`.wallet-nav a[href="#${name}"]`);
+    if (await link.getAttribute("aria-current") !== "page") await link.click();
+    await page.locator("#" + name).waitFor();
+}
+async function expand(page, selector) {
+    const details = page.locator(selector);
+    if (!(await details.evaluate(node => node.open))) await details.locator("summary").click();
+}
+async function openWallet(page, existing, destination = "receive") {
     await page.goto(walletOrigin);
     if (multipleAccounts) await page.getByRole("button",{name:"Use current signer account"}).click();
     await page.getByLabel("Wallet passphrase").fill(passphrase);
     await page.getByRole("button",{name:existing ? "Unlock wallet" : "Create wallet"}).click();
     await page.getByRole("region",{name:"Unlocked wallet"}).waitFor({timeout:7000})
         .catch(async () => { throw new Error("Wallet open failed: " + await page.locator("#status").textContent()); });
+    await view(page,destination);
 }
 async function paste(page, token) {
+    await view(page,"receive");
+    await expand(page,"#manual-claim");
     await page.getByLabel("Cashu token",{exact:true}).fill(token);
     await page.getByRole("button",{name:"Import token"}).click();
 }
@@ -299,11 +311,13 @@ async function waitForFile(name) {
 }
 
 async function spendInBrowser(wallet, secondTab) {
+    await view(wallet,"send");
+    await expand(wallet,"#invoice-options");
     const invoice = fs.readFileSync(root+"/spend-invoice", "utf8");
     const lookup = async () => {
         await wallet.getByLabel("Lightning Address",{exact:true}).fill("sat@tip.example.com");
         await wallet.getByLabel("Lightning Address amount (sats)",{exact:true}).fill("8");
-        await wallet.getByRole("button",{name:"Look up address and review"}).click();
+        await wallet.getByRole("button",{name:"Review Lightning payment"}).click();
     };
     if (meltFault === "after") {
         for (const [fault,message] of [
@@ -350,8 +364,8 @@ async function spendInBrowser(wallet, secondTab) {
     await screenshot(wallet,"spend-pending");
     assert.equal(await wallet.locator("#balance").textContent(),"0");
     assert.equal(acceptedMelts,meltFault==="after" ? 1 : 0);
-    await openWallet(wallet,true);
-    await openWallet(secondTab,true);
+    await openWallet(wallet,true,"send");
+    await openWallet(secondTab,true,"send");
     await wallet.getByRole("button",{name:"Check pending payment"}).click();
     if (meltFault === "before") {
         await wallet.getByRole("button",{name:"Retry saved payment"}).waitFor();
@@ -372,7 +386,8 @@ async function spendInBrowser(wallet, secondTab) {
     await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Check pending payment"}).click()));
     await Promise.all([wallet,secondTab].map(page=>page.waitForFunction(()=>document.querySelector("#balance").textContent==="4")));
     assert.equal(meltRequests,meltFault==="before" ? 2 : 1);
-    await openWallet(wallet,true);
+    await openWallet(wallet,true,"send");
+    await expand(wallet,"#invoice-options");
     assert.equal(await wallet.locator("#balance").textContent(),"4");
     assert.match(await wallet.locator("#activity-list li").first().textContent(),/Sent 8 sats.*Lightning · 2 sats fee/);
     assert.equal(await wallet.locator("#activity-list time").count(),2);
@@ -386,6 +401,7 @@ async function spendInBrowser(wallet, secondTab) {
 }
 
 async function downloadBackup(page) {
+    await view(page,"settings");
     const next = page.waitForEvent("download");
     await page.getByRole("button",{name:"Download backup"}).click();
     const file = root + "/backup-" + randomBytes(12).toString("hex") + ".caswallet";
@@ -407,6 +423,8 @@ async function restoreBackup(browser, path) {
 }
 
 async function releaseInBrowser(wallet) {
+    await view(wallet,"send");
+    await expand(wallet,"#invoice-options");
     await wallet.getByLabel("BOLT11 invoice").fill(fs.readFileSync(root+"/spend-invoice","utf8"));
     await wallet.getByRole("button",{name:"Review payment"}).click();
     await wallet.getByRole("button",{name:"Confirm payment"}).click();
@@ -415,6 +433,7 @@ async function releaseInBrowser(wallet) {
     assert.equal(acceptedMelts,0);
     assert.equal(await wallet.locator("#balance").textContent(),"0");
     const saved = fs.readFileSync(await downloadBackup(wallet));
+    await view(wallet,"send");
     const selectRelease = () => wallet.getByText("Release proofs from an expired unpaid payment",{exact:true}).click();
     const release = () => wallet.getByRole("button",{name:"Verify expiry and release proofs"}).click();
     await selectRelease();
@@ -449,6 +468,7 @@ async function releaseInBrowser(wallet) {
         await wallet.getByRole("status").filter({hasText:"Proofs remain reserved"}).waitFor();
         assert.equal(await wallet.locator("#balance").textContent(),"0");
         assert(saved.equals(fs.readFileSync(await downloadBackup(wallet))), "Vault changed during " + mode);
+        await view(wallet,"send");
     }
     expiryReply = "valid";
     await selectRelease();
@@ -469,6 +489,7 @@ async function releaseInBrowser(wallet) {
 async function sendInBrowser(browser, context, wallet) {
     const stale = await downloadBackup(wallet);
     sendPhase = true;
+    await view(wallet,"send");
     await wallet.getByLabel("Cashu token amount (sats)").fill("2");
     await wallet.getByRole("button",{name:"Review token"}).click();
     await wallet.getByRole("button",{name:"Create bearer token"}).waitFor();
@@ -482,6 +503,7 @@ async function sendInBrowser(browser, context, wallet) {
     await context.close(); // Fence the old profile before using its copy.
     const pending = await restoreBackup(browser,pendingBackup);
     let page = pending.page;
+    await view(page,"send");
     await page.getByRole("button",{name:"Check pending send"}).click();
     if (meltFault === "before") {
         await page.getByRole("button",{name:"Retry saved send"}).waitFor();
@@ -501,6 +523,7 @@ async function sendInBrowser(browser, context, wallet) {
     await pending.context.close();
     const restored = await restoreBackup(browser,completed);
     page = restored.page;
+    await view(page,"send");
     await page.getByRole("button",{name:"Check restored proofs"}).click();
     await page.waitForFunction(()=>document.querySelector("#balance").textContent==="1");
     await page.getByRole("button",{name:"Show saved token"}).click();
@@ -509,6 +532,7 @@ async function sendInBrowser(browser, context, wallet) {
     const recipient = await contextFor(browser, multipleAccounts ? Array(32).fill(28) : ownerSecret, true);
     const receiver = await recipient.newPage();
     await openWallet(receiver,false);
+    await expand(receiver,"#manual-claim");
     await receiver.getByLabel("Read token from a QR image").setInputFiles(await qrImage(receiver,token));
     await receiver.getByRole("status").filter({hasText:"QR read"}).waitFor();
     assert.equal(await receiver.locator("#balance").textContent(),"0");
@@ -557,8 +581,12 @@ async function sendInBrowser(browser, context, wallet) {
         const context = await contextFor(browser);
         const sendGift = automatic ? await interceptDelivery(context) : undefined;
         const wallet = await context.newPage();
-        await openWallet(wallet,false);
-        await screenshot(wallet,"opening");
+        await openWallet(wallet,false,"home");
+        await screenshot(wallet,"home");
+        await wallet.getByRole("link",{name:"Receive to wallet"}).click();
+        await wallet.locator("#receive").waitFor();
+        await screenshot(wallet,"receive");
+        await expand(wallet,"#cashu-request");
         const request = await wallet.locator("#request").inputValue();
         assert.match(request,/^CREQB/);
         await wallet.getByRole("button",{name:"Show receive QR"}).click();
@@ -665,22 +693,20 @@ async function sendInBrowser(browser, context, wallet) {
         await Promise.all([wallet,secondTab].map(page=>paste(page,token)));
         await Promise.all([wallet,secondTab].map(page=>page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor()));
         assert.equal(swapRequests,expectedRequests);
-        const next = wallet.waitForEvent("download");
-        await wallet.getByRole("button",{name:"Download backup"}).click();
-        const backup = await next;
-        const encrypted = fs.readFileSync(await backup.path());
+        const backup = await downloadBackup(wallet);
+        const encrypted = fs.readFileSync(backup);
         assert(!encrypted.includes(Buffer.from(token)));
         const restored = await contextFor(browser);
         const page = await restored.newPage();
         await page.goto(walletOrigin);
         if (multipleAccounts) await page.getByRole("button",{name:"Use current signer account"}).click();
         await page.getByLabel("Wallet passphrase").fill("incorrect passphrase");
-        await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+        await page.getByLabel("Wallet backup file").setInputFiles(backup);
         await page.getByRole("button",{name:"Restore backup"}).click();
         await page.getByRole("status").filter({hasText:"Backup could not be restored"}).waitFor();
         await screenshot(page,"restore-refused");
         await page.getByLabel("Wallet passphrase").fill(passphrase);
-        await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+        await page.getByLabel("Wallet backup file").setInputFiles(backup);
         await page.getByRole("button",{name:"Restore backup"}).click();
         await page.getByRole("button",{name:"Check restored proofs"}).click();
         await page.waitForFunction(()=>document.querySelector("#balance").textContent==="14");
@@ -690,10 +716,11 @@ async function sendInBrowser(browser, context, wallet) {
         await page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor();
         assert.equal(swapRequests,expectedRequests);
         if (multipleAccounts) {
+            await view(wallet,"settings");
             await wallet.evaluate(() => window.fixtureSelectOwner(Array(32).fill(28)));
             await wallet.getByRole("button",{name:"Use current signer account"}).click();
             await wallet.getByLabel("Wallet passphrase").fill(passphrase);
-            await wallet.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+            await wallet.getByLabel("Wallet backup file").setInputFiles(backup);
             await wallet.getByRole("button",{name:"Restore backup"}).click();
             await wallet.getByRole("status").filter({hasText:"Backup could not be restored"}).waitFor();
             await wallet.getByLabel("Wallet passphrase").fill(passphrase);
@@ -702,6 +729,7 @@ async function sendInBrowser(browser, context, wallet) {
             assert.equal(await wallet.locator("#balance").textContent(),"0");
             assert.equal(await wallet.locator("#activity-list li").count(),0);
             assert.notEqual(await wallet.locator("#request").inputValue(),request);
+            await view(wallet,"settings");
             await wallet.evaluate(bytes => window.fixtureSelectOwner(bytes),ownerSecret);
             await wallet.getByRole("button",{name:"Use current signer account"}).click();
             await wallet.getByLabel("Wallet passphrase").fill(passphrase);

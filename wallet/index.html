@@ -2,26 +2,31 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
     <meta name="referrer" content="no-referrer">
     <meta name="robots" content="noindex,nofollow">
+    <meta name="theme-color" content="#121015">
+    <link rel="manifest" href="/wallet.webmanifest">
+    <link rel="apple-touch-icon" href="/wallet-icon-192.png">
     <title>Cashu Wallet · Lightning Goats</title>
     <link rel="stylesheet" href="/wallet.css">
     <script type="module" src="/wallet.js"></script>
 </head>
 <body>
     <main>
-        <header>
-            <p class="project">Lightning Goats</p>
-            <h1>Cashu Wallet</h1>
+        <header class="app-header">
+            <img src="/wallet-icon-192.png" width="44" height="44" alt="">
+            <div><p class="project">Lightning Goats</p><h1>Cashu Wallet</h1></div>
         </header>
         <p id="status" role="status" aria-live="polite"></p>
+        <div id="account-host">
         <section id="wallet-account" class="panel" aria-label="Nostr account" hidden>
             <h2>Nostr account</h2>
             <p id="active-owner"></p>
             <p>Your signer authorizes the account. Your wallet passphrase unlocks the funds in this browser.</p>
             <button id="select-owner" class="secondary" type="button">Use current signer account</button>
         </section>
+        </div>
         <form id="access" hidden>
             <label for="passphrase">Wallet passphrase</label>
             <input id="passphrase" type="password" required autocomplete="off" maxlength="1024">
@@ -35,24 +40,38 @@
             </fieldset>
         </form>
         <section id="wallet" hidden aria-label="Unlocked wallet">
-            <div class="balance">
-                <div><span>Available balance</span><p><output id="balance">0</output> sats</p>
-                    <span id="pending-balance" class="muted" hidden></span></div>
-                <button id="lock" type="button" class="secondary">Lock</button>
-            </div>
-            <nav class="actions wallet-nav" aria-label="Wallet actions">
+            <nav class="wallet-nav" aria-label="Wallet navigation">
+                <a href="#home" aria-current="page">Home</a>
                 <a href="#send">Send</a>
                 <a href="#receive">Receive</a>
                 <a href="#activity">Activity</a>
-                <a href="#backup">Backup</a>
+                <a href="#settings">Settings</a>
             </nav>
             <section id="restore-proof-check" class="panel" hidden>
                 <h2>Check restored proofs</h2>
                 <p>Close any other copy of this wallet. The mint can check proofs present in this backup.</p>
                 <button id="check-restored-proofs" type="button">Check restored proofs</button>
             </section>
-            <section class="panel" id="receive">
-                <h2>Set up receiving</h2>
+            <section id="home" data-wallet-view aria-label="Home">
+                <div class="balance">
+                    <span>Available balance</span>
+                    <p><output id="balance">0</output> <span>sats</span></p>
+                    <div class="home-actions">
+                        <a href="#send" aria-label="Send from wallet"><span aria-hidden="true">↗</span> Send</a>
+                        <a href="#receive" aria-label="Receive to wallet"><span aria-hidden="true">↙</span> Receive</a>
+                    </div>
+                </div>
+                <section class="panel">
+                    <div class="panel-head"><h2>Recent activity</h2><a href="#activity">View all</a></div>
+                    <p id="recent-empty" class="muted">Your completed payments will appear here.</p>
+                    <ul id="recent-list" class="payment-list" aria-label="Recent wallet payments"></ul>
+                </section>
+            </section>
+            <p id="pending-balance" class="operation-status" hidden></p>
+            <section id="receive" data-wallet-view aria-labelledby="receive-heading" hidden>
+            <h2 class="view-title" id="receive-heading" tabindex="-1">Receive</h2>
+            <section class="panel">
+                <h2>Lightning address</h2>
                 <div id="address-service" hidden>
                     <p id="address-status">Load your Lightning address with your Nostr signer.</p>
                     <div class="actions">
@@ -65,6 +84,8 @@
                         <button id="save-address" type="button">Confirm and sign</button>
                     </div>
                 </div>
+                <details id="cashu-request">
+                <summary>Reusable Cashu request</summary>
                 <label for="request">Reusable locked receive request</label>
                 <textarea id="request" readonly rows="3"></textarea>
                 <div class="actions">
@@ -73,9 +94,10 @@
                     <a id="cas-setup" rel="noreferrer" target="_blank">Open CAS setup</a>
                 </div>
                 <canvas id="receive-qr" role="img" aria-label="Reusable locked Cashu request QR" hidden></canvas>
+                </details>
             </section>
             <section class="panel">
-                <h2>Claim a payment</h2>
+                <h2>Incoming payments</h2>
                 <p id="automatic-claim-status" class="muted" role="status" hidden></p>
                 <div id="address-inbox" hidden>
                     <button id="load-payments" type="button" class="secondary">Load Lightning payments</button>
@@ -83,6 +105,7 @@
                     <ul id="address-payments" aria-label="Incoming Lightning payments"></ul>
                     <button id="older-payments" type="button" class="secondary" hidden>Load older payments</button>
                 </div>
+                <details id="manual-claim"><summary>Import a Cashu token</summary>
                 <form id="claim">
                     <label for="token">Cashu token</label>
                     <p class="muted">Paste a bearer token from this mint or an export locked to this wallet.</p>
@@ -94,13 +117,27 @@
                         <a id="cas-inbox" rel="noreferrer" target="_blank">Open CAS inbox</a>
                     </div>
                 </form>
+                </details>
                 <div id="pending" hidden>
                     <p>An import is pending. Recover it before importing another token.</p>
                     <button id="recover" type="button">Recover pending import</button>
                 </div>
             </section>
-            <section class="panel" id="send">
-                <h2>Pay a Lightning invoice</h2>
+            </section>
+            <section id="send" data-wallet-view aria-labelledby="send-heading" hidden>
+            <h2 class="view-title" id="send-heading" tabindex="-1">Send</h2>
+            <section class="panel">
+                <h2>Pay a Lightning address</h2>
+                <form id="address-form">
+                    <p class="muted">Enter a Lightning Goats address, such as name@lightning-goats.com.</p>
+                    <label for="address">Lightning Address</label>
+                    <input id="address" placeholder="name@lightning-goats.com" required maxlength="254" autocomplete="off" spellcheck="false">
+                    <label for="address-amount">Lightning Address amount (sats)</label>
+                    <input id="address-amount" type="number" min="1" step="1" required>
+                    <button type="submit">Review Lightning payment</button>
+                </form>
+                <details id="invoice-options">
+                    <summary>Pay a Lightning invoice</summary>
                 <form id="spend-form">
                     <label for="invoice">BOLT11 invoice</label>
                     <textarea id="invoice" required rows="3" maxlength="4096" autocomplete="off" spellcheck="false"></textarea>
@@ -109,6 +146,8 @@
                     <div class="actions">
                         <button id="review-payment" type="submit">Review payment</button>
                     </div>
+                </form>
+                </details>
                     <div id="spend-review" hidden>
                         <p id="spend-address-review" hidden></p>
                         <dl>
@@ -122,15 +161,6 @@
                             <button id="cancel-payment" type="button" class="secondary">Cancel review</button>
                         </div>
                     </div>
-                </form>
-                <form id="address-form">
-                    <p class="muted">Use a supported domain, or paste a BOLT11 invoice above.</p>
-                    <label for="address">Lightning Address</label>
-                    <input id="address" placeholder="name@example.com" required maxlength="254" autocomplete="off" spellcheck="false">
-                    <label for="address-amount">Lightning Address amount (sats)</label>
-                    <input id="address-amount" type="number" min="1" step="1" required>
-                    <button type="submit">Look up address and review</button>
-                </form>
                 <div id="spend-pending" hidden>
                     <p>Pending payment of <output id="pending-spend-amount"></output> sats.
                         Maximum total <output id="pending-spend-maximum"></output> sats.</p>
@@ -182,16 +212,30 @@
                     </div>
                 </div>
             </section>
-            <section class="panel" id="activity">
-                <h2>Wallet activity</h2>
+            </section>
+            <section class="panel" id="activity" data-wallet-view aria-labelledby="activity-heading" hidden>
+                <h2 class="view-title" id="activity-heading" tabindex="-1">Activity</h2>
                 <p id="activity-empty" class="muted">No activity recorded for this wallet yet.</p>
-                <ul id="activity-list" aria-label="Completed wallet payments"></ul>
+                <ul id="activity-list" class="payment-list" aria-label="Completed wallet payments"></ul>
                 <button id="show-earlier-activity" type="button" class="secondary" hidden>Show earlier activity</button>
             </section>
-            <section class="panel" id="backup">
+            <section id="settings" data-wallet-view aria-labelledby="settings-heading" hidden>
+                <h2 class="view-title" id="settings-heading" tabindex="-1">Settings</h2>
+                <div id="settings-account"></div>
+                <section class="panel">
+                    <h2>Wallet access</h2>
+                    <p id="wallet-mint" class="muted"></p>
+                    <div class="actions">
+                        <button id="lock" type="button" class="secondary">Lock wallet</button>
+                        <button id="install-wallet" type="button" class="secondary" hidden>Install wallet</button>
+                    </div>
+                    <p class="muted">To install manually, open your browser menu and look for Install app or Add to Home Screen. Wallet payments and sync need a connection.</p>
+                </section>
+                <section class="panel" id="backup">
                 <h2>Wallet backup</h2>
                 <p>Download a fresh encrypted backup after each wallet payment or import and before switching browser profiles.</p>
                 <button id="download" type="button" class="secondary">Download backup</button>
+                </section>
             </section>
         </section>
     </main>
