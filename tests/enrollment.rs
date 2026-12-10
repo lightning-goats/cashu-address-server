@@ -3721,6 +3721,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgPool) {
+    use roles::{apply_role_grants, assert_denied, role_pool};
     use std::sync::Arc;
 
     use axum::{
