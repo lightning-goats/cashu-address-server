@@ -15,9 +15,9 @@ export const balance = state => state.proofs.reduce((sum, proof) => sum + proof.
 
 // The SDK can retry NUT-19 cached endpoints. Submission and recovery are
 // controlled by the persisted plan instead, with no hidden network retries.
-async function openMint(origin) {
-    const allowedRead = /^(?:\/v1\/(?:info|keys|keysets)|\/v1\/keys\/[0-9a-f]{16,66})$/;
-    const allowedPost = new Set(["/v1/checkstate", "/v1/swap", "/v1/restore"]);
+export async function openMint(origin) {
+    const allowedRead = /^\/v1\/(?:info|keys|keysets|keys\/[0-9a-f]{16,66}|melt\/quote\/bolt11\/[0-9a-f-]{36})$/;
+    const allowedPost = new Set(["/v1/checkstate", "/v1/swap", "/v1/restore", "/v1/melt/quote/bolt11", "/v1/melt/bolt11"]);
     const mint = new Mint(origin, {customRequest: async ({endpoint, method = "GET", requestBody}) => {
         const url = new URL(endpoint);
         if (url.origin !== origin || url.search || url.hash || url.username || url.password ||
@@ -146,7 +146,7 @@ async function commitOutputs(session, box, state, wallet, proofs) {
 export function importToken(session, config, encoded) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
-        if (state.pending) throw new Error("Recover the pending import before importing another token.");
+        if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
         const wallet = await openMint(config.mint);
         const token = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending);
         const ids = await fingerprints(token.proofs);
@@ -183,7 +183,7 @@ async function submitPending(session, box, state, wallet) {
 export function recoverPending(session, config) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
-        if (!state.pending) return {kind: "empty"};
+        if (!state.pending || state.pending.kind === "melt") return {kind: "empty"};
         const wallet = await openMint(config.mint);
         const plan = thaw(state.pending);
         const inputs = await wallet.checkProofsStates(plan.inputs);

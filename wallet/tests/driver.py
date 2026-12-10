@@ -1,17 +1,24 @@
 from contextlib import ExitStack
 from pathlib import Path
 import os
+import sqlite3
 import subprocess
 import sys
 from unittest.mock import patch
 
 from attended_cas import start_cas, wait_for
 from attended_mint import fixture, stop_process
+from mint_acceptance import invoice
 
 root, support, binary, inbox = map(Path, sys.argv[1:])
 pg = Path("/usr/lib/postgresql/18/bin")
+melt_fault = os.environ.get("CAS_WALLET_TEST_MELT_FAULT")
+runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault else None
 with ExitStack() as stack:
-    adapter, mint = stack.enter_context(fixture(support, binary, 0))
+    adapter, mint = stack.enter_context(fixture(support, binary, 0, issuer_runtime=runtime, wallet_spend=bool(melt_fault)))
+    if melt_fault:
+        adapter.reserve.destination = invoice(8, memo="disposable browser spend")
+        (root / "spend-invoice").write_text(adapter.reserve.destination[0])
     edge = adapter.root / "edge.sock"
     spawn = subprocess.Popen
 
@@ -43,7 +50,22 @@ with ExitStack() as stack:
     adapter.settlement_requests.put_nowait(1)
     wait_for(lambda: snapshot() == "1:1:1", processes, "one CAS-issued paid invoice", 45)
     (root / "issuance-ready").touch(exist_ok=False)
-    assert child.wait(timeout=50) == 0
+    if melt_fault:
+        wait_for((root / "settle-melt").is_file, processes, "browser observed a durable pending melt", 90)
+        assert adapter.reserve.pay_attempts == 1
+        adapter.reserve.complete_sends = True
+        (root / "melt-ready").touch(exist_ok=False)
+    assert child.wait(timeout=60) == 0
     assert snapshot() == "1:1:1"
-    assert adapter.reserve.pay_attempts == 0
-    print("Database before settlement 1:0:0. After browser import and replay 1:1:1. No real Lightning spend.")
+    assert adapter.reserve.pay_attempts == (1 if melt_fault else 0)
+    if melt_fault:
+        database = adapter.root / "mint/db/mint.sqlite3"
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+            db.execute("PRAGMA query_only=ON")
+            quote, = db.execute("SELECT quote, amount, fee_paid FROM melt_quotes WHERE state='PAID'").fetchall()
+            assert quote[1:] == (8, 1)
+            assert db.execute("SELECT sum(amount) FROM proofs_used WHERE melt_quote=?", (quote[0],)).fetchone() == (14,)
+            assert db.execute("SELECT count(*) FROM proofs_pending WHERE melt_quote=?", (quote[0],)).fetchone() == (0,)
+            assert db.execute("SELECT sum(amount) FROM promises WHERE melt_quote=? AND c_ IS NOT NULL", (quote[0],)).fetchone() == (4,)
+        print("Issuer spent 14 sats of original wallet inputs, debited 8 plus 1 Lightning fee, and signed 4 sats change.")
+    print("CAS fixture state 1:0:0 -> 1:1:1. Synthetic outgoing payments:", adapter.reserve.pay_attempts)

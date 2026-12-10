@@ -1,10 +1,12 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveRequest, recoverPending} from "./wallet.js";
+import {confirmSpend, recoverSpend, reviewSpend, SpendError} from "./spend.js";
 
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button")];
 let session;
+let spendReview;
 let busy = false;
 const notice = value => { node("status").textContent = value; };
 
@@ -62,13 +64,27 @@ async function render() {
         node("request").value = "";
         node("token").value = "";
         node("passphrase").value = "";
+        node("invoice").value = "";
+        spendReview = undefined;
         return;
     }
     const {state} = await session.read();
-    node("balance").textContent = balance(state).toString();
+    const melt = state.pending?.kind === "melt";
+    const reserved = melt ? state.pending.payload.inputs.reduce((total, proof) => total + proof.amount, 0) : 0;
+    node("balance").textContent = (balance(state) - reserved).toString();
     node("request").value = receiveRequest(state, config);
     node("claim").hidden = Boolean(state.pending);
-    node("pending").hidden = !state.pending;
+    node("pending").hidden = !state.pending || melt;
+    node("spend-form").hidden = Boolean(state.pending);
+    node("spend-pending").hidden = !melt;
+    node("spend-retry").hidden = true;
+    if (melt) {
+        spendReview = undefined;
+        node("pending-spend-amount").textContent = state.pending.quote.amount;
+        node("pending-spend-maximum").textContent =
+            state.pending.quote.amount + state.pending.quote.fee_reserve + state.pending.inputFee;
+    }
+    showSpendReview();
     node("access").hidden = true;
     node("wallet").hidden = false;
 }
@@ -82,7 +98,7 @@ async function action(run) {
     } catch (error) {
         // Errors from wallet libraries and untrusted mint responses can contain
         // payment material. Show only controlled, generic UI messages.
-        notice(error instanceof PublicError ? error.message : "The wallet action could not be completed. Check the wallet state before retrying.");
+        notice((error instanceof PublicError || error instanceof SpendError) ? error.message : "The wallet action could not be completed. Check the wallet state before retrying.");
     } finally {
         busy = false;
         controls.forEach(control => { control.disabled = false; });
@@ -129,7 +145,7 @@ node("restore-button").onclick = () => action(async () => {
     try { session = await restoreVault(config, passphrase, file); }
     catch { throw new PublicError("Backup could not be restored. Use the correct owner, passphrase and an empty wallet profile."); }
     await render();
-    notice("Backup restored. Check the balance and recover any pending import.");
+    notice("Backup restored. Check the balance and resolve any pending operation.");
 });
 
 node("lock").onclick = () => action(async () => {
@@ -168,6 +184,65 @@ node("recover").onclick = () => action(async () => {
     await render();
     notice(importMessage(result));
 });
+
+function showSpendReview() {
+    node("spend-review").hidden = !spendReview;
+    node("invoice").readOnly = Boolean(spendReview);
+    node("review-payment").hidden = Boolean(spendReview);
+    if (!spendReview) return;
+    node("spend-amount").textContent = spendReview.quote.amount;
+    node("spend-reserve").textContent = spendReview.quote.fee_reserve;
+    node("spend-input-fee").textContent = spendReview.inputFee;
+    node("spend-maximum").textContent = spendReview.maximum;
+}
+
+node("spend-form").onsubmit = event => {
+    event.preventDefault();
+    if (spendReview) return;
+    action(async () => {
+        spendReview = await reviewSpend(session, config, node("invoice").value);
+        showSpendReview();
+        notice("Review the amount and fees before paying.");
+    });
+};
+
+node("cancel-payment").onclick = () => {
+    spendReview = undefined;
+    showSpendReview();
+};
+
+function showSpendResult(result) {
+    if (result.kind === "paid") {
+        notice(`Paid ${result.amount} sats. Lightning fee ${result.networkFee} sats. Mint input fee ${result.inputFee} sats.`);
+    } else if (result.kind === "retry") {
+        node("spend-retry").hidden = false;
+        notice("The mint reports this payment unpaid. You can retry the saved payment.");
+    } else if (result.kind === "empty") {
+        notice("No pending Lightning payment.");
+    } else {
+        notice("Lightning payment pending. Check this payment before trying another.");
+    }
+}
+
+node("confirm-payment").onclick = () => {
+    if (!spendReview) return;
+    action(async () => {
+        const reviewed = spendReview;
+        spendReview = undefined;
+        showSpendReview();
+        const result = await confirmSpend(session, config, reviewed);
+        node("invoice").value = "";
+        await render();
+        showSpendResult(result);
+    });
+};
+for (const [button, retry] of [["spend-check", false], ["spend-retry", true]]) {
+    node(button).onclick = () => action(async () => {
+        const result = await recoverSpend(session, config, retry);
+        await render();
+        showSpendResult(result);
+    });
+}
 
 node("download").onclick = () => action(async () => {
     const {box} = await session.read();

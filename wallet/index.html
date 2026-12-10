@@ -30,7 +30,7 @@
         </form>
         <section id="wallet" hidden aria-label="Unlocked wallet">
             <div class="balance">
-                <div><span>Stored balance</span><p><output id="balance">0</output> sats</p></div>
+                <div><span>Available balance</span><p><output id="balance">0</output> sats</p></div>
                 <button id="lock" type="button" class="secondary">Lock</button>
             </div>
             <section class="panel">
@@ -58,8 +58,38 @@
                 </div>
             </section>
             <section class="panel">
+                <h2>Pay a Lightning invoice</h2>
+                <form id="spend-form">
+                    <label for="invoice">BOLT11 invoice</label>
+                    <textarea id="invoice" required rows="3" maxlength="4096" autocomplete="off" spellcheck="false"></textarea>
+                    <div class="actions">
+                        <button id="review-payment" type="submit">Review payment</button>
+                    </div>
+                    <div id="spend-review" hidden>
+                        <dl>
+                            <dt>Invoice amount</dt><dd><output id="spend-amount"></output> sats</dd>
+                            <dt>Maximum Lightning fee</dt><dd><output id="spend-reserve"></output> sats</dd>
+                            <dt>Mint input fee</dt><dd><output id="spend-input-fee"></output> sats</dd>
+                            <dt>Maximum total</dt><dd><output id="spend-maximum"></output> sats</dd>
+                        </dl>
+                        <div class="actions">
+                            <button id="confirm-payment" type="button">Confirm payment</button>
+                            <button id="cancel-payment" type="button" class="secondary">Cancel review</button>
+                        </div>
+                    </div>
+                </form>
+                <div id="spend-pending" hidden>
+                    <p>Pending payment of <output id="pending-spend-amount"></output> sats.
+                        Maximum total <output id="pending-spend-maximum"></output> sats.</p>
+                    <div class="actions">
+                        <button id="spend-check" type="button">Check pending payment</button>
+                        <button id="spend-retry" type="button" class="secondary" hidden>Retry saved payment</button>
+                    </div>
+                </div>
+            </section>
+            <section class="panel">
                 <h2>Wallet backup</h2>
-                <p>Download a fresh encrypted backup after each credited payment and before switching browser profiles.</p>
+                <p>Download a fresh encrypted backup after each wallet payment or import and before switching browser profiles.</p>
                 <button id="download" type="button" class="secondary">Download backup</button>
             </section>
         </section>

@@ -21,3 +21,7 @@ a { color: #215243; text-underline-offset: .18em; }
 #status:empty { display: none; }
 #status { padding: .72rem 1rem; background: #e1ebe0; border-radius: .45rem; }
 #restore { margin-top: 1rem; border: 1px solid #cbd6cb; }
+
+#spend-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; margin: 1rem 0; }
+#spend-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+#spend-review :is(dt, dd):nth-last-child(-n+2) { font-weight: 650; }

@@ -23,6 +23,13 @@ let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
+const meltFault = process.env.CAS_WALLET_TEST_MELT_FAULT;
+assert(!meltFault || ["before", "after"].includes(meltFault));
+let meltRequests = 0;
+let meltQuotes = 0;
+let acceptedMelts = 0;
+let firstMelt;
+let incompleteChangeResponses = 0;
 
 const edgeRequest = (request) => new Promise((resolve, reject) => {
     const url = new URL(request.url());
@@ -74,6 +81,17 @@ async function contextFor(browser, key = ownerSecret) {
                     assert(body.equals(firstSwap), "retry changed the saved swap request");
                 }
             }
+            if (url.pathname === "/v1/melt/quote/bolt11" && request.method() === "POST") meltQuotes++;
+            if (url.pathname === "/v1/melt/bolt11") {
+                assert(meltFault);
+                meltRequests++;
+                if (meltRequests === 1) {
+                    firstMelt = body;
+                    if (meltFault === "before") return route.abort("failed");
+                } else {
+                    assert(body.equals(firstMelt), "retry changed the saved confirmed melt");
+                }
+            }
             const result = await fetch(new URL(url.pathname + url.search,mintUpstream), {
                 method:request.method(), body:body || undefined,
                 headers:body ? {"content-type":"application/json"} : {},
@@ -83,8 +101,19 @@ async function contextFor(browser, key = ownerSecret) {
                 acceptedSwaps++;
                 if (fault === "after" && acceptedSwaps === 1) return route.abort("failed");
             }
+            if (url.pathname === "/v1/melt/bolt11" && result.ok) {
+                acceptedMelts++;
+                assert.equal(JSON.parse(data).state, "PENDING");
+                if (meltFault === "after" && acceptedMelts === 1) return route.abort("failed");
+            }
             if (url.pathname === "/v1/restore" && result.ok) {
                 const reply = JSON.parse(data);
+                if (meltFault && fs.existsSync(root+"/melt-ready") && reply.outputs?.length &&
+                    incompleteChangeResponses === 0) {
+                    incompleteChangeResponses++;
+                    return route.fulfill({status:200,headers:cors,contentType:"application/json",
+                        body:JSON.stringify({outputs:reply.outputs,signatures:[]})});
+                }
                 if (reply.outputs?.length && reply.outputs.length === reply.signatures?.length) restores++;
             }
             if (url.pathname === "/v1/checkstate" && result.ok && acceptedSwaps) {
@@ -110,11 +139,64 @@ async function paste(page, token) {
     await page.getByLabel("Token exported from your signed CAS inbox").fill(token);
     await page.getByRole("button",{name:"Import token"}).click();
 }
-async function waitForIssue() {
-    for (let i=0; !fs.existsSync(root+"/issuance-ready"); i++) {
-        if (i>450) throw new Error("CAS issuance not available");
+async function waitForFile(name) {
+    for (let i=0; !fs.existsSync(root+"/"+name); i++) {
+        if (i>450) throw new Error("Fixture milestone not available: "+name);
         await new Promise(resolve=>setTimeout(resolve,100));
     }
+}
+
+async function spendInBrowser(wallet, secondTab) {
+    const invoice = fs.readFileSync(root+"/spend-invoice", "utf8");
+    const review = async () => {
+        await wallet.getByLabel("BOLT11 invoice").fill(invoice);
+        await wallet.getByRole("button",{name:"Review payment"}).click();
+        await wallet.getByRole("button",{name:"Confirm payment"}).waitFor()
+            .catch(async()=>{throw new Error("Melt review failed: "+await wallet.locator("#status").textContent());});
+    };
+    await review();
+    for (const [id,value] of [["spend-amount","8"],["spend-reserve","4"],["spend-input-fee","1"],["spend-maximum","13"]]) {
+        assert.equal(await wallet.locator("#"+id).textContent(), value);
+    }
+    assert.equal(meltRequests,0,"review attempted to pay");
+    await wallet.getByRole("button",{name:"Cancel review"}).click();
+    assert.equal(await wallet.locator("#balance").textContent(),"14");
+    await review();
+    await wallet.getByRole("button",{name:"Confirm payment"}).click();
+    await wallet.getByRole("status").filter({hasText:"Lightning payment pending"}).waitFor();
+    assert.equal(await wallet.locator("#balance").textContent(),"0");
+    assert.equal(acceptedMelts,meltFault==="after" ? 1 : 0);
+    await openWallet(wallet,true);
+    await openWallet(secondTab,true);
+    await wallet.getByRole("button",{name:"Check pending payment"}).click();
+    if (meltFault === "before") {
+        await wallet.getByRole("button",{name:"Retry saved payment"}).waitFor();
+        assert.equal(meltRequests,1,"a read-only check resubmitted the melt");
+        await wallet.getByRole("button",{name:"Retry saved payment"}).click();
+    }
+    await wallet.getByRole("status").filter({hasText:"Lightning payment pending"}).waitFor();
+    assert.equal(acceptedMelts,1);
+    assert.equal(meltRequests,meltFault==="before" ? 2 : 1);
+    fs.closeSync(fs.openSync(root+"/settle-melt","wx",0o600));
+    await waitForFile("melt-ready");
+    const incomplete = wallet.waitForResponse(response => new URL(response.url()).pathname === "/v1/restore");
+    await wallet.getByRole("button",{name:"Check pending payment"}).click();
+    await incomplete;
+    await wallet.waitForFunction(()=>!document.querySelector("#spend-check").disabled);
+    assert.equal(await wallet.locator("#balance").textContent(),"0");
+    assert.equal(incompleteChangeResponses,1,"incomplete change was not exercised");
+    await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Check pending payment"}).click()));
+    await Promise.all([wallet,secondTab].map(page=>page.waitForFunction(()=>document.querySelector("#balance").textContent==="4")));
+    assert.equal(meltRequests,meltFault==="before" ? 2 : 1);
+    await openWallet(wallet,true);
+    assert.equal(await wallet.locator("#balance").textContent(),"4");
+    await wallet.getByLabel("BOLT11 invoice").fill(invoice);
+    await wallet.getByRole("button",{name:"Review payment"}).click();
+    await wallet.getByRole("status").filter({hasText:"already paid by this wallet"}).waitFor();
+    assert.equal(meltQuotes,2,"duplicate invoice reached the mint");
+    console.log(JSON.stringify({melt_fault:meltFault,invoice_sats:8,maximum_lightning_fee:4,mint_input_fee:1,
+        change_sats:4,recovery_survives_reload:true,one_accepted_melt:acceptedMelts,byte_identical_retry:meltFault==="before",
+        repeated_invoice_denied:true,incomplete_change_held:true}));
 }
 
 (async () => {
@@ -151,11 +233,16 @@ async function waitForIssue() {
             const callback = new URL(discovery.callback);
             if (callback.origin !== location.origin) throw new Error("Unexpected callback origin");
             callback.searchParams.set("amount","15000");
-            return (await fetch(callback).then(response=>response.json())).pr;
+            const reply = await fetch(callback);
+            const payment = await reply.json();
+            if (!reply.ok || typeof payment.pr !== "string") {
+                throw new Error("CAS fixture callback returned " + reply.status + (payment.status === "ERROR" ? " (LNURL error)" : ""));
+            }
+            return payment.pr;
         },alias);
         assert.match(invoice,/^lnbc/);
         fs.closeSync(fs.openSync(root+"/invoice-ready","wx",0o600));
-        await waitForIssue();
+        await waitForFile("issuance-ready");
         await cas.goto(casOrigin+"/cas/inbox");
         await cas.getByRole("button",{name:"Sign to view payments"}).click();
         await cas.getByText("Ecash issued",{exact:false}).waitFor();
@@ -207,8 +294,10 @@ async function waitForIssue() {
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,
             net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));
+        if (meltFault) await spendInBrowser(wallet,secondTab);
     } finally { await browser.close(); }
 })().catch(error => {
     console.error(error.message);
+    console.error(error.stack?.split("\n").slice(1,4).join("\n"));
     process.exitCode = 1;
 });
