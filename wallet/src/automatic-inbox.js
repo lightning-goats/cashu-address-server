@@ -2,7 +2,8 @@ import {CasError} from "./cas.js";
 import {importToken, recoverPending} from "./wallet.js";
 
 const operationId = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const intervalMs = 8000;
+// Two open tabs stay within the wallet ingress limit of 12 polls per minute.
+const intervalMs = 11000;
 
 export function startAutomaticInbox(session, config, access, {canClaim, onChange, onStatus}) {
     const lifecycle = new AbortController();
@@ -12,8 +13,8 @@ export function startAutomaticInbox(session, config, access, {canClaim, onChange
     let before;
     let expires = access.expires;
 
-    function schedule() {
-        if (!signal.aborted) timer = setTimeout(run, intervalMs);
+    function schedule(delay = intervalMs) {
+        if (!signal.aborted) timer = setTimeout(run, delay);
     }
 
     async function run() {
@@ -81,6 +82,10 @@ export function startAutomaticInbox(session, config, access, {canClaim, onChange
                 return;
             }
             onStatus("Signed inbox sync is retrying.");
+            if (error instanceof CasError && error.status === 429) {
+                schedule(intervalMs * 2);
+                return;
+            }
         }
         schedule();
     }

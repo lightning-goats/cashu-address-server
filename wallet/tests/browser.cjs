@@ -1025,7 +1025,7 @@ async function directInBrowser(browser, relay, sender) {
             await wallet.getByRole("button",{name:"Lock wallet"}).click();
             await wallet.getByText("Wallet locked.").waitFor();
             const countAtLock = automaticPolls;
-            await new Promise(resolve=>setTimeout(resolve,8500));
+            await new Promise(resolve=>setTimeout(resolve,11500));
             assert.equal(automaticPolls,countAtLock);
             console.log("Signed inbox polled without another Nostr signature, recovered, preserved replay protection and stopped at lock.");
         }
