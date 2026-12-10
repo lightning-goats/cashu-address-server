@@ -1,4 +1,5 @@
 import {verifyEvent} from "nostr-tools/pure";
+import {npubEncode} from "nostr-tools/nip19";
 import {casClient, CasError} from "./cas.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, recoverPending} from "./wallet.js";
@@ -33,14 +34,17 @@ async function loadRuntimeConfig(base) {
     return {...base, owner, relay: url.href};
 }
 
-const config = __WALLET_RUNTIME_CONFIG__
+const baseConfig = __WALLET_RUNTIME_CONFIG__
     ? await loadRuntimeConfig(__WALLET_CONFIG__).catch(() => null)
     : __WALLET_CONFIG__;
-if (!config) {
+if (!baseConfig) {
     notice("The wallet configuration is unavailable. Contact the operator.");
     throw new Error("Wallet configuration unavailable");
 }
-const cas = config.casReceive ? casClient(config) : undefined;
+let config = baseConfig.multipleAccounts ? {...baseConfig, owner: undefined} : baseConfig;
+let cas = config.casReceive ? casClient(config) : undefined;
+node("wallet-account").hidden = false;
+node("select-owner").hidden = !baseConfig.multipleAccounts;
 
 async function authorizeOwner() {
     if (location.origin !== config.origin || !window.isSecureContext) throw new Error("Open the approved wallet origin.");
@@ -59,10 +63,12 @@ async function authorizeOwner() {
 }
 
 async function render() {
+    node("active-owner").textContent = config.owner
+        ? npubEncode(config.owner) : "Choose an account in your browser signer.";
     if (!session) {
-        node("access").hidden = false;
+        node("access").hidden = !config.owner;
         node("wallet").hidden = true;
-        const exists = await walletExists();
+        const exists = config.owner ? await walletExists(config) : false;
         node("open").textContent = exists ? "Unlock wallet" : "Create wallet";
         node("new-help").hidden = exists;
         node("restore").hidden = exists;
@@ -129,6 +135,21 @@ node("cas-setup").href = config.cas + "/cas/setup";
 node("cas-inbox").href = config.cas + "/cas/inbox";
 node("address-service").hidden = !cas;
 node("address-inbox").hidden = !cas;
+
+node("select-owner").onclick = () => action(async () => {
+    const signer = window.nostr;
+    if (!signer) throw new PublicError("Open a Nostr browser signer, select the desired account, and try again.");
+    let owner;
+    try { owner = await signer.getPublicKey(); }
+    catch { throw new PublicError("The signer did not share an account. Approve the account request and try again."); }
+    if (!/^[a-f0-9]{64}$/.test(owner)) throw new PublicError("The signer returned an invalid Nostr public key.");
+    session = undefined;
+    config = {...baseConfig, owner};
+    cas = config.casReceive ? casClient(config) : undefined;
+    await render();
+    notice("Nostr account selected. Use its passphrase to open the wallet.");
+    node("passphrase").focus();
+});
 
 function resetAddress() {
     enrollmentRequest = undefined;
@@ -244,7 +265,7 @@ node("access").onsubmit = event => {
     action(async () => {
         const passphrase = takePassphrase();
         await ensureOwner();
-        const exists = await walletExists();
+        const exists = await walletExists(config);
         if (!exists && passphrase.length < 16) throw new PublicError("Use a passphrase of at least 16 characters.");
         try {
             session = exists ? await unlockVault(config, passphrase) : await createVault(config, passphrase, newWallet());

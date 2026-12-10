@@ -16,6 +16,12 @@
             <h1>Cashu Wallet</h1>
         </header>
         <p id="status" role="status" aria-live="polite"></p>
+        <section id="wallet-account" class="panel" aria-label="Nostr account" hidden>
+            <h2>Nostr account</h2>
+            <p id="active-owner"></p>
+            <p>Your signer authorizes the account. Your wallet passphrase unlocks the funds in this browser.</p>
+            <button id="select-owner" class="secondary" type="button">Use current signer account</button>
+        </section>
         <form id="access" hidden>
             <label for="passphrase">Wallet passphrase</label>
             <input id="passphrase" type="password" required autocomplete="off" maxlength="1024">
@@ -33,7 +39,12 @@
                 <div><span>Available balance</span><p><output id="balance">0</output> sats</p></div>
                 <button id="lock" type="button" class="secondary">Lock</button>
             </div>
-            <section class="panel">
+            <nav class="actions wallet-nav" aria-label="Wallet actions">
+                <a href="#send">Send</a>
+                <a href="#receive">Receive</a>
+                <a href="#backup">Backup</a>
+            </nav>
+            <section class="panel" id="receive">
                 <h2>Set up receiving</h2>
                 <div id="address-service" hidden>
                     <p id="address-status">Load your Lightning address with your Nostr signer.</p>
@@ -75,7 +86,7 @@
                     <button id="recover" type="button">Recover pending import</button>
                 </div>
             </section>
-            <section class="panel">
+            <section class="panel" id="send">
                 <h2>Pay a Lightning invoice</h2>
                 <form id="spend-form">
                     <label for="invoice">BOLT11 invoice</label>
@@ -105,7 +116,7 @@
                     </div>
                 </div>
             </section>
-            <section class="panel">
+            <section class="panel" id="backup">
                 <h2>Wallet backup</h2>
                 <p>Download a fresh encrypted backup after each wallet payment or import and before switching browser profiles.</p>
                 <button id="download" type="button" class="secondary">Download backup</button>

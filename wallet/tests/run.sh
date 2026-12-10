@@ -42,6 +42,7 @@ fi
 cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
 WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
+    WALLET_MULTIPLE_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
 env -i PATH="$PATH" \
     PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
@@ -50,6 +51,7 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
+    CAS_WALLET_TEST_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     CAS_WALLET_TEST_MELT_FAULT="${CAS_WALLET_TEST_MELT_FAULT:-}" CAS_WALLET_TEST_ISSUER_RUNTIME="$issuer_runtime" \
     "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
         "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"

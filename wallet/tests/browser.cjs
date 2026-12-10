@@ -22,6 +22,7 @@ let unspentOutputs = false;
 let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
+const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
 assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
 const meltFault = process.env.CAS_WALLET_TEST_MELT_FAULT;
@@ -48,8 +49,11 @@ async function contextFor(browser, key = ownerSecret) {
     const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true});
     await context.addInitScript({content: nostr + `
         if ([${JSON.stringify(walletOrigin)},${JSON.stringify(casOrigin)}].includes(location.origin)) {
-            const signer=Uint8Array.from(${JSON.stringify(key)});
-            window.nostr={getPublicKey:async()=>NostrTools.getPublicKey(signer),signEvent:async event=>NostrTools.finalizeEvent(event,signer)};
+            window.fixtureSelectOwner=bytes=>{
+                const signer=Uint8Array.from(bytes);
+                window.nostr={getPublicKey:async()=>NostrTools.getPublicKey(signer),signEvent:async event=>NostrTools.finalizeEvent(event,signer)};
+            };
+            window.fixtureSelectOwner(${JSON.stringify(key)});
         }`});
     await context.route("**/*", async route => {
         const request = route.request();
@@ -131,6 +135,7 @@ async function contextFor(browser, key = ownerSecret) {
 
 async function openWallet(page, existing) {
     await page.goto(walletOrigin);
+    if (multipleAccounts) await page.getByRole("button",{name:"Use current signer account"}).click();
     await page.getByLabel("Wallet passphrase").fill(passphrase);
     await page.getByRole("button",{name:existing ? "Unlock wallet" : "Create wallet"}).click();
     await page.getByRole("region",{name:"Unlocked wallet"}).waitFor({timeout:7000})
@@ -203,14 +208,16 @@ async function spendInBrowser(wallet, secondTab) {
 (async () => {
     const browser = await chromium.launch({headless:true,args:["--disable-background-networking"]});
     try {
-        const wrong = await contextFor(browser, Array(32).fill(28));
-        const denied = await wrong.newPage();
-        await denied.goto(walletOrigin);
-        await denied.getByLabel("Wallet passphrase").fill(passphrase);
-        await denied.getByRole("button",{name:"Create wallet"}).click();
-        await denied.getByRole("status").filter({hasText:"configured NIP-07 owner"}).waitFor();
-        assert(!(await denied.locator("#wallet").isVisible()));
-        await wrong.close();
+        if (!multipleAccounts) {
+            const wrong = await contextFor(browser, Array(32).fill(28));
+            const denied = await wrong.newPage();
+            await denied.goto(walletOrigin);
+            await denied.getByLabel("Wallet passphrase").fill(passphrase);
+            await denied.getByRole("button",{name:"Create wallet"}).click();
+            await denied.getByRole("status").filter({hasText:"configured NIP-07 owner"}).waitFor();
+            assert(!(await denied.locator("#wallet").isVisible()));
+            await wrong.close();
+        }
 
         const context = await contextFor(browser);
         const wallet = await context.newPage();
@@ -306,6 +313,7 @@ async function spendInBrowser(wallet, secondTab) {
         const restored = await contextFor(browser);
         const page = await restored.newPage();
         await page.goto(walletOrigin);
+        if (multipleAccounts) await page.getByRole("button",{name:"Use current signer account"}).click();
         await page.getByLabel("Wallet passphrase").fill("incorrect passphrase");
         await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
         await page.getByRole("button",{name:"Restore backup"}).click();
@@ -317,6 +325,27 @@ async function spendInBrowser(wallet, secondTab) {
         await paste(page,token);
         await page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor();
         assert.equal(swapRequests,expectedRequests);
+        if (multipleAccounts) {
+            await wallet.evaluate(() => window.fixtureSelectOwner(Array(32).fill(28)));
+            await wallet.getByRole("button",{name:"Use current signer account"}).click();
+            await wallet.getByLabel("Wallet passphrase").fill(passphrase);
+            await wallet.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+            await wallet.getByRole("button",{name:"Restore backup"}).click();
+            await wallet.getByRole("status").filter({hasText:"Backup could not be restored"}).waitFor();
+            await wallet.getByLabel("Wallet passphrase").fill(passphrase);
+            await wallet.getByRole("button",{name:"Create wallet"}).click();
+            await wallet.getByRole("region",{name:"Unlocked wallet"}).waitFor();
+            assert.equal(await wallet.locator("#balance").textContent(),"0");
+            assert.notEqual(await wallet.locator("#request").inputValue(),request);
+            await wallet.evaluate(bytes => window.fixtureSelectOwner(bytes),ownerSecret);
+            await wallet.getByRole("button",{name:"Use current signer account"}).click();
+            await wallet.getByLabel("Wallet passphrase").fill(passphrase);
+            await wallet.getByRole("button",{name:"Unlock wallet"}).click();
+            await wallet.getByRole("region",{name:"Unlocked wallet"}).waitFor();
+            assert.equal(await wallet.locator("#balance").textContent(),"14");
+            assert.equal(await wallet.locator("#request").inputValue(),request);
+            console.log("Two signer accounts kept independent wallet keys and balances. Cross-account backup restore denied.");
+        }
         console.log(JSON.stringify({wrong_owner_denied:true,nip98_export:true,integratedReceive,fault,
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,

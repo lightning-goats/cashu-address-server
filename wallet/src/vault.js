@@ -23,13 +23,35 @@ function database() {
     });
 }
 
-async function readEnvelope() {
+function accountKey(context) {
+    return JSON.stringify([context.owner, context.mint]);
+}
+
+function lookup(store, context, found) {
+    const key = accountKey(context);
+    store.get(key).onsuccess = ({target}) => {
+        if (target.result) {
+            found(target.result, key);
+            return;
+        }
+        store.get("active").onsuccess = ({target: legacyRequest}) => {
+            const legacy = legacyRequest.result;
+            if (legacy?.owner === context.owner && legacy.mint === context.mint) {
+                found(legacy, "active");
+            } else {
+                found(undefined, !context.multipleAccounts && !legacy ? "active" : key);
+            }
+        };
+    };
+}
+
+async function readEnvelope(context) {
     const db = await database();
     try {
         return await new Promise((resolve, reject) => {
-            const request = db.transaction("vault").objectStore("vault").get("active");
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(requestError());
+            const transaction = db.transaction("vault");
+            transaction.onabort = () => reject(requestError());
+            lookup(transaction.objectStore("vault"), context, resolve);
         });
     } finally {
         db.close();
@@ -37,23 +59,21 @@ async function readEnvelope() {
 }
 
 // One strict-durability transaction changes the entire encrypted snapshot.
-async function replaceEnvelope(previous, next) {
+async function replaceEnvelope(context, previous, next) {
     const db = await database();
     try {
         await new Promise((resolve, reject) => {
             const tx = db.transaction("vault", "readwrite", {durability: "strict"});
             const store = tx.objectStore("vault");
-            const request = store.get("active");
             let conflict = false;
-            request.onsuccess = () => {
-                const current = request.result;
+            lookup(store, context, (current, key) => {
                 if (current?.id !== previous?.id || current?.revision !== previous?.revision) {
                     conflict = true;
                     tx.abort();
                     return;
                 }
-                store.put(next, "active");
-            };
+                store.put(next, key);
+            });
             tx.oncomplete = resolve;
             tx.onabort = () => reject(conflict ? new Error("The wallet changed in another tab.") : requestError());
         });
@@ -113,8 +133,8 @@ async function unseal(box, key) {
     }
 }
 
-export async function walletExists() {
-    return Boolean(await readEnvelope());
+export async function walletExists(context) {
+    return Boolean(await readEnvelope(context));
 }
 
 class Session {
@@ -128,7 +148,7 @@ class Session {
     }
 
     async read() {
-        const box = await readEnvelope();
+        const box = await readEnvelope(this.#context);
         validateEnvelope(box, this.#context);
         if (box.id !== this.#id) throw new Error("Unlock the current wallet again.");
         return {box, state: await unseal(box, this.#key)};
@@ -139,24 +159,24 @@ class Session {
             throw new Error("The wallet revision is invalid.");
         }
         const next = await seal({...box, revision: box.revision + 1}, state, this.#key);
-        await replaceEnvelope(box, next);
+        await replaceEnvelope(this.#context, box, next);
         return next;
     }
 }
 
 export function createVault(context, passphrase, state) {
     return withWalletWriter(async () => {
-        if (await readEnvelope()) throw new Error("A wallet already exists.");
+        if (await readEnvelope(context)) throw new Error("A wallet already exists.");
         const id = Array.from(random(16), byte => byte.toString(16).padStart(2, "0")).join("");
         const template = {version: 1, owner: context.owner, mint: context.mint, id, revision: 0, salt: encode(random(16))};
         const key = await derive(passphrase, template.salt);
-        await replaceEnvelope(undefined, await seal(template, state, key));
+        await replaceEnvelope(context, undefined, await seal(template, state, key));
         return new Session(key, id, context);
     });
 }
 
 export async function unlockVault(context, passphrase) {
-    const box = await readEnvelope();
+    const box = await readEnvelope(context);
     validateEnvelope(box, context);
     const key = await derive(passphrase, box.salt);
     await unseal(box, key);
@@ -165,7 +185,7 @@ export async function unlockVault(context, passphrase) {
 
 export function restoreVault(context, passphrase, backup) {
     return withWalletWriter(async () => {
-        if (await readEnvelope()) throw new Error("Restore requires an empty wallet profile.");
+        if (await readEnvelope(context)) throw new Error("Restore requires an empty wallet for this account.");
         if (backup.size > maximum + 2048) throw new Error("The backup is too large.");
         let box;
         try {
@@ -176,7 +196,7 @@ export function restoreVault(context, passphrase, backup) {
         }
         const key = await derive(passphrase, box.salt);
         await unseal(box, key);
-        await replaceEnvelope(undefined, box);
+        await replaceEnvelope(context, undefined, box);
         return new Session(key, box.id, context);
     });
 }

@@ -16,6 +16,7 @@ const config = {
     mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
     origin: fixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
+    multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
 };
 const out = fixture ? "dist-fixture" : "dist";
 await mkdir(out, {recursive: true});
