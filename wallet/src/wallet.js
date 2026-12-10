@@ -57,6 +57,12 @@ export function receiveRequest(state, config) {
     ).toEncodedCreqB();
 }
 
+export async function receiveFingerprint(state) {
+    const bytes = Uint8Array.from(publicKey(state.spending).match(/../g), pair => Number.parseInt(pair, 16));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return hex(digest.subarray(0, 8));
+}
+
 function readToken(encoded, keysets, config, spending) {
     if (typeof encoded !== "string" || encoded.length > 128 * 1024) throw new Error("The token is too large.");
     let token;

@@ -32,12 +32,14 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
 
 cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
-WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com npm run build
+WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
+    WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
 env -i PATH="$PATH" \
     PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
     PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
     CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
+    CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
     "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
         "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"

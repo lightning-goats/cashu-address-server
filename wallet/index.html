@@ -35,6 +35,18 @@
             </div>
             <section class="panel">
                 <h2>Set up receiving</h2>
+                <div id="address-service" hidden>
+                    <p id="address-status">Load your Lightning address with your Nostr signer.</p>
+                    <div class="actions">
+                        <button id="load-address" type="button">Load Lightning address</button>
+                        <button id="copy-lightning-address" type="button" class="secondary" hidden>Copy address</button>
+                    </div>
+                    <div id="address-review" hidden>
+                        <p>A new Lightning address will send payments to this wallet. Your payment page, direct Cashu request, and Nostr lookup stay private.</p>
+                        <p>Wallet fingerprint <output id="wallet-fingerprint"></output></p>
+                        <button id="save-address" type="button">Confirm and sign</button>
+                    </div>
+                </div>
                 <label for="request">Reusable locked receive request</label>
                 <textarea id="request" readonly rows="3"></textarea>
                 <div class="actions">
@@ -44,6 +56,12 @@
             </section>
             <section class="panel">
                 <h2>Claim a payment</h2>
+                <div id="address-inbox" hidden>
+                    <button id="load-payments" type="button" class="secondary">Load Lightning payments</button>
+                    <p id="empty-payments" hidden>No Lightning payments yet.</p>
+                    <ul id="address-payments" aria-label="Incoming Lightning payments"></ul>
+                    <button id="older-payments" type="button" class="secondary" hidden>Load older payments</button>
+                </div>
                 <form id="claim">
                     <label for="token">Token exported from your signed CAS inbox</label>
                     <textarea id="token" required rows="3" maxlength="131072" autocomplete="off" spellcheck="false"></textarea>

@@ -13,6 +13,7 @@ const config = {
     cas: fixture ? "https://addresses.example.com" : "https://lightning-goats.com",
     mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
     origin: fixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
+    casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
 };
 const out = fixture ? "dist-fixture" : "dist";
 await mkdir(out, {recursive: true});
@@ -22,7 +23,7 @@ await build({
 });
 for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
 await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
-    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${config.mint}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
+    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${config.mint}${config.casReceive ? " " + config.cas : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
 for (const [path, name] of [
     ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
     ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],

@@ -21,6 +21,7 @@ let spentOriginals = false;
 let unspentOutputs = false;
 let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
+const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
 
@@ -138,13 +139,27 @@ async function waitForIssue() {
         assert.equal(await wallet.locator("#request").inputValue(),request);
 
         const cas = await context.newPage();
-        await cas.goto(casOrigin+"/cas/setup");
-        await cas.locator("#wallet-request").fill(request);
-        await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
-        await cas.locator("#fingerprint").waitFor();
-        await cas.getByRole("button",{name:"Confirm and sign"}).click();
-        await cas.getByRole("status").filter({hasText:"Address saved."}).waitFor();
-        const alias = (await cas.locator("#saved-address").textContent()).split("@")[0];
+        let alias;
+        if (integratedReceive) {
+            await wallet.getByRole("button",{name:"Load Lightning address"}).click();
+            await wallet.locator("#wallet-fingerprint").waitFor();
+            assert.match(await wallet.locator("#wallet-fingerprint").textContent(),/^[0-9a-f]{16}$/);
+            await wallet.getByRole("button",{name:"Confirm and sign"}).click();
+            await wallet.getByRole("status").filter({hasText:"Lightning address ready."}).waitFor();
+            alias = (await wallet.locator("#address-status").textContent()).split("@")[0];
+            await cas.goto(casOrigin+"/cas");
+            await openWallet(wallet,true);
+            await wallet.getByRole("button",{name:"Load Lightning address"}).click();
+            await wallet.getByText(alias + "@addresses.example.com",{exact:true}).waitFor();
+        } else {
+            await cas.goto(casOrigin+"/cas/setup");
+            await cas.locator("#wallet-request").fill(request);
+            await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
+            await cas.locator("#fingerprint").waitFor();
+            await cas.getByRole("button",{name:"Confirm and sign"}).click();
+            await cas.getByRole("status").filter({hasText:"Address saved."}).waitFor();
+            alias = (await cas.locator("#saved-address").textContent()).split("@")[0];
+        }
         const invoice = await cas.evaluate(async alias => {
             const discovery = await fetch("/.well-known/lnurlp/"+encodeURIComponent(alias)).then(response=>response.json());
             if (discovery.tag !== "payRequest") throw new Error("LNURL discovery failed");
@@ -156,18 +171,30 @@ async function waitForIssue() {
         assert.match(invoice,/^lnbc/);
         fs.closeSync(fs.openSync(root+"/invoice-ready","wx",0o600));
         await waitForIssue();
-        await cas.goto(casOrigin+"/cas/inbox");
-        await cas.getByRole("button",{name:"Sign to view payments"}).click();
-        await cas.getByText("Ecash issued",{exact:false}).waitFor();
-        const exported = cas.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export");
-        await cas.getByRole("button",{name:"Export unspent ecash"}).click();
-        assert.equal((await exported).status(),200);
-        await cas.locator("#export-token").waitFor();
-        const token = await cas.locator("#export-token").inputValue();
+        let token;
+        if (integratedReceive) {
+            await wallet.getByRole("button",{name:"Load Lightning payments"}).click();
+            await wallet.getByText("Ready to claim",{exact:false}).waitFor();
+            const exported = wallet.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export" && response.request().method()==="POST");
+            await wallet.getByRole("button",{name:"Claim payment",exact:true}).click();
+            const result = await exported;
+            assert.equal(result.status(),200);
+            token = (await result.json()).token;
+            assert.equal(await wallet.locator("#token").inputValue(),"");
+        } else {
+            await cas.goto(casOrigin+"/cas/inbox");
+            await cas.getByRole("button",{name:"Sign to view payments"}).click();
+            await cas.getByText("Ecash issued",{exact:false}).waitFor();
+            const exported = cas.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export");
+            await cas.getByRole("button",{name:"Export unspent ecash"}).click();
+            assert.equal((await exported).status(),200);
+            await cas.locator("#export-token").waitFor();
+            token = await cas.locator("#export-token").inputValue();
+            await paste(wallet,token);
+        }
         assert.match(token,/^cashu[AB]/);
         assert.equal(signedExports,1);
 
-        await paste(wallet,token);
         await wallet.getByRole("status").filter({hasText:"Import pending"}).waitFor({timeout:8000})
             .catch(async()=>{throw new Error("Import step failed: "+await wallet.locator("#status").textContent());});
         assert.equal(acceptedSwaps,fault === "after" ? 1 : 0);
@@ -203,7 +230,7 @@ async function waitForIssue() {
         await paste(page,token);
         await page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor();
         assert.equal(swapRequests,expectedRequests);
-        console.log(JSON.stringify({wrong_owner_denied:true,nip98_export:true,fault,
+        console.log(JSON.stringify({wrong_owner_denied:true,nip98_export:true,integratedReceive,fault,
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,
             net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));

@@ -1,12 +1,17 @@
 import {verifyEvent} from "nostr-tools/pure";
+import {casClient, CasError} from "./cas.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
-import {balance, importToken, newWallet, receiveRequest, recoverPending} from "./wallet.js";
+import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, recoverPending} from "./wallet.js";
 
 const config = __WALLET_CONFIG__;
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button")];
 let session;
 let busy = false;
+const cas = config.casReceive ? casClient(config) : undefined;
+let enrollmentRequest;
+let address;
+let nextPayment;
 const notice = value => { node("status").textContent = value; };
 
 async function authorizeOwner() {
@@ -36,6 +41,7 @@ async function render() {
         node("request").value = "";
         node("token").value = "";
         node("passphrase").value = "";
+        resetAddress();
         return;
     }
     const {state} = await session.read();
@@ -56,7 +62,8 @@ async function action(run) {
     } catch (error) {
         // Errors from wallet libraries and untrusted mint responses can contain
         // payment material. Show only controlled, generic UI messages.
-        notice(error instanceof PublicError ? error.message : "The wallet action could not be completed. Check the wallet state before retrying.");
+        notice(error instanceof PublicError || error instanceof CasError
+            ? error.message : "The wallet action could not be completed. Check the wallet state before retrying.");
     } finally {
         busy = false;
         controls.forEach(control => { control.disabled = false; });
@@ -78,6 +85,115 @@ function takePassphrase() {
 
 node("cas-setup").href = config.cas + "/cas/setup";
 node("cas-inbox").href = config.cas + "/cas/inbox";
+node("address-service").hidden = !cas;
+node("address-inbox").hidden = !cas;
+
+function resetAddress() {
+    enrollmentRequest = undefined;
+    nextPayment = undefined;
+    showAddress(undefined);
+    node("address-review").hidden = true;
+    node("address-payments").replaceChildren();
+    node("older-payments").hidden = true;
+    node("empty-payments").hidden = true;
+}
+
+function showAddress(value) {
+    address = value;
+    node("address-status").textContent = address || "Load your Lightning address with your Nostr signer.";
+    node("copy-lightning-address").hidden = !address;
+}
+
+function validAddress(value) {
+    const domain = new URL(config.cas).hostname;
+    return typeof value === "string" && value.endsWith("@" + domain) && /^[a-z0-9-]{1,63}$/.test(value.split("@")[0]) && value.split("@").length === 2;
+}
+
+node("load-address").onclick = () => action(async () => {
+    enrollmentRequest = undefined;
+    node("address-review").hidden = true;
+    const settings = await cas.settings();
+    if (settings.route_version > 0 && validAddress(settings.address)) {
+        showAddress(settings.address);
+        return;
+    }
+    if (settings.address !== null || settings.route_version !== 0) {
+        throw new PublicError("The address service returned unexpected settings. Use the signed CAS setup page to check your address.");
+    }
+    const {state} = await session.read();
+    const request = receiveRequest(state, config);
+    const {fingerprint} = await cas.preview(request);
+    if (fingerprint !== await receiveFingerprint(state)) {
+        throw new PublicError("The wallet fingerprint did not match the address service preview.");
+    }
+    enrollmentRequest = request;
+    node("address-status").textContent = "This account has no Lightning address yet.";
+    node("wallet-fingerprint").textContent = fingerprint;
+    node("address-review").hidden = false;
+});
+
+node("save-address").onclick = () => action(async () => {
+    const request = enrollmentRequest;
+    enrollmentRequest = undefined;
+    node("address-review").hidden = true;
+    if (!request || request !== receiveRequest((await session.read()).state, config)) {
+        throw new PublicError("Load your address again to review the active receiving wallet.");
+    }
+    const saved = await cas.register(request);
+    if (saved.route_version !== 1 || !validAddress(saved.address)) {
+        throw new PublicError("The address was not confirmed. Load your address before trying again.");
+    }
+    showAddress(saved.address);
+    notice("Lightning address ready.");
+});
+
+node("copy-lightning-address").onclick = () => action(async () => {
+    if (address) await navigator.clipboard.writeText(address);
+    notice("Lightning address copied.");
+});
+
+function paymentLine(payment) {
+    const row = document.createElement("li");
+    const date = new Date(payment.created_unix * 1000);
+    const status = payment.issued ? "Ready to claim" : payment.paid ? "Awaiting ecash issuance" : "Awaiting Lightning payment";
+    row.append(document.createTextNode(`${payment.amount_msat / 1000} sats · ${status} · ${date.toLocaleString()}`));
+    if (payment.issued && !["spent", "pending"].includes(payment.proof_state)) {
+        const claim = document.createElement("button");
+        claim.type = "button";
+        claim.textContent = "Claim payment";
+        claim.onclick = () => action(async () => {
+            if ((await session.read()).state.pending) throw new PublicError("Recover the pending import before claiming another payment.");
+            const {token} = await cas.export(payment.operation);
+            const result = await importToken(session, config, token);
+            await render();
+            notice(importMessage(result));
+            if (result.kind === "credited" || result.kind === "duplicate") {
+                claim.remove();
+                row.append(document.createTextNode(" · Claimed"));
+            }
+        });
+        row.append(claim);
+    }
+    return row;
+}
+
+async function loadPayments(before) {
+    const page = await cas.list(before);
+    if (!Array.isArray(page.payments) || page.payments.some(payment =>
+        !/^[0-9a-f-]{36}$/.test(payment?.operation) || !Number.isSafeInteger(payment.amount_msat)
+        || !Number.isSafeInteger(payment.created_unix))) {
+        throw new PublicError("The address inbox returned an unreadable payment list.");
+    }
+    const list = node("address-payments");
+    if (!before) list.replaceChildren();
+    list.append(...page.payments.map(paymentLine));
+    node("empty-payments").hidden = list.childElementCount !== 0;
+    nextPayment = page.next_before;
+    node("older-payments").hidden = !nextPayment;
+}
+
+node("load-payments").onclick = () => action(() => loadPayments());
+node("older-payments").onclick = () => action(() => loadPayments(nextPayment));
 
 node("access").onsubmit = event => {
     event.preventDefault();
