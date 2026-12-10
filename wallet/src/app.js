@@ -13,6 +13,7 @@ let busy = false;
 let enrollmentRequest;
 let address;
 let nextPayment;
+let activityLimit = 10;
 const notice = value => { node("status").textContent = value; };
 
 async function loadRuntimeConfig(base) {
@@ -66,7 +67,7 @@ async function render() {
     node("active-owner").textContent = config.owner
         ? npubEncode(config.owner) : "Choose an account in your browser signer.";
     if (!session) {
-        node("access").hidden = !config.owner;
+        node("access").hidden = true;
         node("wallet").hidden = true;
         const exists = config.owner ? await walletExists(config) : false;
         node("open").textContent = exists ? "Unlock wallet" : "Create wallet";
@@ -76,14 +77,25 @@ async function render() {
         node("token").value = "";
         node("passphrase").value = "";
         resetAddress();
+        activityLimit = 10;
+        node("activity-list").replaceChildren();
         node("invoice").value = "";
         spendReview = undefined;
+        node("access").hidden = !config.owner;
         return;
     }
     const {state} = await session.read();
     const melt = state.pending?.kind === "melt";
     const reserved = melt ? state.pending.payload.inputs.reduce((total, proof) => total + proof.amount, 0) : 0;
     node("balance").textContent = (balance(state) - reserved).toString();
+    const pendingBalance = node("pending-balance");
+    pendingBalance.hidden = !state.pending;
+    if (state.pending) {
+        pendingBalance.textContent = melt
+            ? `Outgoing payment pending · ${reserved} sats reserved`
+            : `Incoming claim pending · ${state.pending.amount} sats expected`;
+    }
+    renderActivity(state.activity ?? []);
     node("request").value = receiveRequest(state, config);
     node("claim").hidden = Boolean(state.pending);
     node("pending").hidden = !state.pending || melt;
@@ -100,6 +112,30 @@ async function render() {
     node("access").hidden = true;
     node("wallet").hidden = false;
 }
+
+function renderActivity(entries) {
+    const rows = entries.slice(-activityLimit).reverse().map(entry => {
+        const row = document.createElement("li");
+        const label = document.createElement("strong");
+        label.textContent = `${entry.direction === "sent" ? "Sent" : "Received"} ${entry.amount} sats`;
+        const detail = document.createElement("span");
+        detail.textContent = `${entry.type === "lightning" ? "Lightning" : "Cashu"} · ${entry.fee} sats fee`;
+        const time = document.createElement("time");
+        const date = new Date(entry.at);
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString();
+        row.append(label, detail, time);
+        return row;
+    });
+    node("activity-list").replaceChildren(...rows);
+    node("activity-empty").hidden = rows.length !== 0;
+    node("show-earlier-activity").hidden = entries.length <= activityLimit;
+}
+
+node("show-earlier-activity").onclick = () => action(async () => {
+    activityLimit += 10;
+    await render();
+});
 
 async function action(run) {
     if (busy) return;
@@ -229,7 +265,7 @@ function paymentLine(payment) {
         claim.onclick = () => action(async () => {
             if ((await session.read()).state.pending) throw new PublicError("Recover the pending import before claiming another payment.");
             const {token} = await cas.export(payment.operation);
-            const result = await importToken(session, config, token);
+            const result = await importToken(session, config, token, true);
             await render();
             notice(importMessage(result));
             if (result.kind === "credited" || result.kind === "duplicate") {

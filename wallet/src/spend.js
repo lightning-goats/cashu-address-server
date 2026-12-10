@@ -157,7 +157,10 @@ async function reconcile(session, box, state, wallet, status, retry = false) {
         new Set([...keep, ...change].map(proof => proof.secret)).size !== keep.length + change.length) {
         return {kind:"pending"};
     }
+    const entry = {direction:"sent", type:"lightning", at:Date.now(),
+        amount:pending.quote.amount, fee:pending.inputFee + networkFee};
     await session.commit(box, {...state, pending:null, proofs:[...keep, ...change],
+        activity:[...(state.activity ?? []), entry],
         paidInvoices:[...(state.paidInvoices ?? []), pending.paymentHash]});
     return {kind:"paid", amount:pending.quote.amount, inputFee:pending.inputFee, networkFee};
 }

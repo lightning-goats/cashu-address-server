@@ -36,12 +36,14 @@
         </form>
         <section id="wallet" hidden aria-label="Unlocked wallet">
             <div class="balance">
-                <div><span>Available balance</span><p><output id="balance">0</output> sats</p></div>
+                <div><span>Available balance</span><p><output id="balance">0</output> sats</p>
+                    <span id="pending-balance" class="muted" hidden></span></div>
                 <button id="lock" type="button" class="secondary">Lock</button>
             </div>
             <nav class="actions wallet-nav" aria-label="Wallet actions">
                 <a href="#send">Send</a>
                 <a href="#receive">Receive</a>
+                <a href="#activity">Activity</a>
                 <a href="#backup">Backup</a>
             </nav>
             <section class="panel" id="receive">
@@ -115,6 +117,12 @@
                         <button id="spend-retry" type="button" class="secondary" hidden>Retry saved payment</button>
                     </div>
                 </div>
+            </section>
+            <section class="panel" id="activity">
+                <h2>Wallet activity</h2>
+                <p id="activity-empty" class="muted">No activity recorded for this wallet yet.</p>
+                <ul id="activity-list" aria-label="Completed wallet payments"></ul>
+                <button id="show-earlier-activity" type="button" class="secondary" hidden>Show earlier activity</button>
             </section>
             <section class="panel" id="backup">
                 <h2>Wallet backup</h2>

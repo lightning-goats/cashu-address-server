@@ -18,6 +18,7 @@ header { margin-bottom: 1.25rem; }
 h1 { font-size: clamp(2.1rem, 8vw, 3rem); margin: .18em 0; letter-spacing: -.045em; }
 h2 { font-size: 1.15rem; margin: 0 0 .8rem; }
 p { line-height: 1.5; }
+.muted { color: var(--muted); }
 .panel, form#access, .balance { background: var(--surface); border: 1px solid var(--line); border-radius: .85rem; padding: clamp(.95rem, 3vw, 1.2rem); margin-bottom: .85rem; }
 .balance { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .balance p { font-size: 2rem; font-weight: 660; margin: .15em 0 0; }
@@ -39,6 +40,9 @@ a { color: var(--yellow); text-underline-offset: .18em; }
 #address-review { margin-block: 1rem; padding: .9rem; border: 1px solid var(--line); border-radius: .45rem; }
 #address-payments { padding: 0; list-style: none; }
 #address-payments li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border-bottom: 1px solid var(--line); padding: .7rem 0; }
+#activity-list { padding: 0; list-style: none; }
+#activity-list li { display: grid; gap: .35rem; padding: .7rem 0; border-bottom: 1px solid var(--line); }
+#activity-list :is(time, span) { color: var(--muted); }
 
 #spend-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; margin: 1rem 0; }
 #spend-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }

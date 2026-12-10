@@ -196,6 +196,8 @@ async function spendInBrowser(wallet, secondTab) {
     assert.equal(meltRequests,meltFault==="before" ? 2 : 1);
     await openWallet(wallet,true);
     assert.equal(await wallet.locator("#balance").textContent(),"4");
+    assert.match(await wallet.locator("#activity-list li").first().textContent(),/Sent 8 sats.*Lightning · 2 sats fee/);
+    assert.equal(await wallet.locator("#activity-list time").count(),2);
     await wallet.getByLabel("BOLT11 invoice").fill(invoice);
     await wallet.getByRole("button",{name:"Review payment"}).click();
     await wallet.getByRole("status").filter({hasText:"already paid by this wallet"}).waitFor();
@@ -322,6 +324,8 @@ async function spendInBrowser(wallet, secondTab) {
         await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
         await page.getByRole("button",{name:"Restore backup"}).click();
         await page.waitForFunction(()=>document.querySelector("#balance").textContent==="14");
+        assert.equal(await page.locator("#activity-list li").count(),1);
+        assert.match(await page.locator("#activity-list li").textContent(),/Received 14 sats/);
         await paste(page,token);
         await page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor();
         assert.equal(swapRequests,expectedRequests);
@@ -336,6 +340,7 @@ async function spendInBrowser(wallet, secondTab) {
             await wallet.getByRole("button",{name:"Create wallet"}).click();
             await wallet.getByRole("region",{name:"Unlocked wallet"}).waitFor();
             assert.equal(await wallet.locator("#balance").textContent(),"0");
+            assert.equal(await wallet.locator("#activity-list li").count(),0);
             assert.notEqual(await wallet.locator("#request").inputValue(),request);
             await wallet.evaluate(bytes => window.fixtureSelectOwner(bytes),ownerSecret);
             await wallet.getByRole("button",{name:"Use current signer account"}).click();
@@ -343,6 +348,7 @@ async function spendInBrowser(wallet, secondTab) {
             await wallet.getByRole("button",{name:"Unlock wallet"}).click();
             await wallet.getByRole("region",{name:"Unlocked wallet"}).waitFor();
             assert.equal(await wallet.locator("#balance").textContent(),"14");
+            assert.equal(await wallet.locator("#activity-list li").count(),1);
             assert.equal(await wallet.locator("#request").inputValue(),request);
             console.log("Two signer accounts kept independent wallet keys and balances. Cross-account backup restore denied.");
         }

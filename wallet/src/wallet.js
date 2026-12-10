@@ -143,13 +143,17 @@ async function commitOutputs(session, box, state, wallet, proofs) {
     if (!all(states.slice(0, count), "SPENT", count) || !all(states.slice(count), "UNSPENT", proofs.length)) {
         throw new Error("The mint could not confirm the original proof consumption and recovered outputs.");
     }
-    const next = {...state, pending: null,
+    const entry = {
+        direction: "received", type: state.pending.receipt ? "lightning" : "cashu",
+        at: Date.now(), amount: state.pending.amount, fee: state.pending.fees,
+    };
+    const next = {...state, pending: null, activity: [...(state.activity ?? []), entry],
         proofs: [...state.proofs, ...proofs], imported: [...state.imported, ...state.pending.ids]};
     await session.commit(box, next);
     return {kind: "credited", sats: state.pending.amount};
 }
 
-export function importToken(session, config, encoded) {
+export function importToken(session, config, encoded, receipt = false) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
         if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
@@ -168,7 +172,7 @@ export function importToken(session, config, encoded) {
         }
         const preview = await wallet.prepareSwapToReceive(token, {requireDleq: true});
         preview.inputs = wallet.signP2PKProofs(preview.inputs, state.spending, preview.keepOutputs);
-        const pending = freeze(preview, ids);
+        const pending = {...freeze(preview, ids), receipt};
         const next = {...state, pending};
         const saved = await session.commit(box, next);
         return submitPending(session, saved, next, wallet);
