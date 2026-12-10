@@ -2,9 +2,11 @@
 
 const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 const assert = require("node:assert/strict");
 const {randomBytes} = require("node:crypto");
 const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
+const qrcode = require("../../web/vendor/qrcode.js");
 const [root, edge, mintUpstream] = process.argv.slice(2);
 const walletOrigin = "https://wallet.fixture.test";
 const casOrigin = "https://addresses.example.com";
@@ -23,6 +25,8 @@ let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
+const mobile = process.env.CAS_WALLET_TEST_MOBILE === "yes";
+const screenshots = process.env.CAS_WALLET_TEST_SCREENSHOTS;
 assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
 const meltFault = process.env.CAS_WALLET_TEST_MELT_FAULT;
@@ -46,7 +50,9 @@ const edgeRequest = (request) => new Promise((resolve, reject) => {
 });
 
 async function contextFor(browser, key = ownerSecret) {
-    const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true});
+    const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true,
+        viewport: mobile ? {width:360,height:780} : {width:1280,height:900},
+        isMobile:mobile, hasTouch:mobile});
     await context.addInitScript({content: nostr + `
         if ([${JSON.stringify(walletOrigin)},${JSON.stringify(casOrigin)}].includes(location.origin)) {
             window.fixtureSelectOwner=bytes=>{
@@ -145,6 +151,33 @@ async function paste(page, token) {
     await page.getByLabel("Token exported from your signed CAS inbox").fill(token);
     await page.getByRole("button",{name:"Import token"}).click();
 }
+
+async function screenshot(page, state) {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), "Wallet page overflow");
+    if (!screenshots) return;
+    await page.screenshot({path:path.join(screenshots,`${mobile ? "mobile" : "desktop"}-${state}.png`),
+        mask:[page.locator("#active-owner"),page.locator("#request"),page.locator("#token"),
+            page.locator("#invoice"),page.locator("#address-status"),page.locator("#receive-qr")]});
+}
+
+async function qrImage(page, text) {
+    const qr = qrcode(0, "M");
+    qr.addData(text);
+    qr.make();
+    const modules = qr.getModuleCount();
+    const pixels = Array.from({length: modules}, (_, row) => Array.from({length: modules}, (_, column) => qr.isDark(row,column)));
+    const encoded = await page.evaluate(matrix => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = (matrix.length + 8) * 5;
+        const context = canvas.getContext("2d");
+        context.fillStyle = "white";
+        context.fillRect(0,0,canvas.width,canvas.height);
+        context.fillStyle = "black";
+        matrix.forEach((row,y) => row.forEach((dark,x) => { if (dark) context.fillRect((x+4)*5,(y+4)*5,5,5); }));
+        return canvas.toDataURL().split(",")[1];
+    },pixels);
+    return {name:"invoice.png",mimeType:"image/png",buffer:Buffer.from(encoded,"base64")};
+}
 async function waitForFile(name) {
     for (let i=0; !fs.existsSync(root+"/"+name); i++) {
         if (i>450) throw new Error("Fixture milestone not available: "+name);
@@ -160,7 +193,12 @@ async function spendInBrowser(wallet, secondTab) {
         await wallet.getByRole("button",{name:"Confirm payment"}).waitFor()
             .catch(async()=>{throw new Error("Melt review failed: "+await wallet.locator("#status").textContent());});
     };
+    await wallet.getByLabel("Read invoice from a QR image").setInputFiles(await qrImage(wallet,invoice));
+    await wallet.getByRole("status").filter({hasText:"QR read"}).waitFor();
+    assert.equal(await wallet.getByLabel("BOLT11 invoice").inputValue(),invoice);
+    assert.equal(meltRequests,0,"QR scan attempted to pay");
     await review();
+    await screenshot(wallet,"spend-review");
     for (const [id,value] of [["spend-amount","8"],["spend-reserve","4"],["spend-input-fee","1"],["spend-maximum","13"]]) {
         assert.equal(await wallet.locator("#"+id).textContent(), value);
     }
@@ -170,6 +208,7 @@ async function spendInBrowser(wallet, secondTab) {
     await review();
     await wallet.getByRole("button",{name:"Confirm payment"}).click();
     await wallet.getByRole("status").filter({hasText:"Lightning payment pending"}).waitFor();
+    await screenshot(wallet,"spend-pending");
     assert.equal(await wallet.locator("#balance").textContent(),"0");
     assert.equal(acceptedMelts,meltFault==="after" ? 1 : 0);
     await openWallet(wallet,true);
@@ -224,8 +263,14 @@ async function spendInBrowser(wallet, secondTab) {
         const context = await contextFor(browser);
         const wallet = await context.newPage();
         await openWallet(wallet,false);
+        await screenshot(wallet,"opening");
         const request = await wallet.locator("#request").inputValue();
         assert.match(request,/^CREQB/);
+        await wallet.getByRole("button",{name:"Show receive QR"}).click();
+        await wallet.getByRole("img",{name:"Reusable locked Cashu request QR"}).waitFor();
+        assert.ok(await wallet.locator("#receive-qr").evaluate(canvas => canvas.width > 100));
+        await wallet.getByRole("button",{name:"Hide receive QR"}).click();
+        assert.equal(await wallet.locator("#receive-qr").isHidden(),true);
         await openWallet(wallet,true);
         assert.equal(await wallet.locator("#request").inputValue(),request);
 
@@ -320,6 +365,7 @@ async function spendInBrowser(wallet, secondTab) {
         await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
         await page.getByRole("button",{name:"Restore backup"}).click();
         await page.getByRole("status").filter({hasText:"Backup could not be restored"}).waitFor();
+        await screenshot(page,"restore-refused");
         await page.getByLabel("Wallet passphrase").fill(passphrase);
         await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
         await page.getByRole("button",{name:"Restore backup"}).click();

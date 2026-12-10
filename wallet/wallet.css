@@ -43,6 +43,7 @@ a { color: var(--yellow); text-underline-offset: .18em; }
 #activity-list { padding: 0; list-style: none; }
 #activity-list li { display: grid; gap: .35rem; padding: .7rem 0; border-bottom: 1px solid var(--line); }
 #activity-list :is(time, span) { color: var(--muted); }
+#receive-qr { display: block; image-rendering: pixelated; width: min(100%, 300px); height: auto; margin-block: .8rem; }
 
 #spend-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; margin: 1rem 0; }
 #spend-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }

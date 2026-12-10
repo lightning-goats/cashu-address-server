@@ -25,6 +25,7 @@ await build({
     define: {__WALLET_CONFIG__: JSON.stringify(config), __WALLET_RUNTIME_CONFIG__: JSON.stringify(runtime)}, legalComments: "linked",
 });
 for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
+for (const file of ["qrcode.LICENSE", "jsQR.LICENSE"]) await copyFile(`../web/vendor/${file}`, `${out}/${file}`);
 await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
     `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${runtime ? "'self' " : ""}${config.mint}${config.casReceive ? " " + config.cas : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
 for (const [path, name] of [

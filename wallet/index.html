@@ -64,8 +64,10 @@
                 <textarea id="request" readonly rows="3"></textarea>
                 <div class="actions">
                     <button id="copy" type="button" class="secondary">Copy request</button>
+                    <button id="show-receive-qr" type="button" class="secondary" aria-expanded="false" aria-controls="receive-qr">Show receive QR</button>
                     <a id="cas-setup" rel="noreferrer" target="_blank">Open CAS setup</a>
                 </div>
+                <canvas id="receive-qr" role="img" aria-label="Reusable locked Cashu request QR" hidden></canvas>
             </section>
             <section class="panel">
                 <h2>Claim a payment</h2>
@@ -78,6 +80,8 @@
                 <form id="claim">
                     <label for="token">Token exported from your signed CAS inbox</label>
                     <textarea id="token" required rows="3" maxlength="131072" autocomplete="off" spellcheck="false"></textarea>
+                    <label for="token-image">Read token from a QR image</label>
+                    <input id="token-image" type="file" accept="image/*">
                     <div class="actions">
                         <button id="import" type="submit">Import token</button>
                         <a id="cas-inbox" rel="noreferrer" target="_blank">Open CAS inbox</a>
@@ -93,6 +97,8 @@
                 <form id="spend-form">
                     <label for="invoice">BOLT11 invoice</label>
                     <textarea id="invoice" required rows="3" maxlength="4096" autocomplete="off" spellcheck="false"></textarea>
+                    <label for="invoice-image">Read invoice from a QR image</label>
+                    <input id="invoice-image" type="file" accept="image/*">
                     <div class="actions">
                         <button id="review-payment" type="submit">Review payment</button>
                     </div>

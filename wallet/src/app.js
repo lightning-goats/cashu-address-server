@@ -1,6 +1,7 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {npubEncode} from "nostr-tools/nip19";
 import {casClient, CasError} from "./cas.js";
+import {drawQr, readQr} from "./qr.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, recoverPending} from "./wallet.js";
 import {confirmSpend, recoverSpend, reviewSpend, SpendError} from "./spend.js";
@@ -74,6 +75,7 @@ async function render() {
         node("new-help").hidden = exists;
         node("restore").hidden = exists;
         node("request").value = "";
+        clearReceiveQr();
         node("token").value = "";
         node("passphrase").value = "";
         resetAddress();
@@ -333,6 +335,46 @@ node("copy").onclick = () => action(async () => {
     await navigator.clipboard.writeText(node("request").value);
     notice("Receive request copied. Paste it into CAS setup.");
 });
+
+function clearReceiveQr() {
+    const canvas = node("receive-qr");
+    canvas.width = canvas.height = 0;
+    canvas.hidden = true;
+    node("show-receive-qr").textContent = "Show receive QR";
+    node("show-receive-qr").setAttribute("aria-expanded", "false");
+}
+
+node("show-receive-qr").onclick = () => action(async () => {
+    const canvas = node("receive-qr");
+    if (!canvas.hidden) {
+        clearReceiveQr();
+        return;
+    }
+    drawQr(canvas, node("request").value);
+    canvas.hidden = false;
+    node("show-receive-qr").textContent = "Hide receive QR";
+    node("show-receive-qr").setAttribute("aria-expanded", "true");
+});
+
+function scanQr(input, field, matches) {
+    node(input).onchange = () => action(async () => {
+        const file = node(input).files[0];
+        node(input).value = "";
+        if (!file) return;
+        let value;
+        try { value = (await readQr(file))?.trim(); } catch {}
+        if (!value || value.length > node(field).maxLength || !matches.test(value)) {
+            throw new PublicError("Could not read a matching QR. Choose a clear image under 12 MB, or paste the text.");
+        }
+        node(field).value = value;
+        node(field).dispatchEvent(new Event("input"));
+        node(field).focus();
+        notice("QR read. Review the details before continuing.");
+    });
+}
+
+scanQr("token-image", "token", /^cashu[AB]/);
+scanQr("invoice-image", "invoice", /^(lightning:)?lnbc/i);
 
 function importMessage(result) {
     if (result.kind === "credited") return `Credited ${result.sats} sats.`;

@@ -52,6 +52,8 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
     CAS_WALLET_TEST_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
+    CAS_WALLET_TEST_SCREENSHOTS="${CAS_WALLET_TEST_SCREENSHOTS:-}" \
+    CAS_WALLET_TEST_MOBILE="${CAS_WALLET_TEST_MOBILE:-no}" \
     CAS_WALLET_TEST_MELT_FAULT="${CAS_WALLET_TEST_MELT_FAULT:-}" CAS_WALLET_TEST_ISSUER_RUNTIME="$issuer_runtime" \
     "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
         "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"
