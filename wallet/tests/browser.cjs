@@ -708,8 +708,8 @@ async function sendInBrowser(browser, context, wallet) {
     await page.getByRole("button",{name:"Check restored proofs"}).click();
     await page.waitForFunction(()=>document.querySelector("#balance").textContent==="1");
     await page.getByRole("button",{name:"Show saved token"}).click();
-    await page.getByLabel("Bearer Cashu token").waitFor();
-    const token = await page.getByLabel("Bearer Cashu token").inputValue();
+    await page.getByLabel("Bearer Cashu token", {exact:true}).waitFor();
+    const token = await page.getByLabel("Bearer Cashu token", {exact:true}).inputValue();
     assert.match(token,/^cashuB/);
     const completed = await downloadBackup(page);
     await pending.context.close();
@@ -719,8 +719,8 @@ async function sendInBrowser(browser, context, wallet) {
     await page.getByRole("button",{name:"Check restored proofs"}).click();
     await page.waitForFunction(()=>document.querySelector("#balance").textContent==="1");
     await page.getByRole("button",{name:"Show saved token"}).click();
-    await page.getByLabel("Bearer Cashu token").waitFor();
-    assert.equal(await page.getByLabel("Bearer Cashu token").inputValue(),token);
+    await page.getByLabel("Bearer Cashu token", {exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Bearer Cashu token", {exact:true}).inputValue(),token);
     const recipient = await contextFor(browser, multipleAccounts ? Array(32).fill(28) : ownerSecret, true);
     const receiver = await recipient.newPage();
     await openWallet(receiver,false);
@@ -744,7 +744,7 @@ async function sendInBrowser(browser, context, wallet) {
     await recipient.close();
     await page.getByRole("button",{name:"Show saved token"}).click();
     await page.getByRole("status").filter({hasText:"could not be confirmed unspent"}).waitFor();
-    assert(await page.getByLabel("Bearer Cashu token").isHidden());
+    assert(await page.getByLabel("Bearer Cashu token", {exact:true}).isHidden());
     await restored.context.close();
 
     const old = await restoreBackup(browser,stale);
