@@ -140,7 +140,8 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
         const url = new URL(request.url());
         if (url.origin === walletOrigin) {
             if (productionAssets && url.pathname === "/wallet-config.json") {
-                return route.fulfill({json:{owner:process.env.CAS_WALLET_TEST_OWNER, relay, automaticInbox:true}});
+                return route.fulfill({json:{owner:process.env.CAS_WALLET_TEST_OWNER, relay, automaticInbox:true,
+                    deliverySigner:process.env.CAS_WALLET_TEST_DELIVERY_SIGNER, directCashu:true}});
             }
             const files = {"/": ["index.html", "text/html"], "/wallet.js": ["wallet.js","text/javascript"],
                 "/wallet.css":["wallet.css", "text/css"], "/wallet-icon-192.png":["wallet-icon-192.png", "image/png"]};
@@ -844,7 +845,7 @@ async function directInBrowser(browser, relay, sender) {
         const context = await contextFor(browser);
         const directRelay = direct ? interceptDirectRelay() : undefined;
         if (directRelay) await directRelay.attach(context);
-        const sendGift = automatic ? await interceptDelivery(context) : undefined;
+        const sendGift = automatic || productionAssets ? await interceptDelivery(context) : undefined;
         const wallet = await context.newPage();
         await openWallet(wallet,false,"home");
         await screenshot(wallet,"home");
@@ -866,7 +867,8 @@ async function directInBrowser(browser, relay, sender) {
         let alias;
         if (integratedReceive) {
             await wallet.getByRole("button",{name:"Load Lightning address"}).click();
-            await wallet.locator("#wallet-fingerprint").waitFor();
+            await wallet.locator("#wallet-fingerprint").waitFor({timeout:7000})
+                .catch(async () => { throw new Error("Address preview failed: " + await wallet.locator("#status").textContent()); });
             assert.match(await wallet.locator("#wallet-fingerprint").textContent(),/^[0-9a-f]{16}$/);
             await wallet.getByRole("button",{name:"Confirm and sign"}).click();
             await wallet.getByRole("status").filter({hasText:"Lightning address ready."}).waitFor();
@@ -934,6 +936,7 @@ async function directInBrowser(browser, relay, sender) {
                     sendGift([emitted,emitted]);
                 } else sendGift([gifts.first,gifts.first]);
             } else if (automaticInbox) {
+                if (productionAssets) await wallet.getByText("Automatic claiming is connected.").waitFor();
                 fallbackToken = token;
             } else {
                 await paste(wallet,token);

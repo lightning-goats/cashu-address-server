@@ -44,7 +44,7 @@ cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
 delivery_relay=
 delivery_signer=
-if [[ "${CAS_WALLET_TEST_AUTOMATIC:-no}" == yes || "${CAS_WALLET_TEST_DIRECT:-no}" == yes ]]; then
+if [[ "${CAS_WALLET_TEST_AUTOMATIC:-no}" == yes || "${CAS_WALLET_TEST_DIRECT:-no}" == yes || -n "${CAS_WALLET_TEST_RELEASE_DIST:-}" ]]; then
     delivery_relay=wss://relay.example.com
     delivery_signer=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(33)))')
 fi
@@ -68,6 +68,7 @@ env -i PATH="$PATH" \
     PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
     CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
     CAS_WALLET_TEST_DIST="$dist" CAS_WALLET_TEST_RELEASE_DIST="$release_dist" \
+    CAS_WALLET_TEST_DELIVERY_SIGNER="$delivery_signer" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
     CAS_WALLET_TEST_DIRECT="${CAS_WALLET_TEST_DIRECT:-no}" \
