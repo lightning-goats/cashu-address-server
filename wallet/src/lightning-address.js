@@ -18,7 +18,7 @@ function httpsEndpoint(value) {
     return url;
 }
 
-async function boundedJson(url, stage) {
+export async function readAddressJson(url, stage, {allowMissing = false} = {}) {
     let response;
     try {
         response = await fetch(url, {
@@ -30,6 +30,10 @@ async function boundedJson(url, stage) {
     }
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
         throw new SpendError(`The Lightning Address ${stage} redirected. Ask for a direct address or BOLT11 invoice.`);
+    }
+    if (response.status === 404 && allowMissing) {
+        await response.body?.cancel();
+        return undefined;
     }
     if (!response.ok) throw new SpendError(`The Lightning Address ${stage} returned HTTP ${response.status}. Ask for a BOLT11 invoice.`);
     if (!response.body || Number(response.headers.get("Content-Length")) > responseLimit) {
@@ -61,20 +65,24 @@ async function boundedJson(url, stage) {
     }
 }
 
-export async function resolveLightningAddress(input, sats, allowedOrigins) {
+export function canonicalLightningAddress(input) {
     const address = input.trim();
     const match = /^([a-z0-9][a-z0-9._-]{0,63})@([^@\s]+)$/.exec(address);
     if (address.length > 254 || !match || !publicHost(match[2].toLowerCase())) {
         throw new SpendError("Enter a supported Lightning Address such as name@example.com.");
     }
+    const hostname = match[2].toLowerCase();
+    return {address: `${match[1]}@${hostname}`, alias: match[1], origin: `https://${hostname}`};
+}
+
+export async function resolveLightningAddress(input, sats, allowedOrigins) {
+    const {address, alias, origin} = canonicalLightningAddress(input);
     const amount = sats * 1000;
     if (!Number.isSafeInteger(amount) || amount < 1000 || !Number.isInteger(sats)) {
         throw new SpendError("Enter a positive whole-sat amount.");
     }
-    const hostname = match[2].toLowerCase();
-    const origin = `https://${hostname}`;
     if (!allowedOrigins.includes(origin)) throw new SpendError("This Lightning Address domain is unavailable in this wallet. Ask for a BOLT11 invoice.");
-    const discovery = await boundedJson(new URL(`${origin}/.well-known/lnurlp/${encodeURIComponent(match[1])}`), "lookup");
+    const discovery = await readAddressJson(new URL(`${origin}/.well-known/lnurlp/${encodeURIComponent(alias)}`), "lookup");
     const {minSendable,maxSendable,metadata} = discovery;
     if (discovery.tag !== "payRequest" || !Number.isSafeInteger(minSendable) || minSendable < 1 ||
         !Number.isSafeInteger(maxSendable) || maxSendable < minSendable ||
@@ -101,7 +109,7 @@ export async function resolveLightningAddress(input, sats, allowedOrigins) {
         throw new SpendError("The address provided invalid payment metadata or callback.");
     }
     callback.searchParams.set("amount", String(amount));
-    const result = await boundedJson(callback, "invoice callback");
+    const result = await readAddressJson(callback, "invoice callback");
     if (typeof result.pr !== "string" || result.pr.length > 4096) {
         throw new SpendError("The address did not return a supported BOLT11 invoice.");
     }
@@ -110,5 +118,5 @@ export async function resolveLightningAddress(input, sats, allowedOrigins) {
     if (invoice.amount !== sats || invoice.descriptionHash !== digest) {
         throw new SpendError("The invoice amount or metadata does not match this Lightning Address request.");
     }
-    return {invoice:invoice.request, address:`${match[1]}@${hostname}`, description};
+    return {invoice:invoice.request, address, description};
 }

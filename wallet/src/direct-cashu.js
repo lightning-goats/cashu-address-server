@@ -1,0 +1,78 @@
+import {PaymentRequest} from "@cashu/cashu-ts";
+import {secp256k1} from "@noble/curves/secp256k1.js";
+import {decode as decodeNip19} from "nostr-tools/nip19";
+import {wrapEvent} from "nostr-tools/nip59";
+import {generateSecretKey} from "nostr-tools/pure";
+import {canonicalLightningAddress, readAddressJson} from "./lightning-address.js";
+import {SpendError} from "./spend.js";
+
+function fullKey(value, prefix = "") {
+    if (typeof value !== "string" || !/^(?:0[23])?[a-f0-9]{64}$/.test(value)) throw new Error();
+    secp256k1.Point.fromHex(prefix + value);
+}
+
+export function parseDirectRequest(encoded, config) {
+    try {
+        if (typeof encoded !== "string" || encoded.length > 8192 || !/^CREQB/i.test(encoded)) throw new Error();
+        const request = PaymentRequest.fromEncodedRequest(encoded);
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id ?? "") || request.unit !== "sat" ||
+            request.singleUse || request.amount !== undefined ||
+            request.mints?.length !== 1 || request.mints[0].replace(/\/$/, "") !== config.mint ||
+            request.nut10?.kind !== "P2PK" || !/^0[23][a-f0-9]{64}$/.test(request.nut10.data) ||
+            request.nut10.tags?.length || request.transport?.length !== 1) throw new Error();
+        fullKey(request.nut10.data);
+        const [transport] = request.transport;
+        if (transport.type !== "nostr" || transport.tags?.length !== 1 ||
+            transport.tags[0].length !== 2 || transport.tags[0][0] !== "n" ||
+            transport.tags[0][1] !== "17") throw new Error();
+        const profile = decodeNip19(transport.target);
+        if (profile.type !== "nprofile" || profile.data.relays.length !== 1 ||
+            new URL(profile.data.relays[0]).href !== config.deliveryRelay) throw new Error();
+        fullKey(profile.data.pubkey, "02");
+        return {requestId: request.id, spendingKey: request.nut10.data, transportKey: profile.data.pubkey};
+    } catch {
+        throw new SpendError("This wallet’s direct Cashu request is invalid or uses an unsupported mint or relay.");
+    }
+}
+
+export async function findDirectRecipient(input, config) {
+    const {address, alias, origin} = canonicalLightningAddress(input);
+    if (origin !== config.cas) return undefined;
+    const url = new URL("/api/v1/direct-cashu/" + encodeURIComponent(alias), origin);
+    const result = await readAddressJson(url, "direct Cashu lookup", {allowMissing: true});
+    if (!result) return undefined;
+    if (result.address !== address) throw new SpendError("The direct Cashu lookup returned a different address.");
+    return {address, ...parseDirectRequest(result.direct_request, config)};
+}
+
+export function directGift(recipient, mint, proofs) {
+    return wrapEvent({
+        kind: 14,
+        created_at: Math.floor(Date.now() / 1000),
+        content: JSON.stringify({id: recipient.requestId, mint, unit: "sat", proofs}),
+        tags: [["p", recipient.transportKey]],
+    }, generateSecretKey(), recipient.transportKey);
+}
+
+export function sendDirectGift(event, relay) {
+    return new Promise((resolve, reject) => {
+        const socket = new WebSocket(relay);
+        const timeout = setTimeout(finish, 8000, false);
+        function finish(accepted) {
+            clearTimeout(timeout);
+            socket.close();
+            if (accepted) resolve();
+            else reject(new SpendError("Delivery was not confirmed. The saved Cashu transfer can be retried."));
+        }
+        socket.addEventListener("open", () => socket.send(JSON.stringify(["EVENT", event])));
+        socket.addEventListener("error", () => finish(false));
+        socket.addEventListener("close", () => finish(false));
+        socket.addEventListener("message", ({data}) => {
+            if (typeof data !== "string" || data.length > 4096) return;
+            try {
+                const [type, id, accepted] = JSON.parse(data);
+                if (type === "OK" && id === event.id) finish(accepted === true);
+            } catch { /* Ignore unrelated relay frames. */ }
+        });
+    });
+}
