@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex,nofollow">
+    <title>Cashu Wallet · Lightning Goats</title>
+    <link rel="stylesheet" href="/wallet.css">
+    <script type="module" src="/wallet.js"></script>
+</head>
+<body>
+    <main>
+        <header>
+            <p class="project">Lightning Goats</p>
+            <h1>Cashu Wallet</h1>
+        </header>
+        <p id="status" role="status" aria-live="polite"></p>
+        <form id="access" hidden>
+            <label for="passphrase">Wallet passphrase</label>
+            <input id="passphrase" type="password" required autocomplete="off" maxlength="1024">
+            <p id="new-help" hidden>Use a unique passphrase of at least 16 characters. Keep an encrypted backup and its passphrase separately.</p>
+            <button id="open" type="submit">Unlock wallet</button>
+            <fieldset id="restore" hidden>
+                <legend>Restore an encrypted backup</legend>
+                <label for="backup-file">Wallet backup file</label>
+                <input id="backup-file" type="file" accept=".caswallet,application/json">
+                <button id="restore-button" type="button">Restore backup</button>
+            </fieldset>
+        </form>
+        <section id="wallet" hidden aria-label="Unlocked wallet">
+            <div class="balance">
+                <div><span>Stored balance</span><p><output id="balance">0</output> sats</p></div>
+                <button id="lock" type="button" class="secondary">Lock</button>
+            </div>
+            <section class="panel">
+                <h2>Set up receiving</h2>
+                <label for="request">Reusable locked receive request</label>
+                <textarea id="request" readonly rows="3"></textarea>
+                <div class="actions">
+                    <button id="copy" type="button" class="secondary">Copy request</button>
+                    <a id="cas-setup" rel="noreferrer" target="_blank">Open CAS setup</a>
+                </div>
+            </section>
+            <section class="panel">
+                <h2>Claim a payment</h2>
+                <form id="claim">
+                    <label for="token">Token exported from your signed CAS inbox</label>
+                    <textarea id="token" required rows="3" maxlength="131072" autocomplete="off" spellcheck="false"></textarea>
+                    <div class="actions">
+                        <button id="import" type="submit">Import token</button>
+                        <a id="cas-inbox" rel="noreferrer" target="_blank">Open CAS inbox</a>
+                    </div>
+                </form>
+                <div id="pending" hidden>
+                    <p>An import is pending. Recover it before importing another token.</p>
+                    <button id="recover" type="button">Recover pending import</button>
+                </div>
+            </section>
+            <section class="panel">
+                <h2>Wallet backup</h2>
+                <p>Download a fresh encrypted backup after each credited payment and before switching browser profiles.</p>
+                <button id="download" type="button" class="secondary">Download backup</button>
+            </section>
+        </section>
+    </main>
+</body>
+</html>

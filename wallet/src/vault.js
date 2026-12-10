@@ -1,0 +1,181 @@
+const maximum = 4 * 1024 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", {fatal: true});
+const random = size => crypto.getRandomValues(new Uint8Array(size));
+export function encode(bits) {
+    let text = "";
+    for (let offset = 0; offset < bits.length; offset += 8192) {
+        text += String.fromCharCode(...bits.subarray(offset, offset + 8192));
+    }
+    return btoa(text);
+}
+export const decode = text => Uint8Array.from(atob(text), character => character.charCodeAt(0));
+const requestError = () => new Error("The wallet storage operation failed.");
+
+function database() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open("cas-manual-wallet", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("vault");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(requestError());
+        request.onblocked = () => reject(requestError());
+    });
+}
+
+async function readEnvelope() {
+    const db = await database();
+    try {
+        return await new Promise((resolve, reject) => {
+            const request = db.transaction("vault").objectStore("vault").get("active");
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(requestError());
+        });
+    } finally {
+        db.close();
+    }
+}
+
+// One strict-durability transaction changes the entire encrypted snapshot.
+async function replaceEnvelope(previous, next) {
+    const db = await database();
+    try {
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction("vault", "readwrite", {durability: "strict"});
+            const store = tx.objectStore("vault");
+            const request = store.get("active");
+            let conflict = false;
+            request.onsuccess = () => {
+                const current = request.result;
+                if (current?.id !== previous?.id || current?.revision !== previous?.revision) {
+                    conflict = true;
+                    tx.abort();
+                    return;
+                }
+                store.put(next, "active");
+            };
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(conflict ? new Error("The wallet changed in another tab.") : requestError());
+        });
+    } finally {
+        db.close();
+    }
+}
+
+export function withWalletWriter(action) {
+    if (!navigator.locks) throw new Error("This browser does not support the wallet's writer lock.");
+    return navigator.locks.request("cas-manual-wallet-writer", action);
+}
+
+function validateEnvelope(box, context) {
+    const fields = ["version", "owner", "mint", "id", "revision", "salt", "iv", "ciphertext"];
+    if (!box || Object.keys(box).length !== fields.length || !fields.every(key => Object.hasOwn(box, key)) ||
+        box.version !== 1 || box.owner !== context.owner || box.mint !== context.mint ||
+        typeof box.id !== "string" || !/^[a-f0-9]{32}$/.test(box.id) ||
+        !Number.isSafeInteger(box.revision) || box.revision < 0 ||
+        typeof box.salt !== "string" || decode(box.salt).length !== 16 ||
+        typeof box.iv !== "string" || decode(box.iv).length !== 12 ||
+        typeof box.ciphertext !== "string" || box.ciphertext.length > maximum ||
+        decode(box.ciphertext).length < 17) {
+        throw new Error("This is not a compatible wallet backup.");
+    }
+}
+
+const binding = box => encoder.encode(JSON.stringify([
+    "cas-manual-wallet", box.version, box.id, box.owner, box.mint, box.salt, box.revision,
+]));
+
+async function derive(passphrase, salt) {
+    const material = await crypto.subtle.importKey("raw", encoder.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({
+        name: "PBKDF2", hash: "SHA-256", salt: decode(salt), iterations: 600000,
+    }, material, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+}
+
+async function seal(template, state, key) {
+    const iv = random(12);
+    const ciphertext = await crypto.subtle.encrypt({
+        name: "AES-GCM", iv, additionalData: binding(template),
+    }, key, encoder.encode(JSON.stringify(state)));
+    const box = {...template, iv: encode(iv), ciphertext: encode(new Uint8Array(ciphertext))};
+    if (box.ciphertext.length > maximum) throw new Error("The wallet exceeds the storage limit.");
+    return box;
+}
+
+async function unseal(box, key) {
+    try {
+        const value = await crypto.subtle.decrypt({
+            name: "AES-GCM", iv: decode(box.iv), additionalData: binding(box),
+        }, key, decode(box.ciphertext));
+        return JSON.parse(decoder.decode(value));
+    } catch {
+        throw new Error("The wallet could not be unlocked with that passphrase.");
+    }
+}
+
+export async function walletExists() {
+    return Boolean(await readEnvelope());
+}
+
+class Session {
+    #key;
+    #id;
+    #context;
+    constructor(key, id, context) {
+        this.#key = key;
+        this.#id = id;
+        this.#context = context;
+    }
+
+    async read() {
+        const box = await readEnvelope();
+        validateEnvelope(box, this.#context);
+        if (box.id !== this.#id) throw new Error("Unlock the current wallet again.");
+        return {box, state: await unseal(box, this.#key)};
+    }
+
+    async commit(box, state) {
+        if (box.id !== this.#id || box.revision === Number.MAX_SAFE_INTEGER) {
+            throw new Error("The wallet revision is invalid.");
+        }
+        const next = await seal({...box, revision: box.revision + 1}, state, this.#key);
+        await replaceEnvelope(box, next);
+        return next;
+    }
+}
+
+export function createVault(context, passphrase, state) {
+    return withWalletWriter(async () => {
+        if (await readEnvelope()) throw new Error("A wallet already exists.");
+        const id = Array.from(random(16), byte => byte.toString(16).padStart(2, "0")).join("");
+        const template = {version: 1, owner: context.owner, mint: context.mint, id, revision: 0, salt: encode(random(16))};
+        const key = await derive(passphrase, template.salt);
+        await replaceEnvelope(undefined, await seal(template, state, key));
+        return new Session(key, id, context);
+    });
+}
+
+export async function unlockVault(context, passphrase) {
+    const box = await readEnvelope();
+    validateEnvelope(box, context);
+    const key = await derive(passphrase, box.salt);
+    await unseal(box, key);
+    return new Session(key, box.id, context);
+}
+
+export function restoreVault(context, passphrase, backup) {
+    return withWalletWriter(async () => {
+        if (await readEnvelope()) throw new Error("Restore requires an empty wallet profile.");
+        if (backup.size > maximum + 2048) throw new Error("The backup is too large.");
+        let box;
+        try {
+            box = JSON.parse(await backup.text());
+            validateEnvelope(box, context);
+        } catch {
+            throw new Error("This is not a compatible wallet backup.");
+        }
+        const key = await derive(passphrase, box.salt);
+        await unseal(box, key);
+        await replaceEnvelope(undefined, box);
+        return new Session(key, box.id, context);
+    });
+}

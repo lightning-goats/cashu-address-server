@@ -1,0 +1,214 @@
+"use strict";
+
+const fs = require("node:fs");
+const http = require("node:http");
+const assert = require("node:assert/strict");
+const {randomBytes} = require("node:crypto");
+const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
+const [root, edge, mintUpstream] = process.argv.slice(2);
+const walletOrigin = "https://wallet.fixture.test";
+const casOrigin = "https://addresses.example.com";
+const mintOrigin = "https://mint.example.com";
+const nostr = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
+const assets = process.env.CAS_WALLET_TEST_DIST;
+const ownerSecret = Array(32).fill(27);
+const passphrase = randomBytes(28).toString("hex");
+let signedExports = 0;
+let acceptedSwaps = 0;
+let swapRequests = 0;
+let restores = 0;
+let spentOriginals = false;
+let unspentOutputs = false;
+let firstSwap;
+const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
+assert(["before", "after"].includes(fault));
+const expectedRequests = fault === "after" ? 1 : 2;
+
+const edgeRequest = (request) => new Promise((resolve, reject) => {
+    const url = new URL(request.url());
+    const req = http.request({socketPath: edge, path: url.pathname + url.search,
+        method: request.method(), headers: request.headers()}, response => {
+        const chunks = [];
+        response.on("data", chunk => chunks.push(chunk));
+        response.on("end", () => resolve({status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks)}));
+    });
+    req.on("error", reject);
+    req.end(request.postDataBuffer() || undefined);
+});
+
+async function contextFor(browser, key = ownerSecret) {
+    const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true});
+    await context.addInitScript({content: nostr + `
+        if ([${JSON.stringify(walletOrigin)},${JSON.stringify(casOrigin)}].includes(location.origin)) {
+            const signer=Uint8Array.from(${JSON.stringify(key)});
+            window.nostr={getPublicKey:async()=>NostrTools.getPublicKey(signer),signEvent:async event=>NostrTools.finalizeEvent(event,signer)};
+        }`});
+    await context.route("**/*", async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin === walletOrigin) {
+            const files = {"/": ["index.html", "text/html"], "/wallet.js": ["wallet.js","text/javascript"],
+                "/wallet.css":["wallet.css", "text/css"]};
+            const asset = files[url.pathname];
+            if (asset) return route.fulfill({contentType:asset[1],body:fs.readFileSync(assets+"/"+asset[0]),
+                headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
+        }
+        if (url.origin === casOrigin) {
+            if (url.pathname === "/api/v1/inbox/export") {
+                assert.match(request.headers().authorization, /^Nostr /);
+                signedExports++;
+            }
+            return route.fulfill(await edgeRequest(request));
+        }
+        if (url.origin === mintOrigin && url.pathname.startsWith("/v1/")) {
+            const cors = {"access-control-allow-origin":walletOrigin,"access-control-allow-methods":"GET, POST, OPTIONS",
+                "access-control-allow-headers":"content-type"};
+            if (request.method() === "OPTIONS") return route.fulfill({status:204,headers:cors});
+            const body = request.postDataBuffer();
+            if (url.pathname === "/v1/swap") {
+                swapRequests++;
+                if (swapRequests === 1) {
+                    firstSwap = body;
+                    if (fault === "before") return route.abort("failed");
+                } else {
+                    assert(body.equals(firstSwap), "retry changed the saved swap request");
+                }
+            }
+            const result = await fetch(new URL(url.pathname + url.search,mintUpstream), {
+                method:request.method(), body:body || undefined,
+                headers:body ? {"content-type":"application/json"} : {},
+            });
+            const data = Buffer.from(await result.arrayBuffer());
+            if (url.pathname === "/v1/swap" && result.ok) {
+                acceptedSwaps++;
+                if (fault === "after" && acceptedSwaps === 1) return route.abort("failed");
+            }
+            if (url.pathname === "/v1/restore" && result.ok) {
+                const reply = JSON.parse(data);
+                if (reply.outputs?.length && reply.outputs.length === reply.signatures?.length) restores++;
+            }
+            if (url.pathname === "/v1/checkstate" && result.ok && acceptedSwaps) {
+                const {states} = JSON.parse(data);
+                spentOriginals ||= states?.some(record => record.state === "SPENT");
+                unspentOutputs ||= states?.some(record => record.state === "UNSPENT");
+            }
+            return route.fulfill({status:result.status,headers:cors,contentType:"application/json",body:data});
+        }
+        return route.abort();
+    });
+    return context;
+}
+
+async function openWallet(page, existing) {
+    await page.goto(walletOrigin);
+    await page.getByLabel("Wallet passphrase").fill(passphrase);
+    await page.getByRole("button",{name:existing ? "Unlock wallet" : "Create wallet"}).click();
+    await page.getByRole("region",{name:"Unlocked wallet"}).waitFor({timeout:7000})
+        .catch(async () => { throw new Error("Wallet open failed: " + await page.locator("#status").textContent()); });
+}
+async function paste(page, token) {
+    await page.getByLabel("Token exported from your signed CAS inbox").fill(token);
+    await page.getByRole("button",{name:"Import token"}).click();
+}
+async function waitForIssue() {
+    for (let i=0; !fs.existsSync(root+"/issuance-ready"); i++) {
+        if (i>450) throw new Error("CAS issuance not available");
+        await new Promise(resolve=>setTimeout(resolve,100));
+    }
+}
+
+(async () => {
+    const browser = await chromium.launch({headless:true,args:["--disable-background-networking"]});
+    try {
+        const wrong = await contextFor(browser, Array(32).fill(28));
+        const denied = await wrong.newPage();
+        await denied.goto(walletOrigin);
+        await denied.getByLabel("Wallet passphrase").fill(passphrase);
+        await denied.getByRole("button",{name:"Create wallet"}).click();
+        await denied.getByRole("status").filter({hasText:"configured NIP-07 owner"}).waitFor();
+        assert(!(await denied.locator("#wallet").isVisible()));
+        await wrong.close();
+
+        const context = await contextFor(browser);
+        const wallet = await context.newPage();
+        await openWallet(wallet,false);
+        const request = await wallet.locator("#request").inputValue();
+        assert.match(request,/^CREQB/);
+        await openWallet(wallet,true);
+        assert.equal(await wallet.locator("#request").inputValue(),request);
+
+        const cas = await context.newPage();
+        await cas.goto(casOrigin+"/cas/setup");
+        await cas.locator("#wallet-request").fill(request);
+        await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
+        await cas.locator("#fingerprint").waitFor();
+        await cas.getByRole("button",{name:"Confirm and sign"}).click();
+        await cas.getByRole("status").filter({hasText:"Address saved."}).waitFor();
+        const alias = (await cas.locator("#saved-address").textContent()).split("@")[0];
+        const invoice = await cas.evaluate(async alias => {
+            const discovery = await fetch("/.well-known/lnurlp/"+encodeURIComponent(alias)).then(response=>response.json());
+            if (discovery.tag !== "payRequest") throw new Error("LNURL discovery failed");
+            const callback = new URL(discovery.callback);
+            if (callback.origin !== location.origin) throw new Error("Unexpected callback origin");
+            callback.searchParams.set("amount","15000");
+            return (await fetch(callback).then(response=>response.json())).pr;
+        },alias);
+        assert.match(invoice,/^lnbc/);
+        fs.closeSync(fs.openSync(root+"/invoice-ready","wx",0o600));
+        await waitForIssue();
+        await cas.goto(casOrigin+"/cas/inbox");
+        await cas.getByRole("button",{name:"Sign to view payments"}).click();
+        await cas.getByText("Ecash issued",{exact:false}).waitFor();
+        const exported = cas.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export");
+        await cas.getByRole("button",{name:"Export unspent ecash"}).click();
+        assert.equal((await exported).status(),200);
+        await cas.locator("#export-token").waitFor();
+        const token = await cas.locator("#export-token").inputValue();
+        assert.match(token,/^cashu[AB]/);
+        assert.equal(signedExports,1);
+
+        await paste(wallet,token);
+        await wallet.getByRole("status").filter({hasText:"Import pending"}).waitFor({timeout:8000})
+            .catch(async()=>{throw new Error("Import step failed: "+await wallet.locator("#status").textContent());});
+        assert.equal(acceptedSwaps,fault === "after" ? 1 : 0);
+        assert.equal(await wallet.locator("#balance").textContent(),"0");
+        await openWallet(wallet,true);
+        const secondTab = await context.newPage();
+        await openWallet(secondTab,true);
+        await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Recover pending import"}).click()));
+        await Promise.all([wallet,secondTab].map(page=>page.waitForFunction(()=>document.querySelector("#balance").textContent==="14")));
+        assert(spentOriginals && unspentOutputs && restores === (fault === "after" ? 1 : 0));
+        assert.equal(acceptedSwaps,1);
+        assert.equal(swapRequests,expectedRequests);
+
+        await Promise.all([wallet,secondTab].map(page=>paste(page,token)));
+        await Promise.all([wallet,secondTab].map(page=>page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor()));
+        assert.equal(swapRequests,expectedRequests);
+        const next = wallet.waitForEvent("download");
+        await wallet.getByRole("button",{name:"Download backup"}).click();
+        const backup = await next;
+        const encrypted = fs.readFileSync(await backup.path());
+        assert(!encrypted.includes(Buffer.from(token)));
+        const restored = await contextFor(browser);
+        const page = await restored.newPage();
+        await page.goto(walletOrigin);
+        await page.getByLabel("Wallet passphrase").fill("incorrect passphrase");
+        await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+        await page.getByRole("button",{name:"Restore backup"}).click();
+        await page.getByRole("status").filter({hasText:"Backup could not be restored"}).waitFor();
+        await page.getByLabel("Wallet passphrase").fill(passphrase);
+        await page.getByLabel("Wallet backup file").setInputFiles(await backup.path());
+        await page.getByRole("button",{name:"Restore backup"}).click();
+        await page.waitForFunction(()=>document.querySelector("#balance").textContent==="14");
+        await paste(page,token);
+        await page.getByRole("status").filter({hasText:"Added 0 sats"}).waitFor();
+        assert.equal(swapRequests,expectedRequests);
+        console.log(JSON.stringify({wrong_owner_denied:true,nip98_export:true,fault,
+            accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
+            new_proofs_unspent:unspentOutputs,
+            net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));
+    } finally { await browser.close(); }
+})().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+});

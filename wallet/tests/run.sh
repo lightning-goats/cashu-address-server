@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Disposable Browser -> signed CAS inbox -> Nutshell recovery test.
+set -euo pipefail
+umask 077
+: "${CAS_PLAYWRIGHT_MODULE:?Provide an installed Playwright module}"
+goats=$(realpath "${1:?Pinned Lightning Goats checkout}")
+nutshell=$(realpath "${2:?Pinned patched Nutshell checkout}")
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+project=$(realpath "$here/../..")
+reserve="$goats/deploy/breez-reserve"
+[[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
+[[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
+git -C "$nutshell" apply --reverse --check "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
+export CARGO_BUILD_JOBS=3 CARGO_NET_OFFLINE=true
+cd "$project"
+cargo build --locked --example manual_wallet_fixture_inbox
+target=$(cargo metadata --locked --format-version=1 --no-deps |
+    python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')
+binary=${CAS_WALLET_TEST_BINARY:-"$target/debug/cashu-address-server"}
+if [[ -z "${CAS_WALLET_TEST_BINARY:-}" ]]; then cargo build --locked --bin cashu-address-server; fi
+[[ -x "$binary" && -x "$target/debug/examples/manual_wallet_fixture_inbox" ]]
+
+root=$(mktemp -d /tmp/cas-manual-wallet-test.XXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+mkdir "$root/support"
+support="$root/support"
+cp -a -- "$nutshell/cashu" "$support/"
+install -m 0644 "$reserve/mint/adapter.py" "$support/cashu/lightning/goats_reserve.py"
+install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$support/cashu/lightning/"
+install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.py" \
+    "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
+
+cd "$project/wallet"
+owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
+WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com npm run build
+env -i PATH="$PATH" \
+    PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+    PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
+    CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
+    CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
+    CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
+    "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
+        "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"

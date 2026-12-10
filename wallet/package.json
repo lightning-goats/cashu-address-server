@@ -1,0 +1,17 @@
+{
+  "name": "cas-manual-wallet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@cashu/cashu-ts": "3.7.2",
+    "@noble/curves": "2.4.0",
+    "nostr-tools": "2.26.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}

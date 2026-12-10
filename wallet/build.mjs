@@ -1,0 +1,35 @@
+import {build} from "esbuild";
+import {copyFile, mkdir, writeFile} from "node:fs/promises";
+
+const fixture = process.env.WALLET_FIXTURE === "yes";
+const owner = process.env.WALLET_OWNER_PUBKEY ?? "";
+const relay = new URL(process.env.WALLET_RECEIVE_RELAY ?? "invalid:");
+if (!/^[a-f0-9]{64}$/.test(owner) || relay.protocol !== "wss:" || !relay.hostname ||
+    relay.username || relay.password || relay.hash || relay.search || relay.port) {
+    throw new Error("Set the approved NIP-07 public key and WSS receive relay.");
+}
+const config = {
+    owner, relay: relay.href,
+    cas: fixture ? "https://addresses.example.com" : "https://lightning-goats.com",
+    mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
+    origin: fixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
+};
+const out = fixture ? "dist-fixture" : "dist";
+await mkdir(out, {recursive: true});
+await build({
+    entryPoints: ["src/app.js"], bundle: true, format: "esm", outfile: `${out}/wallet.js`,
+    define: {__WALLET_CONFIG__: JSON.stringify(config)}, legalComments: "linked",
+});
+for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
+await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
+    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${config.mint}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
+for (const [path, name] of [
+    ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
+    ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],
+    ["@noble/curves/LICENSE", "noble-curves-MIT"],
+    ["@noble/hashes/LICENSE", "noble-hashes-MIT"],
+    ["nostr-tools/LICENSE", "nostr-tools-Unlicense"],
+    ["@scure/base/LICENSE", "scure-base-MIT"],
+    ["@scure/bip32/LICENSE", "scure-bip32-MIT"],
+    ["@scure/bip39/LICENSE", "scure-bip39-MIT"],
+]) await copyFile(`node_modules/${path}`, `${out}/${name}.txt`);
