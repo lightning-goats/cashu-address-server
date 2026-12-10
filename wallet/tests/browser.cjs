@@ -459,6 +459,11 @@ async function scanPayment(page, text) {
     await scanQrFrame(page, (await qrImage(page, text)).buffer);
 }
 
+async function qrCanvasPng(canvas) {
+    const data = await canvas.evaluate(element => element.toDataURL("image/png").split(",")[1]);
+    return Buffer.from(data, "base64");
+}
+
 async function scanQrFrame(page, image) {
     await page.evaluate(bytes => {
         Object.defineProperty(navigator.mediaDevices, "getUserMedia", {configurable:true, value:async options => {
@@ -483,7 +488,10 @@ async function scanQrFrame(page, image) {
         }});
     }, [...image]);
     await page.getByRole("button", {name:"Scan QR",exact:true}).click();
-    await page.waitForFunction(() => window.fixtureCamera?.readyState === "ended" && !document.querySelector("#scan-dialog").open);
+    await page.waitForFunction(() => window.fixtureCamera?.readyState === "ended" && !document.querySelector("#scan-dialog").open,
+        {}, {timeout:8000}).catch(async () => {
+        throw new Error("Camera did not finish: " + await page.locator("#scan-status").textContent());
+    });
 }
 async function waitForFile(name) {
     for (let i=0; !fs.existsSync(root+"/"+name); i++) {
@@ -726,7 +734,7 @@ async function sendInBrowser(browser, context, wallet) {
     await openWallet(receiver,false);
     if (cameraPayments) {
         await page.getByRole("button",{name:"Show Cashu QR"}).click();
-        const qr = await page.getByRole("img",{name:"Bearer Cashu token QR"}).screenshot();
+        const qr = await qrCanvasPng(page.getByRole("img",{name:"Bearer Cashu token QR"}));
         await scanQrFrame(receiver, qr);
         assert.equal(await receiver.getByLabel("Cashu token",{exact:true}).inputValue(),token);
         console.log("Camera detected the sending wallet’s bearer QR and opened Cashu import.");
@@ -925,7 +933,7 @@ async function directInBrowser(browser, relay, sender) {
             if (cameraPayments) {
                 const address = alias + "@" + new URL(casOrigin).hostname;
                 await wallet.getByRole("button",{name:"Show Lightning QR"}).click();
-                await scanQrFrame(wallet, await wallet.getByRole("img",{name:"Lightning Address QR"}).screenshot());
+                await scanQrFrame(wallet, await qrCanvasPng(wallet.getByRole("img",{name:"Lightning Address QR"})));
                 assert.equal(await wallet.getByLabel("Lightning Address",{exact:true}).inputValue(),address);
                 await wallet.evaluate(() => Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
                     configurable:true, value:async () => { throw new DOMException("Denied", "NotAllowedError"); },

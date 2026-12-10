@@ -110,7 +110,7 @@ main { width: min(100% - 2rem, 35rem); margin: max(1.5rem, env(safe-area-inset-t
 }
 #scan-dialog::backdrop { background: #000b; }
 #scan-video { width: 100%; max-height: 38vh; object-fit: contain; border-radius: .5rem; background: #000; }
-#lightning-qr, .payment-qr { display: block; width: min(100%, 18rem); height: auto; margin-top: .8rem; }
+#lightning-qr, .payment-qr { display: block; width: min(100%, 18rem); height: auto; margin-top: .8rem; image-rendering: pixelated; }
 .home-actions a {
     display: flex;
     justify-content: center;
