@@ -30,7 +30,8 @@ const POLL: &str = "/api/v1/inbox/automatic/poll";
 const EXPORT: &str = "/api/v1/inbox/automatic/export";
 pub(super) const PATHS: [&str; 4] = [CHALLENGE, SESSION, POLL, EXPORT];
 
-const SESSION_LIFETIME: Duration = Duration::from_secs(600);
+const SESSION_IDLE_LIMIT: Duration = Duration::from_secs(600);
+const SESSION_ABSOLUTE_LIMIT: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_SESSIONS: usize = 32;
 
 pub struct AutomaticInbox {
@@ -46,22 +47,33 @@ struct Automatic<S> {
 }
 
 #[derive(Default)]
-struct Sessions(Mutex<HashMap<[u8; 32], Instant>>);
+struct Sessions(Mutex<HashMap<[u8; 32], Deadlines>>);
+
+struct Deadlines {
+    idle: Instant,
+    absolute: Instant,
+}
 
 impl Sessions {
     fn issue(&self, now: Instant) -> Result<String, InboxError> {
         let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
-        sessions.retain(|_, deadline| *deadline > now);
+        sessions.retain(|_, deadline| deadline.idle > now);
         let secret: [u8; 32] = rand::random();
         let digest = Sha256::digest(secret).into();
         if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&digest) {
             return Err(InboxError::Unavailable);
         }
-        sessions.insert(digest, now + SESSION_LIFETIME);
+        sessions.insert(
+            digest,
+            Deadlines {
+                idle: now + SESSION_IDLE_LIMIT,
+                absolute: now + SESSION_ABSOLUTE_LIMIT,
+            },
+        );
         Ok(URL_SAFE_NO_PAD.encode(secret))
     }
 
-    fn check(&self, headers: &HeaderMap, now: Instant) -> Result<(), InboxError> {
+    fn check(&self, headers: &HeaderMap, now: Instant) -> Result<[u8; 32], InboxError> {
         let mut headers = headers.get_all(header::AUTHORIZATION).iter();
         let token = headers
             .next()
@@ -75,11 +87,27 @@ impl Sessions {
         }
         let digest: [u8; 32] = Sha256::digest(secret).into();
         let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
-        sessions.retain(|_, deadline| *deadline > now);
+        sessions.retain(|_, deadline| deadline.idle > now);
         sessions
             .contains_key(&digest)
-            .then_some(())
+            .then_some(digest)
             .ok_or(InboxError::SessionAuth)
+    }
+
+    fn refresh(&self, digest: [u8; 32], now: Instant) -> Result<u64, InboxError> {
+        let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
+        let deadline = sessions
+            .get_mut(&digest)
+            .filter(|deadline| deadline.idle > now)
+            .ok_or(InboxError::SessionAuth)?;
+        deadline.idle = deadline
+            .idle
+            .max((now + SESSION_IDLE_LIMIT).min(deadline.absolute));
+        Ok(deadline
+            .idle
+            .duration_since(now)
+            .min(SESSION_IDLE_LIMIT)
+            .as_secs())
     }
 }
 
@@ -112,7 +140,7 @@ impl AutomaticInbox {
 }
 
 impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
-    async fn poll(&self, page: Page) -> Result<Value, InboxError> {
+    async fn poll(&self, page: Page) -> Result<(Vec<Uuid>, Option<Uuid>), InboxError> {
         let mut operations: Vec<Uuid> = sqlx::query_scalar(
             "SELECT p.operation FROM owner_payment_inbox p
              JOIN personal_publication_input i ON i.operation = p.operation AND i.kind = 'private_delivery'
@@ -141,7 +169,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
         } else {
             None
         };
-        Ok(json!({"operations": operations, "next_before": next}))
+        Ok((operations, next))
     }
 
     async fn export(&self, operation: Uuid) -> Result<Value, InboxError> {
@@ -227,7 +255,7 @@ async fn session<S: ProofStatus + Send + Sync + 'static>(
                 )
                 .await?;
             let token = automatic.sessions.issue(Instant::now())?;
-            Ok(json!({"token": token, "expires_in": SESSION_LIFETIME.as_secs()}))
+            Ok(json!({"token": token, "expires_in": SESSION_IDLE_LIMIT.as_secs()}))
         }
         .await,
     )
@@ -241,11 +269,13 @@ async fn poll<S: ProofStatus + Send + Sync + 'static>(
 ) -> Response {
     respond(
         async {
-            automatic.sessions.check(&headers, Instant::now())?;
+            let digest = automatic.sessions.check(&headers, Instant::now())?;
             if uri.query().is_some() {
                 return Err(InboxError::Request);
             }
-            automatic.poll(parse_object(&body)?).await
+            let (operations, next_before) = automatic.poll(parse_object(&body)?).await?;
+            let expires_in = automatic.sessions.refresh(digest, Instant::now())?;
+            Ok(json!({"operations": operations, "next_before": next_before, "expires_in": expires_in}))
         }
         .await,
     )
@@ -285,10 +315,9 @@ mod tests {
             header::AUTHORIZATION,
             format!("Bearer {token}").parse().unwrap(),
         );
-        assert_eq!(
-            sessions.check(&headers, now + SESSION_LIFETIME - Duration::from_secs(1)),
-            Ok(())
-        );
+        let digest = sessions
+            .check(&headers, now + SESSION_IDLE_LIMIT - Duration::from_secs(1))
+            .unwrap();
         assert_eq!(
             Sessions::default().check(&headers, now),
             Err(InboxError::SessionAuth)
@@ -297,11 +326,49 @@ mod tests {
             sessions.issue(now).unwrap();
         }
         assert_eq!(sessions.issue(now), Err(InboxError::Unavailable));
-        let expired = now + SESSION_LIFETIME;
+        let expired = now + SESSION_IDLE_LIMIT;
+        assert_eq!(
+            sessions.refresh(digest, expired),
+            Err(InboxError::SessionAuth)
+        );
         assert_eq!(
             sessions.check(&headers, expired),
             Err(InboxError::SessionAuth)
         );
         assert!(sessions.issue(expired).is_ok());
+    }
+
+    #[test]
+    fn active_polls_extend_idle_expiry_until_the_absolute_limit() {
+        let sessions = Sessions::default();
+        let issued = Instant::now();
+        let token = sessions.issue(issued).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        let limit = SESSION_ABSOLUTE_LIMIT.as_secs();
+        let poll_interval = 5 * 60;
+        for elapsed in (poll_interval..limit).step_by(poll_interval as usize) {
+            let now = issued + Duration::from_secs(elapsed);
+            let digest = sessions.check(&headers, now).unwrap();
+            assert_eq!(
+                sessions.refresh(digest, now),
+                Ok((limit - elapsed).min(SESSION_IDLE_LIMIT.as_secs()))
+            );
+        }
+        let absolute_deadline = issued + SESSION_ABSOLUTE_LIMIT;
+        let last_second = absolute_deadline - Duration::from_secs(1);
+        let digest = sessions.check(&headers, last_second).unwrap();
+        assert_eq!(sessions.refresh(digest, last_second), Ok(1));
+        assert_eq!(
+            sessions.refresh(digest, absolute_deadline),
+            Err(InboxError::SessionAuth)
+        );
+        assert_eq!(
+            sessions.check(&headers, absolute_deadline),
+            Err(InboxError::SessionAuth)
+        );
     }
 }

@@ -47,13 +47,17 @@ and back off on HTTP 429 or a failed cross-origin fetch.
 | --- | --- | --- |
 | `/challenge` | Empty body or `{}` | `{"sign_url":"…"}` |
 | `/session` | NIP-98 authorization for the returned URL and the exact `{}` body | `{"token":"…","expires_in":600}` |
-| `/poll` | Bearer token and `{}` or `{"before":"<UUID>"}` | `{"operations":["<UUID>"],"next_before":null}` (up to 50 operation IDs, with a UUID cursor when more are available) |
+| `/poll` | Bearer token and `{}` or `{"before":"<UUID>"}` | `{"operations":["<UUID>"],"next_before":null,"expires_in":600}` (up to 50 operation IDs, with a UUID cursor when more are available) |
 | `/export` | Bearer token and `{"operation":"<UUID>"}` | `{"token":"<Cashu token>","sats":2}` |
 
 The session token is a 43-character base64url value. Keep it only in
-unlocked browser memory and clear it on lock. The inbox holds at most 32
-session digests in memory and forgets them on restart. HTTP 401 calls for a
-fresh signed session. An out-of-scope export returns 404. An in-scope
+unlocked browser memory and clear it on lock. A successful poll renews the
+ten-minute idle deadline up to eight hours from session creation. Use the
+returned `expires_in` (whole seconds remaining) to update the browser
+deadline. Exports do not extend the session. The inbox holds at most 32
+session digests in memory and forgets them on restart. At expiry or HTTP 401,
+discard the token and report that a fresh signed session is required.
+An out-of-scope export returns 404. An in-scope
 export with zero confirmed unspent proofs returns 409.
 
 Polling and export are limited to original, paid, issued ordinary Lightning

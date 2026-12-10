@@ -426,7 +426,7 @@ async fn automatic_inbox_uses_fixed_scope_over_unix_sockets(pool: PgPool) {
     let expected: Vec<_> = eligible.iter().rev().copied().collect();
     assert_eq!(
         first,
-        json!({"operations": expected[..50], "next_before":expected[49]})
+        json!({"operations": expected[..50], "next_before":expected[49], "expires_in":600})
     );
     let next: Value = request(POLL)
         .json(&json!({"before": first["next_before"]}))
@@ -438,7 +438,7 @@ async fn automatic_inbox_uses_fixed_scope_over_unix_sockets(pool: PgPool) {
         .unwrap();
     assert_eq!(
         next,
-        json!({"operations": expected[50..], "next_before": null})
+        json!({"operations": expected[50..], "next_before": null, "expires_in":600})
     );
     for number in 53..=61 {
         let operation = Uuid::from_u128(number);
@@ -457,7 +457,10 @@ async fn automatic_inbox_uses_fixed_scope_over_unix_sockets(pool: PgPool) {
             .json::<Value>()
             .await
             .unwrap();
-        assert_eq!(denied, json!({"operations":[], "next_before":null}));
+        assert_eq!(
+            denied,
+            json!({"operations":[], "next_before":null, "expires_in":600})
+        );
     }
 
     let operation = eligible[0];
