@@ -42,6 +42,7 @@ let recipientSwaps = 0;
 let fixedDirectReady = false;
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
 const mobile = process.env.CAS_WALLET_TEST_MOBILE === "yes";
+const cameraPayments = process.env.CAS_WALLET_TEST_CAMERA === "yes";
 const screenshots = process.env.CAS_WALLET_TEST_SCREENSHOTS;
 assert(["before", "after"].includes(fault));
 const expectedRequests = fault === "after" ? 1 : 2;
@@ -453,6 +454,34 @@ async function qrImage(page, text) {
     },pixels);
     return {name:"invoice.png",mimeType:"image/png",buffer:Buffer.from(encoded,"base64")};
 }
+
+async function scanPayment(page, text) {
+    const image = await qrImage(page, text);
+    await page.evaluate(bytes => {
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {configurable:true, value:async options => {
+            if (options.audio || options.video.facingMode.ideal !== "environment") throw new Error("Unexpected camera request");
+            const image = await createImageBitmap(new Blob([Uint8Array.from(bytes)],{type:"image/png"}));
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const stream = canvas.captureStream(10);
+            const [track] = stream.getVideoTracks();
+            window.fixtureCamera = track;
+            const paint = () => canvas.getContext("2d").drawImage(image, 0, 0);
+            paint();
+            const timer = setInterval(() => {
+                if (track.readyState === "ended") {
+                    clearInterval(timer);
+                    image.close();
+                }
+                else paint();
+            }, 80);
+            return stream;
+        }});
+    }, [...image.buffer]);
+    await page.getByRole("button", {name:"Scan QR",exact:true}).click();
+    await page.waitForFunction(() => window.fixtureCamera?.readyState === "ended" && !document.querySelector("#scan-dialog").open);
+}
 async function waitForFile(name) {
     for (let i=0; !fs.existsSync(root+"/"+name); i++) {
         if (i>450) throw new Error("Fixture milestone not available: "+name);
@@ -506,7 +535,11 @@ async function spendInBrowser(wallet, secondTab) {
     await wallet.getByRole("status").filter({hasText:"QR read"}).waitFor();
     assert.equal(await wallet.getByLabel("BOLT11 invoice").inputValue(),invoice);
     assert.equal(meltRequests,0,"QR scan attempted to pay");
-    await review();
+    if (cameraPayments) {
+        await scanPayment(wallet, "lightning:" + invoice.toUpperCase());
+        await wallet.getByRole("button", {name:"Confirm payment"}).waitFor();
+        console.log("Camera detected a BOLT11 invoice and opened the Lightning review without paying.");
+    } else await review();
     await screenshot(wallet,"spend-review");
     for (const [id,value] of [["spend-amount","8"],["spend-reserve","4"],["spend-input-fee","1"],["spend-maximum","13"]]) {
         assert.equal(await wallet.locator("#"+id).textContent(), value);
@@ -799,7 +832,12 @@ async function directInBrowser(browser, relay, sender) {
     await review("1");
     await sender.getByText("Increase the amount so the recipient receives at least 1 sat").waitFor();
     assert.equal(sendRequests + meltRequests, 0);
-    await review();
+    if (cameraPayments) {
+        await scanPayment(sender, await receiver.locator("#request").inputValue());
+        await sender.getByLabel("Cashu amount (sats)", {exact:true}).fill("2");
+        await sender.getByRole("button", {name:"Review Cashu transfer",exact:true}).click();
+        console.log("Camera detected the receiving wallet’s locked Cashu request and opened the transfer review.");
+    } else await review();
     await sender.getByRole("button",{name:"Confirm Cashu transfer"}).waitFor();
     assert.equal(await sender.locator("#direct-total").textContent(), "3");
     assert.equal(await sender.locator("#direct-net").textContent(), "1");
@@ -905,7 +943,7 @@ async function directInBrowser(browser, relay, sender) {
         await waitForFile("issuance-ready");
         let token;
         let gifts;
-        if (integratedReceive && !automatic && !automaticInbox) {
+        if (integratedReceive && !automatic && !automaticInbox && !cameraPayments) {
             await wallet.getByRole("button",{name:"Load Lightning payments"}).click();
             await wallet.getByText("Ecash issued",{exact:false}).waitFor();
             const exported = wallet.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export" && response.request().method()==="POST");
@@ -938,6 +976,10 @@ async function directInBrowser(browser, relay, sender) {
             } else if (automaticInbox) {
                 if (productionAssets) await wallet.getByText("Automatic claiming is connected.").waitFor();
                 fallbackToken = token;
+            } else if (cameraPayments) {
+                await scanPayment(wallet, token);
+                await wallet.getByRole("button", {name:"Import token",exact:true}).click();
+                console.log("Camera detected an ecash token and opened the Cashu import.");
             } else {
                 await paste(wallet,token);
             }

@@ -1,5 +1,6 @@
 import {PaymentRequest} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
+import {bech32m} from "@scure/base";
 import {decode as decodeNip19} from "nostr-tools/nip19";
 import {wrapEvent} from "nostr-tools/nip59";
 import {generateSecretKey} from "nostr-tools/pure";
@@ -11,10 +12,39 @@ function fullKey(value, prefix = "") {
     secp256k1.Point.fromHex(prefix + value);
 }
 
+function requestFields(bytes, allowed) {
+    const fields = new Map();
+    for (let offset = 0; offset < bytes.length;) {
+        if (offset + 3 > bytes.length) throw new Error();
+        const tag = bytes[offset];
+        const start = offset + 3;
+        const end = start + ((bytes[offset + 1] << 8) | bytes[offset + 2]);
+        if (end > bytes.length || !allowed.includes(tag) || fields.has(tag)) throw new Error();
+        fields.set(tag, bytes.subarray(start, end));
+        offset = end;
+    }
+    return fields;
+}
+
+function creqBLock(encoded) {
+    // cashu-ts 3.7.2 discards this field when decoding CREQB. Restore only the
+    // same simple P2PK shape accepted by the server's locked-request parser.
+    const {words} = bech32m.decode(encoded, 8192);
+    const lock = requestFields(bech32m.fromWords(words), [1, 3, 4, 5, 6, 7, 8, 9]).get(8);
+    if (!lock) throw new Error();
+    const fields = requestFields(lock, [1, 2]);
+    const kind = fields.get(1);
+    const key = fields.get(2);
+    if (kind?.length !== 1 || kind[0] !== 0 || key?.length !== 66) throw new Error();
+    return {kind:"P2PK", data:new TextDecoder("utf-8", {fatal:true}).decode(key)};
+}
+
 export function parseDirectRequest(encoded, config) {
     try {
-        if (typeof encoded !== "string" || encoded.length > 8192 || !/^creqA[A-Za-z0-9_-]+$/.test(encoded)) throw new Error();
+        if (typeof encoded !== "string" || encoded.length > 8192 ||
+            !/^(?:creqA[A-Za-z0-9_-]+|CREQB[A-Z0-9]+|creqb[a-z0-9]+)$/.test(encoded)) throw new Error();
         const request = PaymentRequest.fromEncodedRequest(encoded);
+        if (/^creqb/i.test(encoded)) request.nut10 = creqBLock(encoded);
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id ?? "") || request.unit !== "sat" ||
             request.singleUse || request.amount !== undefined ||
             request.mints?.length !== 1 || request.mints[0].replace(/\/$/, "") !== config.mint ||

@@ -23,15 +23,56 @@ export async function readQr(file) {
     if (file.size > 12 * 1024 * 1024) throw new Error("Image exceeds 12 MiB.");
     const image = await createImageBitmap(file);
     try {
-        const canvas = document.createElement("canvas");
-        const scale = Math.min(1, 1400 / Math.max(image.width, image.height));
-        canvas.width = Math.max(1, Math.floor(image.width * scale));
-        canvas.height = Math.max(1, Math.floor(image.height * scale));
-        const context = canvas.getContext("2d", {willReadFrequently:true});
-        context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-        return jsQR(pixels.data, pixels.width, pixels.height)?.data;
+        return qrReader()(image, image.width, image.height, 1400);
     } finally {
         image.close();
     }
+}
+
+function qrReader() {
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", {willReadFrequently:true});
+    return (source, width, height, limit) => {
+        const scale = Math.min(1, limit / Math.max(width, height));
+        canvas.width = Math.max(1, Math.floor(width * scale));
+        canvas.height = Math.max(1, Math.floor(height * scale));
+        context.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+        return jsQR(pixels.data, pixels.width, pixels.height)?.data;
+    };
+}
+
+export async function scanCamera(video, signal, onFrame) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera unavailable");
+    const stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{
+        facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:720},
+    }});
+    let timer;
+    function stop() {
+        clearTimeout(timer);
+        for (const track of stream.getTracks()) track.stop();
+        if (video.srcObject === stream) video.srcObject = null;
+    }
+    if (signal.aborted) {
+        stop();
+        return;
+    }
+    signal.addEventListener("abort", stop, {once:true});
+    try {
+        video.srcObject = stream;
+        await video.play();
+    } catch (error) {
+        stop();
+        throw error;
+    }
+    const read = qrReader();
+    function scan() {
+        if (signal.aborted) return;
+        if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+            const result = read(video, video.videoWidth, video.videoHeight, 960);
+            if (result) onFrame(result);
+        }
+        if (!signal.aborted) timer = setTimeout(scan, 150);
+    }
+    scan();
 }

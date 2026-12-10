@@ -3,13 +3,14 @@ import {npubEncode} from "nostr-tools/nip19";
 import {startAutomaticClaims} from "./automatic-claims.js";
 import {startAutomaticInbox} from "./automatic-inbox.js";
 import {casClient, CasError} from "./cas.js";
-import {drawQr, readQr} from "./qr.js";
+import {drawQr, readQr, scanCamera} from "./qr.js";
+import {lightningAddressQr, paymentInput} from "./payment-input.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, reconcileRestored, recoverPending} from "./wallet.js";
 import {confirmSpend, recoverSpend, releaseExpiredSpend, reviewSpend, SpendError} from "./spend.js";
 import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} from "./cashu-send.js";
 import {resolveLightningAddress} from "./lightning-address.js";
-import {findDirectRecipient, sameDirectRecipient} from "./direct-cashu.js";
+import {findDirectRecipient, parseDirectRequest, sameDirectRecipient} from "./direct-cashu.js";
 import {deliverDirectCashu} from "./direct-delivery.js";
 
 const node = id => document.getElementById(id);
@@ -19,6 +20,7 @@ let spendReview;
 let spendRelease;
 let sendReview;
 let directReview;
+let scannedRecipient;
 let busy = false;
 let enrollmentRequest;
 let address;
@@ -178,6 +180,8 @@ async function render() {
     node("active-owner").textContent = config.owner
         ? npubEncode(config.owner) : "Choose an account in your browser signer.";
     if (!session) {
+        closeScanner();
+        clearScannedRecipient();
         node("account-host").append(node("wallet-account"));
         node("recent-list").replaceChildren();
         node("pending-balance").hidden = true;
@@ -237,6 +241,7 @@ async function render() {
         spendReview = undefined;
         sendReview = undefined;
         directReview = undefined;
+        clearScannedRecipient();
     }
     if (melt) {
         node("pending-spend-amount").textContent = state.pending.quote.amount;
@@ -378,7 +383,22 @@ function showAddress(value, version) {
     node("direct-consent-state").textContent = "";
     node("address-status").textContent = address || "Load your Lightning address with your Nostr signer.";
     node("copy-lightning-address").hidden = !address;
+    node("show-lightning-qr").hidden = !address;
+    node("show-lightning-qr").textContent = "Show Lightning QR";
+    node("show-lightning-qr").setAttribute("aria-expanded", "false");
+    node("lightning-qr").hidden = true;
+    node("lightning-qr").width = node("lightning-qr").height = 0;
 }
+
+node("show-lightning-qr").onclick = () => action(async () => {
+    if (!address) return;
+    const canvas = node("lightning-qr");
+    if (canvas.hidden) drawQr(canvas, lightningAddressQr(address));
+    else canvas.width = canvas.height = 0;
+    canvas.hidden = !canvas.hidden;
+    node("show-lightning-qr").textContent = canvas.hidden ? "Show Lightning QR" : "Hide Lightning QR";
+    node("show-lightning-qr").setAttribute("aria-expanded", String(!canvas.hidden));
+});
 
 function validAddress(value) {
     const domain = new URL(config.cas).hostname;
@@ -565,6 +585,103 @@ function scanQr(input, field, matches) {
 scanQr("token-image", "token", /^cashu[AB]/);
 scanQr("invoice-image", "invoice", /^(lightning:)?lnbc/i);
 
+let camera;
+const scanStatus = message => { node("scan-status").textContent = message; };
+
+function closeScanner() {
+    camera?.abort();
+    camera = undefined;
+    node("scan-value").value = "";
+    node("scan-image").value = "";
+    node("scan-video").hidden = true;
+    if (node("scan-dialog").open) node("scan-dialog").close();
+}
+
+function useScannedPayment(text) {
+    let payment;
+    try { payment = paymentInput(text); }
+    catch (error) { scanStatus(error.message); return; }
+    closeScanner();
+    void action(async () => {
+        if (node("spend-form").hidden || spendReview || directReview || sendReview) {
+            throw new PublicError("Finish the pending operation or cancel your review before scanning another payment.");
+        }
+        if (payment.type === "token") {
+            clearScannedRecipient();
+            showSpendReview();
+            if (location.hash !== "#receive") history.pushState(null, "", "#receive");
+            showView();
+            node("manual-claim").open = true;
+            node("token").value = payment.value;
+            node("token").focus();
+            notice("Cashu token ready to import.");
+            return;
+        }
+        if (payment.type === "request") {
+            if (!config.directCashu) throw new PublicError("Cashu request payments are unavailable on this wallet.");
+            const {mint, ...recipient} = parseDirectRequest(payment.value, config);
+            if (mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
+            clearScannedRecipient();
+            scannedRecipient = {...recipient, address:`Cashu-${recipient.spendingKey.slice(2, 14)}`};
+            node("cashu-request-recipient").textContent = `Cashu request · ${scannedRecipient.address.slice(6)}`;
+        } else {
+            clearScannedRecipient();
+        }
+        if (location.hash !== "#send") history.pushState(null, "", "#send");
+        showView();
+        showSpendReview();
+        if (payment.type === "request") {
+            node("cashu-request-amount").focus();
+            notice("Enter an amount for the Cashu request.");
+        } else if (payment.type === "address") {
+            node("address").value = payment.value;
+            node("address-amount").focus();
+            notice("Enter an amount for the Lightning address.");
+        } else {
+            node("invoice-options").open = true;
+            node("invoice").value = payment.value;
+            node("invoice").focus();
+            await prepareInvoice();
+        }
+    });
+}
+
+for (const button of document.querySelectorAll("[data-scan]")) {
+    button.onclick = () => {
+        if (!session || node("scan-dialog").open) return;
+        node("scan-dialog").showModal();
+        const video = node("scan-video");
+        video.hidden = false;
+        scanStatus("Point your camera at a Lightning or Cashu QR code.");
+        camera = new AbortController();
+        const {signal} = camera;
+        void scanCamera(video, signal, useScannedPayment).catch(() => {
+            if (signal.aborted) return;
+            video.hidden = true;
+            scanStatus("Camera unavailable. Choose a QR image or paste the payment details.");
+        });
+    };
+}
+node("close-scanner").onclick = closeScanner;
+node("scan-dialog").oncancel = event => { event.preventDefault(); closeScanner(); };
+node("scan-image").onchange = async () => {
+    const input = node("scan-image");
+    const file = input.files[0];
+    input.value = "";
+    if (!file || !camera) return;
+    const {signal} = camera;
+    const text = await readQr(file).catch(() => undefined);
+    if (signal.aborted) return;
+    if (text) useScannedPayment(text);
+    else scanStatus("Could not read a QR code. Choose a clear image under 12 MB or paste the details.");
+};
+node("scan-paste").onsubmit = event => {
+    event.preventDefault();
+    useScannedPayment(node("scan-value").value);
+};
+window.addEventListener("pagehide", closeScanner);
+document.addEventListener("visibilitychange", () => { if (document.hidden) closeScanner(); });
+
 function importMessage(result) {
     if (result.kind === "credited") return `Credited ${result.sats} sats.`;
     if (result.kind === "duplicate") return "Already imported. Added 0 sats.";
@@ -596,8 +713,9 @@ function showSpendReview() {
     node("invoice").readOnly = Boolean(spendReview);
     node("review-payment").hidden = Boolean(spendReview);
     const hideInputs = Boolean(spendReview || directReview || node("spend-form").hidden);
-    node("address-form").hidden = hideInputs;
-    node("invoice-options").hidden = hideInputs;
+    node("cashu-request-send").hidden = hideInputs || !scannedRecipient;
+    node("address-form").hidden = hideInputs || Boolean(scannedRecipient);
+    node("invoice-options").hidden = hideInputs || Boolean(scannedRecipient);
     node("spend-address-review").hidden = !spendReview?.address;
     if (!spendReview) return;
     if (spendReview.address) {
@@ -609,14 +727,45 @@ function showSpendReview() {
     node("spend-maximum").textContent = spendReview.maximum;
 }
 
+async function prepareInvoice() {
+    spendReview = await reviewSpend(session, config, node("invoice").value);
+    showSpendReview();
+    notice("Review the amount and fees before paying.");
+}
+
 node("spend-form").onsubmit = event => {
     event.preventDefault();
     if (spendReview) return;
-    action(async () => {
-        spendReview = await reviewSpend(session, config, node("invoice").value);
-        showSpendReview();
-        notice("Review the amount and fees before paying.");
-    });
+    action(prepareInvoice);
+};
+
+function clearScannedRecipient() {
+    scannedRecipient = undefined;
+    node("cashu-request-recipient").textContent = "";
+    node("cashu-request-amount").value = "";
+}
+
+async function prepareDirectTransfer(recipient, amount, scanned = false) {
+    const {mint, ...direct} = recipient;
+    if (mint && mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
+    const swap = await reviewCashuSend(session, config, amount, direct);
+    if (!Number.isSafeInteger(swap.recipientFee) || swap.recipientFee < 0 || swap.recipientFee >= amount) {
+        throw new SpendError("Increase the amount so the recipient receives at least 1 sat after the mint fee.");
+    }
+    directReview = {recipient, swap, scanned};
+    showSpendReview();
+    showDirectReview();
+    notice("Review the recipient, amount and fee before sending.");
+}
+
+node("cashu-request-send").onsubmit = event => {
+    event.preventDefault();
+    if (!scannedRecipient || directReview || spendReview || sendReview) return;
+    action(() => prepareDirectTransfer(scannedRecipient, node("cashu-request-amount").valueAsNumber, true));
+};
+node("cancel-cashu-request").onclick = () => {
+    clearScannedRecipient();
+    showSpendReview();
 };
 
 node("address-form").onsubmit = event => {
@@ -628,16 +777,7 @@ node("address-form").onsubmit = event => {
         if (config.directCashu) {
             const recipient = await findDirectRecipient(input, config);
             if (recipient) {
-                const {mint, ...direct} = recipient;
-                if (mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
-                const swap = await reviewCashuSend(session, config, amount, direct);
-                if (!Number.isSafeInteger(swap.recipientFee) || swap.recipientFee < 0 || swap.recipientFee >= amount) {
-                    throw new SpendError("Increase the amount so the recipient receives at least 1 sat after the mint fee.");
-                }
-                directReview = {recipient, swap};
-                showSpendReview();
-                showDirectReview();
-                notice("Review the recipient, amount and fee before sending.");
+                await prepareDirectTransfer(recipient, amount);
                 return;
             }
         }
@@ -713,8 +853,8 @@ node("check-restored-proofs").onclick = () => action(async () => {
 function showDirectReview() {
     node("direct-review").hidden = !directReview;
     if (!directReview) return;
-    const {recipient, swap: {pending, recipientFee}} = directReview;
-    node("direct-address").textContent = recipient.address;
+    const {recipient, scanned, swap: {pending, recipientFee}} = directReview;
+    node("direct-address").textContent = scanned ? node("cashu-request-recipient").textContent : recipient.address;
     node("direct-amount").textContent = pending.amount;
     node("direct-fee").textContent = pending.fees;
     node("direct-total").textContent = pending.amount + pending.fees;
@@ -740,14 +880,15 @@ async function publishDirectTransfer(id) {
 
 node("confirm-direct").onclick = () => action(async () => {
     if (!directReview || !config.directCashu) return;
-    const {recipient, swap} = directReview;
+    const {recipient, swap, scanned} = directReview;
     directReview = undefined;
     showDirectReview();
     showSpendReview();
-    if (!sameDirectRecipient(recipient, await findDirectRecipient(recipient.address, config))) {
+    if (!scanned && !sameDirectRecipient(recipient, await findDirectRecipient(recipient.address, config))) {
         throw new SpendError("This address changed its receiving details. Review a new transfer.");
     }
     const result = await confirmCashuSend(session, config, swap);
+    if (scanned) clearScannedRecipient();
     node("address").value = "";
     node("address-amount").value = "";
     await render();

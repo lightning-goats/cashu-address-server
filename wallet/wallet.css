@@ -97,6 +97,20 @@ main { width: min(100% - 2rem, 35rem); margin: max(1.5rem, env(safe-area-inset-t
 .balance p span { font-size: .43em; letter-spacing: normal; color: #e7ddea; }
 .balance output { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.home-actions .scan-payment { grid-column: 1 / -1; margin: 0; }
+.scan-payment { margin-bottom: .85rem; }
+#scan-dialog {
+    width: min(100% - 2rem, 30rem);
+    max-height: calc(100% - 2rem);
+    border: 1px solid var(--edge);
+    border-radius: .85rem;
+    padding: 1rem;
+    background: var(--surface);
+    color: inherit;
+}
+#scan-dialog::backdrop { background: #000b; }
+#scan-video { width: 100%; max-height: 38vh; object-fit: contain; border-radius: .5rem; background: #000; }
+#lightning-qr { display: block; width: min(100%, 18rem); height: auto; margin-top: .8rem; }
 .home-actions a {
     display: flex;
     justify-content: center;

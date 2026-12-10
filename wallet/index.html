@@ -59,6 +59,7 @@
                     <div class="home-actions">
                         <a href="#send" aria-label="Send from wallet"><span aria-hidden="true">↗</span> Send</a>
                         <a href="#receive" aria-label="Receive to wallet"><span aria-hidden="true">↙</span> Receive</a>
+                        <button type="button" class="secondary scan-payment" data-scan>Scan QR</button>
                     </div>
                 </div>
                 <section class="panel">
@@ -70,6 +71,7 @@
             <p id="pending-balance" class="operation-status" hidden></p>
             <section id="receive" data-wallet-view aria-labelledby="receive-heading" hidden>
             <h2 class="view-title" id="receive-heading" tabindex="-1">Receive</h2>
+            <button class="secondary scan-payment" type="button" data-scan>Scan QR</button>
             <section class="panel">
                 <h2>Lightning address</h2>
                 <div id="address-service" hidden>
@@ -77,7 +79,9 @@
                     <div class="actions">
                         <button id="load-address" type="button">Load Lightning address</button>
                         <button id="copy-lightning-address" type="button" class="secondary" hidden>Copy address</button>
+                        <button id="show-lightning-qr" type="button" class="secondary" aria-expanded="false" aria-controls="lightning-qr" hidden>Show Lightning QR</button>
                     </div>
+                    <canvas id="lightning-qr" role="img" aria-label="Lightning Address QR" hidden></canvas>
                     <details id="direct-consent" hidden>
                         <summary>Direct Cashu payments</summary>
                         <p>Allowing direct payments shares the locked receive request currently linked to this address with people who look it up.</p>
@@ -136,6 +140,7 @@
             </section>
             <section id="send" data-wallet-view aria-labelledby="send-heading" hidden>
             <h2 class="view-title" id="send-heading" tabindex="-1">Send</h2>
+            <button class="secondary scan-payment" type="button" data-scan>Scan QR</button>
             <section class="panel">
                 <h2>Pay a Lightning address</h2>
                 <form id="address-form">
@@ -171,6 +176,15 @@
                             <button id="cancel-payment" type="button" class="secondary">Cancel review</button>
                         </div>
                     </div>
+                <form id="cashu-request-send" hidden>
+                    <p id="cashu-request-recipient"></p>
+                    <label for="cashu-request-amount">Cashu amount (sats)</label>
+                    <input id="cashu-request-amount" type="number" min="1" step="1" required>
+                    <div class="actions">
+                        <button type="submit">Review Cashu transfer</button>
+                        <button id="cancel-cashu-request" class="secondary" type="button">Cancel request</button>
+                    </div>
+                </form>
                 <div id="direct-review" hidden>
                     <p>Cashu transfer to <strong id="direct-address"></strong></p>
                     <dl>
@@ -282,6 +296,21 @@
                 </section>
             </section>
         </section>
+        <dialog id="scan-dialog" aria-labelledby="scan-heading" aria-describedby="scan-status">
+            <div class="panel-head">
+                <h2 id="scan-heading">Scan a payment QR</h2>
+                <button id="close-scanner" class="secondary" type="button" autofocus>Close</button>
+            </div>
+            <video id="scan-video" autoplay playsinline muted aria-label="Camera preview" hidden></video>
+            <p id="scan-status" class="muted" role="status"></p>
+            <label for="scan-image">Choose a QR image</label>
+            <input id="scan-image" type="file" accept="image/*">
+            <form id="scan-paste">
+                <label for="scan-value">Or paste payment details</label>
+                <textarea id="scan-value" rows="2" maxlength="131072" required autocomplete="off" spellcheck="false"></textarea>
+                <button type="submit">Continue</button>
+            </form>
+        </dialog>
     </main>
 </body>
 </html>
