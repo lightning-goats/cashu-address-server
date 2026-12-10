@@ -955,12 +955,18 @@ async function directInBrowser(browser, relay, sender) {
             await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
             await cas.locator("#wallet-request-error").waitFor();
             assert.equal(await cas.locator("#wallet-request").getAttribute("aria-invalid"),"true");
+            assert.equal(await cas.evaluate(() => document.activeElement.id),"wallet-request");
+            if (screenshots) await cas.screenshot({path:path.join(screenshots,`${mobile ? "mobile" : "desktop"}-cas-setup-error.png`)});
             await cas.locator("#wallet-request").fill(request);
             await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
             await cas.locator("#fingerprint").waitFor();
             assert.equal(await cas.locator("#review-account").textContent(),process.env.CAS_WALLET_TEST_OWNER);
             assert.equal(await cas.locator("#review-address").textContent(),"Assigned when you sign");
             assert.equal(await cas.locator("#review-sharing").textContent(),"Sharing off");
+            assert.equal(await cas.evaluate(() => document.activeElement.id),"route-review-heading");
+            assert(await cas.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+            if (screenshots) await cas.screenshot({path:path.join(screenshots,`${mobile ? "mobile" : "desktop"}-cas-setup-review.png`),
+                mask:[cas.locator("#wallet-request"),cas.locator("#review-account"),cas.locator("#fingerprint-value")]});
             await cas.getByLabel("Publish a payment page").check();
             await cas.getByLabel("Include my direct Cashu request",{exact:false}).check();
             assert.equal(await cas.locator("#review-sharing").textContent(),"Payment page, Direct Cashu request");
