@@ -41,7 +41,7 @@ config.addressOrigins = [...new Set(addressOrigins.map(value => {
     return url.origin;
 }))];
 const connections = [...new Set([
-    ...(runtime ? ["'self'"] : []),
+    "'self'",
     config.mint, ...(config.casReceive ? [config.cas] : []), ...config.addressOrigins,
     ...(config.deliveryRelay ? [new URL(config.deliveryRelay).origin] : []),
 ])];
