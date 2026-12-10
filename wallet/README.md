@@ -263,3 +263,27 @@ For rollback after installation, serve `operator/retire-worker.js` in place
 of `/wallet-sw.js` during the recovery window. Restore the predecessor wallet
 shell. The retirement worker removes its offline cache and unregisters
 itself while leaving wallet-origin IndexedDB and pending operations intact.
+
+## Same-mint transfers
+
+With the direct Cashu feature and its approved WSS relay enabled, **Send**
+checks whether the entered Lightning Goats address has explicitly enabled
+direct transfers for its current wallet. When it has, review the wallet debit
+and estimated recipient credit before confirming. The wallet rechecks the
+destination before swapping, locks the proofs to that recipient, and sends
+the encrypted delivery. The other wallet claims it while unlocked. The sender
+can retry a saved delivery without creating new proofs or a second transfer.
+
+Cashu transfers use the same mint and need enough value to cover the receiver’s
+input fee. If the address has no active opt-in, the wallet uses normal
+Lightning invoice review when the mint permits it. The HOME issuer requires
+external Lightning settlement for CAS invoices. A Lightning payment from a
+different wallet remains available for recipients who keep their direct
+request private.
+
+For a local two-owner test, set `CAS_WALLET_TEST_DIRECT=yes`,
+`CAS_WALLET_TEST_RECEIVE=yes`, and `CAS_WALLET_TEST_ACCOUNTS=yes` alongside
+the pinned disposable issuer archive in `CAS_WALLET_TEST_ISSUER_ARCHIVE`.
+The browser test uses a consent lookup stub and a local relay simulation.
+Test the actual CAS consent endpoint separately against PostgreSQL before
+enabling it.
