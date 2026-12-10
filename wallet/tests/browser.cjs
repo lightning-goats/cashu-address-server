@@ -26,6 +26,7 @@ const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 const automatic = process.env.CAS_WALLET_TEST_AUTOMATIC === "yes";
 const direct = process.env.CAS_WALLET_TEST_DIRECT === "yes";
+const realDirectLookup = process.env.CAS_WALLET_TEST_DIRECT_REAL === "yes";
 let directLookup;
 let recipientSwaps = 0;
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
@@ -87,7 +88,7 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
         }
         if (url.origin === casOrigin) {
-            if (direct && url.pathname === "/api/v1/direct-cashu/recipient") {
+            if (direct && !realDirectLookup && url.pathname === "/api/v1/direct-cashu/recipient") {
                 assert.equal(request.method(), "GET");
                 assert(!request.headers().authorization && !request.headers().cookie);
                 return route.fulfill({headers:{"access-control-allow-origin":walletOrigin, "cache-control":"no-store"},
@@ -626,43 +627,72 @@ async function directInBrowser(browser, relay, sender) {
     const receiver = await receiverContext.newPage();
     await openWallet(receiver, false);
     await receiver.getByText("Automatic claiming is connected.").waitFor();
-    const encoded = await receiver.locator("#request").inputValue();
-    // CAS publishes the canonical creqA form. cashu-ts 3.7.2 does not
-    // preserve the spending lock when decoding the wallet's CREQB form.
-    const {bech32m} = await import("@scure/base");
-    const {PaymentRequest} = await import("@cashu/cashu-ts");
-    const bytes = bech32m.fromWords(bech32m.decode(encoded,8192).words);
-    const fields = new Map();
-    for (let offset = 0; offset < bytes.length;) {
-        const size = (bytes[offset+1] << 8) + bytes[offset+2];
-        fields.set(bytes[offset], bytes.slice(offset+3,offset+3+size));
-        offset += size + 3;
+    let address;
+    let request;
+    if (realDirectLookup) {
+        await receiver.getByRole("button",{name:"Load Lightning address"}).click();
+        await receiver.locator("#wallet-fingerprint").waitFor();
+        await receiver.getByRole("button",{name:"Confirm and sign"}).click();
+        await receiver.getByText("Lightning address ready.").waitFor();
+        address = await receiver.locator("#address-status").textContent();
+        await expand(receiver, "#direct-consent");
+    } else {
+        const encoded = await receiver.locator("#request").inputValue();
+        // CAS publishes the canonical creqA form. cashu-ts 3.7.2 does not
+        // preserve the spending lock when decoding the wallet's CREQB form.
+        const {bech32m} = await import("@scure/base");
+        const {PaymentRequest} = await import("@cashu/cashu-ts");
+        const bytes = bech32m.fromWords(bech32m.decode(encoded,8192).words);
+        const fields = new Map();
+        for (let offset = 0; offset < bytes.length;) {
+            const size = (bytes[offset+1] << 8) + bytes[offset+2];
+            fields.set(bytes[offset], bytes.slice(offset+3,offset+3+size));
+            offset += size + 3;
+        }
+        const lock = fields.get(8);
+        assert.deepEqual([...lock.subarray(0,7)],[1,0,1,0,2,0,66]);
+        const parsed = PaymentRequest.fromEncodedRequest(encoded);
+        parsed.nut10 = {kind:"P2PK",data:new TextDecoder().decode(lock.subarray(7))};
+        request = parsed.toEncodedCreqA().replace(/=+$/, "");
+        address = "recipient@addresses.example.com";
     }
-    const lock = fields.get(8);
-    assert.deepEqual([...lock.subarray(0,7)],[1,0,1,0,2,0,66]);
-    const parsed = PaymentRequest.fromEncodedRequest(encoded);
-    parsed.nut10 = {kind:"P2PK",data:new TextDecoder().decode(lock.subarray(7))};
-    const request = parsed.toEncodedCreqA().replace(/=+$/, "");
-    const address = "recipient@addresses.example.com";
     await view(sender, "send");
     const review = async (amount = "2") => {
         await sender.getByLabel("Lightning Address",{exact:true}).fill(address);
         await sender.getByLabel("Lightning Address amount (sats)").fill(amount);
         await sender.getByRole("button",{name:"Review payment", exact:true}).first().click();
     };
-    directLookup = {address:"changed@addresses.example.com",direct_request:request};
-    await review();
-    await sender.getByText("The direct Cashu lookup returned a different address.").waitFor();
-    directLookup = {address,direct_request:request};
+    const enable = async () => {
+        if (realDirectLookup) {
+            await receiver.getByRole("button",{name:"Allow direct Cashu and sign"}).click();
+            await receiver.getByText("Direct Cashu payments are allowed for this address.").waitFor();
+        } else directLookup = {address,direct_request:request};
+    };
+    const disable = async () => {
+        if (realDirectLookup) {
+            await receiver.getByRole("button",{name:"Disable direct Cashu and sign"}).click();
+            await receiver.getByText("Direct Cashu payments are disabled for this address.").waitFor();
+        } else directLookup = undefined;
+    };
+    if (!realDirectLookup) {
+        directLookup = {address:"changed@addresses.example.com",direct_request:request};
+        await review();
+        await sender.getByText("The direct Cashu lookup returned a different address.").waitFor();
+    } else {
+        const status = await sender.evaluate(async url => (await fetch(url, {credentials:"omit"})).status,
+            casOrigin + "/api/v1/direct-cashu/" + address.split("@")[0]);
+        assert.equal(status, 404);
+    }
+    await enable();
     await review();
     await sender.getByRole("button",{name:"Confirm Cashu transfer"}).waitFor();
-    directLookup = undefined;
+    await disable();
     await sender.getByRole("button",{name:"Confirm Cashu transfer"}).click();
     await sender.getByText("This address changed its receiving details.").waitFor();
     assert.equal(sendRequests + meltRequests, 0);
 
     sendPhase = true;
-    directLookup = {address,direct_request:request};
+    await enable();
     await review("1");
     await sender.getByText("Increase the amount so the recipient receives at least 1 sat").waitFor();
     assert.equal(sendRequests + meltRequests, 0);
@@ -692,7 +722,7 @@ async function directInBrowser(browser, relay, sender) {
     assert.match(await receiver.locator("#activity-list li").textContent(), /Received 1 sats.*Cashu/);
     await receiverContext.close();
     console.log(JSON.stringify({sameMintDirect:true,senderSats:11,recipientSats:1,
-        senderSwaps:acceptedSends,recipientSwaps,unchangedGiftRetry:true,lightningMeltRequests:meltRequests}));
+        senderSwaps:acceptedSends,recipientSwaps,unchangedGiftRetry:true,lightningMeltRequests:meltRequests,realDirectLookup}));
 }
 
 (async () => {

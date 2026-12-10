@@ -41,8 +41,12 @@ with ExitStack() as stack:
         if isinstance(args, list) and args == [binary, "inbox"]:
             args = [inbox]
             kwargs["env"] = {**kwargs["env"], "CAS_FIXTURE_MINT_HTTP": mint["wallet_upstream"]}
-        if args == [binary, "serve"] and os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes":
-            kwargs["env"] = {**kwargs["env"], "CAS_WALLET_API_ORIGIN": "https://wallet.fixture.test"}
+        if args == [binary, "serve"]:
+            if os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes":
+                kwargs["env"] = {**kwargs["env"], "CAS_WALLET_API_ORIGIN": "https://wallet.fixture.test"}
+            if os.environ.get("CAS_WALLET_TEST_DIRECT_REAL") == "yes":
+                assert direct
+                kwargs["env"] = {**kwargs["env"], "CAS_DIRECT_CASHU_ENABLED": "yes"}
         return spawn(args, *pos, **kwargs)
 
     with patch("subprocess.Popen", side_effect=start_with_fixture_inbox):
