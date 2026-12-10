@@ -28,9 +28,15 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         page.on("pageerror", (error) => pageErrors.push(error.message));
 
         const walletOrigin = process.env.CAS_WALLET_API_ORIGIN;
-        if (walletOrigin) {
+        if (walletOrigin && process.env.CAS_TEST_OTHER_ORIGIN) {
             const crossOrigin = await context.newPage();
-            const otherOrigin = "https://localhost:44444";
+            const otherOrigin = process.env.CAS_TEST_OTHER_ORIGIN;
+            crossOrigin.on("requestfailed", (request) => {
+                const url = new URL(request.url());
+                if (request.method() !== "POST" || url.pathname === "/api/v1/account/challenge") {
+                    console.log("Fixture browser network result:", request.method(), url.pathname, request.failure().errorText);
+                }
+            });
             const post = (path, body, authorization) => crossOrigin.evaluate(async ({url, body, authorization}) => {
                 const headers = {"Content-Type": "application/json"};
                 if (authorization) headers.Authorization = authorization;
@@ -43,12 +49,6 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
                 });
                 return {status: response.status, data: await response.json()};
             }, {url: origin + path, body, authorization});
-            for (const browserOrigin of [walletOrigin, otherOrigin]) {
-                await crossOrigin.route(browserOrigin + "/", (route) => route.fulfill({
-                    body: "<!doctype html><title>Disposable browser origin</title>",
-                    contentType: "text/html",
-                }));
-            }
             await crossOrigin.goto(walletOrigin);
             const preflight = await context.request.fetch(origin + "/api/v1/account/challenge", {
                 method: "OPTIONS",
