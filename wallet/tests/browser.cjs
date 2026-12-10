@@ -77,7 +77,7 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
         const url = new URL(request.url());
         if (url.origin === walletOrigin) {
             const files = {"/": ["index.html", "text/html"], "/wallet.js": ["wallet.js","text/javascript"],
-                "/wallet.css":["wallet.css", "text/css"]};
+                "/wallet.css":["wallet.css", "text/css"], "/wallet-icon-192.png":["wallet-icon-192.png", "image/png"]};
             const asset = files[url.pathname];
             if (asset) return route.fulfill({contentType:asset[1],body:fs.readFileSync(assets+"/"+asset[0]),
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
@@ -279,6 +279,7 @@ async function paste(page, token) {
 
 async function screenshot(page, state) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), "Wallet page overflow");
+    await page.locator(".app-header img").evaluate(icon => icon.decode());
     if (!screenshots) return;
     await page.screenshot({path:path.join(screenshots,`${mobile ? "mobile" : "desktop"}-${state}.png`),
         mask:[page.locator("#active-owner"),page.locator("#request"),page.locator("#token"),
