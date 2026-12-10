@@ -224,7 +224,7 @@ async fn serve() -> Result<(), &'static str> {
     let enrollment = database
         .as_ref()
         .filter(|_| enrollment_enabled)
-        .map(|pool| enrollment(pool.clone()).map(Arc::new))
+        .map(|pool| web_enrollment(pool.clone()).map(Arc::new))
         .transpose()?;
     let mut router = web::router(enrollment.clone());
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
@@ -904,6 +904,20 @@ fn integer(name: &'static str) -> Result<u64, &'static str> {
         .ok()
         .and_then(|value| value.parse().ok())
         .ok_or(name)
+}
+
+fn web_enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {
+    let enrollment = enrollment(db)?;
+    match (
+        env::var("CAS_FIXED_FREE_OWNER"),
+        env::var("CAS_FIXED_FREE_ALIAS"),
+    ) {
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => Ok(enrollment),
+        (Ok(owner), Ok(name)) => enrollment
+            .with_fixed_free(&owner, name)
+            .map_err(|_| "invalid fixed Free enrollment configuration"),
+        _ => Err("CAS_FIXED_FREE_OWNER and CAS_FIXED_FREE_ALIAS must be set together"),
+    }
 }
 
 fn enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {

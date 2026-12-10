@@ -50,6 +50,7 @@ GRANT INSERT ON account TO cas_web;
 GRANT SELECT (pubkey, suspended_at), UPDATE (created_at) ON account TO cas_web, cas_claimant;
 GRANT INSERT ON address TO cas_web;
 GRANT SELECT (owner, domain, name, active) ON address TO cas_web, cas_claimant;
+GRANT SELECT (kind) ON address TO cas_web;
 GRANT UPDATE (domain) ON address TO cas_claimant;
 GRANT INSERT ON wallet_route TO cas_web;
 GRANT SELECT (owner, domain, version, public_request) ON wallet_route TO cas_web;
