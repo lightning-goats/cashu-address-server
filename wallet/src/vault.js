@@ -163,6 +163,10 @@ export async function unlockVault(context, passphrase) {
     return new Session(key, box.id, context);
 }
 
+export function requireReconciled(state) {
+    if (state.restoreCheck) throw new Error("Check the restored wallet's proof states before starting a new operation.");
+}
+
 export function restoreVault(context, passphrase, backup) {
     return withWalletWriter(async () => {
         if (await readEnvelope()) throw new Error("Restore requires an empty wallet profile.");
@@ -175,8 +179,10 @@ export function restoreVault(context, passphrase, backup) {
             throw new Error("This is not a compatible wallet backup.");
         }
         const key = await derive(passphrase, box.salt);
-        await unseal(box, key);
-        await replaceEnvelope(undefined, box);
+        const state = await unseal(box, key);
+        if (box.revision === Number.MAX_SAFE_INTEGER) throw new Error("The wallet revision is invalid.");
+        const restored = await seal({...box, revision: box.revision + 1}, {...state, restoreCheck: true}, key);
+        await replaceEnvelope(undefined, restored);
         return new Session(key, box.id, context);
     });
 }

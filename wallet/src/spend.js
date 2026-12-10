@@ -1,6 +1,6 @@
 import {hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {bech32, hex} from "@scure/base";
-import {decode, encode, withWalletWriter} from "./vault.js";
+import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 import {openMint} from "./wallet.js";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -52,6 +52,7 @@ function quoteMatches(quote, wanted) {
 
 export async function reviewSpend(session, config, invoice) {
     const {box, state} = await session.read();
+    requireReconciled(state);
     if (state.pending) throw new SpendError("Resolve the pending wallet operation first.");
     const payment = parseInvoice(invoice);
     if (state.paidInvoices?.includes(payment.paymentHash)) throw new SpendError("This invoice was already paid by this wallet.");
@@ -76,6 +77,7 @@ export async function reviewSpend(session, config, invoice) {
 export function confirmSpend(session, config, review) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
+        requireReconciled(state);
         if (state.pending || box.id !== review.vaultId || box.revision !== review.revision) {
             throw new SpendError("The wallet changed. Review a fresh quote.");
         }

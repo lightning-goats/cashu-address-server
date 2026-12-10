@@ -1,7 +1,7 @@
 import {getDecodedToken, hasValidDleq, Mint, OutputData, PaymentRequest, Wallet} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {nprofileEncode} from "nostr-tools/nip19";
-import {decode, encode, withWalletWriter} from "./vault.js";
+import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 
 const encoder = new TextEncoder();
 const hex = data => Array.from(data, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -42,6 +42,26 @@ export async function openMint(origin) {
     const wallet = new Wallet(mint);
     await wallet.loadMint();
     return wallet;
+}
+
+export function reconcileRestored(session, config) {
+    return withWalletWriter(async () => {
+        const {box, state} = await session.read();
+        if (!state.restoreCheck) return {kind: "checked", spent: 0};
+        if (state.pending) return {kind: "pending-operation"};
+        if (new Set(state.proofs.map(proof => proof.secret)).size !== state.proofs.length) {
+            throw new Error("The restored wallet contains repeated proofs.");
+        }
+        const wallet = await openMint(config.mint);
+        const {unspent, pending, spent} = await wallet.groupProofsByState(state.proofs);
+        if (unspent.length + pending.length + spent.length !== state.proofs.length) {
+            throw new Error("The mint did not classify every restored proof.");
+        }
+        const invalid = new Set(spent.map(proof => proof.secret));
+        await session.commit(box, {...state, proofs: state.proofs.filter(proof => !invalid.has(proof.secret)),
+            restoreCheck: Boolean(pending.length)});
+        return {kind: pending.length ? "pending-proofs" : "checked", spent: spent.length};
+    });
 }
 
 export function newWallet() {
@@ -146,6 +166,7 @@ async function commitOutputs(session, box, state, wallet, proofs) {
 export function importToken(session, config, encoded) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
+        requireReconciled(state);
         if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
         const wallet = await openMint(config.mint);
         const token = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending);
