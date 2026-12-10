@@ -31,7 +31,7 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
 
 issuer_runtime=""
-if [[ -n "${CAS_WALLET_TEST_MELT_FAULT:-}" ]]; then
+if [[ -n "${CAS_WALLET_TEST_MELT_FAULT:-}" || "${CAS_WALLET_TEST_DIRECT:-no}" == yes ]]; then
     issuer_archive=$(realpath "${CAS_WALLET_TEST_ISSUER_ARCHIVE:?Provide the approved exact 7994 HOME issuer archive}")
     printf 'b25de819fb70d886e414c4403bc06634474515fa9b6194e9c903fcdcd1a657f6  %s\n' "$issuer_archive" | sha256sum -c -
     issuer_runtime="$root/exact-issuer"
@@ -43,14 +43,14 @@ cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
 delivery_relay=
 delivery_signer=
-if [[ "${CAS_WALLET_TEST_AUTOMATIC:-no}" == yes ]]; then
+if [[ "${CAS_WALLET_TEST_AUTOMATIC:-no}" == yes || "${CAS_WALLET_TEST_DIRECT:-no}" == yes ]]; then
     delivery_relay=wss://relay.example.com
     delivery_signer=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(33)))')
 fi
 WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
     WALLET_DELIVERY_RELAY="$delivery_relay" WALLET_DELIVERY_SIGNER_PUBKEY="$delivery_signer" \
     WALLET_MULTIPLE_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
-    WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
+    WALLET_DIRECT_CASHU="${CAS_WALLET_TEST_DIRECT:-no}" WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
 env -i PATH="$PATH" \
     PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
     PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
@@ -58,6 +58,7 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
+    CAS_WALLET_TEST_DIRECT="${CAS_WALLET_TEST_DIRECT:-no}" \
     CAS_WALLET_TEST_AUTOMATIC="${CAS_WALLET_TEST_AUTOMATIC:-no}" \
     CAS_WALLET_TEST_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     CAS_WALLET_TEST_SCREENSHOTS="${CAS_WALLET_TEST_SCREENSHOTS:-}" \

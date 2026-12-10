@@ -16,7 +16,8 @@ root, support, binary, inbox = map(Path, sys.argv[1:])
 pg = Path("/usr/lib/postgresql/18/bin")
 melt_fault = os.environ.get("CAS_WALLET_TEST_MELT_FAULT")
 expiry_test = os.environ.get("CAS_WALLET_TEST_EXPIRY") == "yes"
-runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault else None
+direct = os.environ.get("CAS_WALLET_TEST_DIRECT") == "yes"
+runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault or direct else None
 with ExitStack() as stack:
     if expiry_test:
         assert melt_fault == "before" and runtime

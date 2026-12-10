@@ -25,6 +25,9 @@ let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 const automatic = process.env.CAS_WALLET_TEST_AUTOMATIC === "yes";
+const direct = process.env.CAS_WALLET_TEST_DIRECT === "yes";
+let directLookup;
+let recipientSwaps = 0;
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
 const mobile = process.env.CAS_WALLET_TEST_MOBILE === "yes";
 const screenshots = process.env.CAS_WALLET_TEST_SCREENSHOTS;
@@ -84,6 +87,12 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
         }
         if (url.origin === casOrigin) {
+            if (direct && url.pathname === "/api/v1/direct-cashu/recipient") {
+                assert.equal(request.method(), "GET");
+                assert(!request.headers().authorization && !request.headers().cookie);
+                return route.fulfill({headers:{"access-control-allow-origin":walletOrigin, "cache-control":"no-store"},
+                    status:directLookup ? 200 : 404, json:directLookup ?? {}});
+            }
             if (url.pathname === "/api/v1/inbox/export" && request.method() === "POST") {
                 assert.match(request.headers().authorization, /^Nostr /);
                 signedExports++;
@@ -184,11 +193,12 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
             }
             if (url.pathname === "/v1/swap" && result.ok && sendPhase && !recipient) {
                 acceptedSends++;
-                if (meltFault === "after" && acceptedSends === 1) return route.abort("failed");
+                if ((meltFault === "after" || direct) && acceptedSends === 1) return route.abort("failed");
             } else if (url.pathname === "/v1/swap" && result.ok && !recipient) {
                 acceptedSwaps++;
                 if (fault === "after" && acceptedSwaps === 1) return route.abort("failed");
             }
+            if (url.pathname === "/v1/swap" && result.ok && recipient) recipientSwaps++;
             if (url.pathname === "/v1/melt/bolt11" && result.ok) {
                 acceptedMelts++;
                 assert.equal(JSON.parse(data).state, "PENDING");
@@ -235,6 +245,39 @@ async function interceptDelivery(context) {
             for (const event of events) route.send(JSON.stringify(["EVENT", id, event]));
         }
     };
+}
+
+async function interceptDirectRelay(...contexts) {
+    const subscribers = new Map();
+    const published = [];
+    for (const context of contexts) {
+        await context.routeWebSocket("wss://relay.example.com/", route => {
+            route.onClose(() => subscribers.delete(route));
+            route.onMessage(raw => {
+                const [verb, ...fields] = JSON.parse(raw);
+                if (verb === "REQ") {
+                    const [id, filter] = fields;
+                    subscribers.set(route, {id, key:filter["#p"][0]});
+                    route.send(JSON.stringify(["EOSE", id]));
+                    return;
+                }
+                assert.equal(verb, "EVENT");
+                const [event] = fields;
+                published.push(event);
+                if (published.length === 1) {
+                    route.close();
+                    return;
+                }
+                route.send(JSON.stringify(["OK", event.id, true, ""]));
+                for (const [socket, target] of subscribers) {
+                    if (!event.tags.some(tag => tag[0] === "p" && tag[1] === target.key)) continue;
+                    socket.send(JSON.stringify(["EVENT", target.id, event]));
+                    socket.send(JSON.stringify(["EVENT", target.id, event]));
+                }
+            });
+        });
+    }
+    return published;
 }
 
 async function fixtureGifts(request, token) {
@@ -576,6 +619,61 @@ async function sendInBrowser(browser, context, wallet) {
         recipient_net_sats:1,used_handoff_not_shown:true,stale_proof_removed:true,failed_proof_check_held:true}));
 }
 
+async function directInBrowser(browser, senderContext, sender) {
+    const receiverContext = await contextFor(browser, Array(32).fill(28), true);
+    const events = await interceptDirectRelay(senderContext, receiverContext);
+    const receiver = await receiverContext.newPage();
+    await openWallet(receiver, false);
+    await receiver.getByText("Automatic claiming is connected.").waitFor();
+    const request = await receiver.locator("#request").inputValue();
+    const address = "recipient@addresses.example.com";
+    await view(sender, "send");
+    const review = async () => {
+        await sender.getByLabel("Lightning Address",{exact:true}).fill(address);
+        await sender.getByLabel("Lightning Address amount (sats)").fill("2");
+        await sender.getByRole("button",{name:"Review payment", exact:true}).first().click();
+    };
+    directLookup = {address:"changed@addresses.example.com",direct_request:request};
+    await review();
+    await sender.getByText("The direct Cashu lookup returned a different address.").waitFor();
+    directLookup = {address,direct_request:request};
+    await review();
+    await sender.getByRole("button",{name:"Confirm Cashu transfer"}).waitFor();
+    directLookup = undefined;
+    await sender.getByRole("button",{name:"Confirm Cashu transfer"}).click();
+    await sender.getByText("This address changed its receiving details.").waitFor();
+    assert.equal(sendRequests + meltRequests, 0);
+
+    sendPhase = true;
+    directLookup = {address,direct_request:request};
+    await review();
+    await sender.getByRole("button",{name:"Confirm Cashu transfer"}).waitFor();
+    assert.equal(await sender.locator("#direct-total").textContent(), "3");
+    await sender.getByRole("button",{name:"Confirm Cashu transfer"}).click();
+    await sender.getByText("Cashu send pending.").waitFor();
+    assert.equal(acceptedSends, 1);
+    assert.equal(events.length, 0);
+    await openWallet(sender, true, "send");
+    await sender.getByRole("button",{name:"Check pending send"}).click();
+    await sender.getByText("Cashu transfer saved. Retry delivery").waitFor();
+    assert.equal(events.length, 1);
+    await openWallet(sender, true, "send");
+    await sender.getByRole("button",{name:"Retry delivery"}).click();
+    await sender.getByText("Cashu transfer sent.").waitFor();
+    await receiver.getByText("Automatically credited 1 sats.").waitFor();
+    assert.equal(await sender.locator("#balance").textContent(), "11");
+    assert.equal(await receiver.locator("#balance").textContent(), "1");
+    assert.equal(acceptedSends, 1);
+    assert.equal(recipientSwaps, 1);
+    assert.equal(meltQuotes + meltRequests, 0);
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0], events[1]);
+    assert.match(await receiver.locator("#activity-list li").textContent(), /Received 1 sats.*Cashu/);
+    await receiverContext.close();
+    console.log(JSON.stringify({sameMintDirect:true,senderSats:11,recipientSats:1,
+        senderSwaps:acceptedSends,recipientSwaps,unchangedGiftRetry:true,lightningMeltRequests:meltRequests}));
+}
+
 (async () => {
     const browser = await chromium.launch({headless:true,args:["--disable-background-networking"]});
     try {
@@ -761,6 +859,8 @@ async function sendInBrowser(browser, context, wallet) {
             await secondTab.close();
             await cas.close();
             await releaseInBrowser(wallet);
+        } else if (direct) {
+            await directInBrowser(browser, context, wallet);
         } else if (meltFault) {
             await spendInBrowser(wallet,secondTab);
             await sendInBrowser(browser,context,wallet);
