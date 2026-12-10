@@ -140,6 +140,8 @@ with ExitStack() as stack:
             args = [inbox]
             kwargs["env"] = {**kwargs["env"], "CAS_FIXTURE_MINT_HTTP": mint["wallet_upstream"]}
         if args == [binary, "serve"]:
+            if os.environ.get("CAS_WALLET_TEST_SCREENSHOTS"):
+                kwargs["env"] = {**kwargs["env"], "CAS_SITE_BRAND": "lightning-goats"}
             if delivery_fence:
                 kwargs["env"] = {**kwargs["env"], "CAS_FIXED_FREE_OWNER":fixed_owner,
                                  "CAS_FIXED_FREE_ALIAS":"recipient"}

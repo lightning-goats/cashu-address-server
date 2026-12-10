@@ -87,6 +87,10 @@ summary { margin-top: .8rem; cursor: pointer; }
 .route-review { display: grid; gap: .5rem 1rem; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .route-review dt { font-weight: 650; }
 .route-review dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 29rem) {
+  .route-review { grid-template-columns: 1fr; gap: .25rem; }
+  .route-review dd + dt { margin-top: .55rem; }
+}
 canvas { display: block; width: min(100%, 290px); image-rendering: pixelated; height: auto; background: white; margin-block: .75rem; }
 #payment-list { display: grid; gap: .65rem; list-style: none; padding: 0; }
 #payment-list li { background: var(--surface); border: 1px solid var(--line); padding: .9rem; border-radius: .45rem; }

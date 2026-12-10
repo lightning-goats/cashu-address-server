@@ -966,7 +966,8 @@ async function directInBrowser(browser, relay, sender) {
             assert.equal(await cas.evaluate(() => document.activeElement.id),"route-review-heading");
             assert(await cas.evaluate(() => document.documentElement.scrollWidth === innerWidth));
             if (screenshots) await cas.screenshot({path:path.join(screenshots,`${mobile ? "mobile" : "desktop"}-cas-setup-review.png`),
-                mask:[cas.locator("#wallet-request"),cas.locator("#review-account"),cas.locator("#fingerprint-value")]});
+                mask:[cas.locator("#wallet-request"),cas.locator("#review-account"),cas.locator("#fingerprint-value")],
+                maskColor:"#565660"});
             await cas.getByLabel("Publish a payment page").check();
             await cas.getByLabel("Include my direct Cashu request",{exact:false}).check();
             assert.equal(await cas.locator("#review-sharing").textContent(),"Payment page, Direct Cashu request");
