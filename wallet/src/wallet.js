@@ -11,6 +11,7 @@ function publicKey(key) {
     return hex(secp256k1.getPublicKey(Uint8Array.from(key.match(/../g), pair => Number.parseInt(pair, 16)), true));
 }
 const all = (states, expected, count) => states.length === count && states.every(({state}) => state === expected);
+export class SameMintLightningError extends Error {}
 export const balance = state => state.proofs.reduce((sum, proof) => sum + proof.amount, 0);
 
 // The SDK can retry NUT-19 cached endpoints. Submission and recovery are
@@ -36,7 +37,17 @@ export async function openMint(origin) {
             redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
             signal: AbortSignal.timeout(12000),
         });
-        if (!response.ok) throw new Error("The mint did not accept the wallet request.");
+        if (!response.ok) {
+            if (url.pathname === "/v1/melt/quote/bolt11" && response.status === 400) {
+                const refusal = await response.json().catch(() => null);
+                if (refusal?.code === 10000 &&
+                    ["address quotes require an external Lightning payment",
+                     "project quotes require an external Lightning payment"].includes(refusal.detail)) {
+                    throw new SameMintLightningError();
+                }
+            }
+            throw new Error("The mint did not accept the wallet request.");
+        }
         return response.json();
     }});
     const wallet = new Wallet(mint);

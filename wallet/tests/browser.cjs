@@ -47,6 +47,7 @@ let savedSend;
 let failCheckstate = false;
 let addressReply = "valid";
 let redirectFollowed = false;
+let rejectSameMint = false;
 
 const edgeRequest = (request) => new Promise((resolve, reject) => {
     const url = new URL(request.url());
@@ -114,6 +115,10 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
             const cors = {"access-control-allow-origin":walletOrigin,"access-control-allow-methods":"GET, POST, OPTIONS",
                 "access-control-allow-headers":"content-type"};
             if (request.method() === "OPTIONS") return route.fulfill({status:204,headers:cors});
+            if (rejectSameMint && url.pathname === "/v1/melt/quote/bolt11") {
+                return route.fulfill({status:400, headers:cors, json:{code:10000,
+                    detail:"address quotes require an external Lightning payment"}});
+            }
             const body = request.postDataBuffer();
             if (url.pathname === "/v1/checkstate" && failCheckstate) return route.abort("failed");
             if (url.pathname === "/v1/swap" && sendPhase && !recipient) {
@@ -335,6 +340,12 @@ async function spendInBrowser(wallet, secondTab) {
         }
         assert(!redirectFollowed && meltQuotes===0 && meltRequests===0);
         addressReply = "valid";
+        rejectSameMint = true;
+        await lookup();
+        await wallet.getByRole("status").filter({hasText:"This address needs a payment from a different Lightning wallet."}).waitFor();
+        assert.equal(await wallet.locator("#balance").textContent(), "14");
+        assert.equal(meltRequests, 0);
+        rejectSameMint = false;
     }
     const review = async () => {
         if (meltFault === "after") {

@@ -1,7 +1,7 @@
 import {hashToCurve, hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {bech32, hex} from "@scure/base";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
-import {openMint} from "./wallet.js";
+import {openMint, SameMintLightningError} from "./wallet.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 const quoteId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -58,7 +58,15 @@ export async function reviewSpend(session, config, invoice) {
     const payment = parseInvoice(invoice);
     if (state.paidInvoices?.includes(payment.paymentHash)) throw new SpendError("This invoice was already paid by this wallet.");
     const wallet = await openMint(config.mint);
-    const quote = await wallet.mint.createMeltQuoteBolt11({unit:"sat", request:payment.request});
+    let quote;
+    try {
+        quote = await wallet.mint.createMeltQuoteBolt11({unit:"sat", request:payment.request});
+    } catch (error) {
+        if (error instanceof SameMintLightningError) {
+            throw new SpendError("This address needs a payment from a different Lightning wallet. Your balance is unchanged.");
+        }
+        throw error;
+    }
     if (!quoteId.test(quote.quote) || quote.state !== "UNPAID" || quote.unit !== "sat" ||
         quote.request !== payment.request || quote.amount !== payment.amount ||
         !sat(quote.fee_reserve) || !sat(quote.expiry) || quote.expiry <= now() ||
