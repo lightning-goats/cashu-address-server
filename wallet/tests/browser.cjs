@@ -922,6 +922,22 @@ async function directInBrowser(browser, relay, sender) {
             await wallet.getByRole("button",{name:"Confirm and sign"}).click();
             await wallet.getByRole("status").filter({hasText:"Lightning address ready."}).waitFor();
             alias = (await wallet.locator("#address-status").textContent()).split("@")[0];
+            if (cameraPayments) {
+                const address = alias + "@" + new URL(casOrigin).hostname;
+                await wallet.getByRole("button",{name:"Show Lightning QR"}).click();
+                await scanQrFrame(wallet, await wallet.getByRole("img",{name:"Lightning Address QR"}).screenshot());
+                assert.equal(await wallet.getByLabel("Lightning Address",{exact:true}).inputValue(),address);
+                await wallet.evaluate(() => Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+                    configurable:true, value:async () => { throw new DOMException("Denied", "NotAllowedError"); },
+                }));
+                await wallet.getByRole("button",{name:"Scan QR",exact:true}).click();
+                await wallet.getByText("Camera unavailable.",{exact:false}).waitFor();
+                await wallet.getByLabel("Or paste payment details").fill("lightning:" + address);
+                await wallet.getByRole("button",{name:"Continue",exact:true}).click();
+                assert.equal(await wallet.getByLabel("Lightning Address",{exact:true}).inputValue(),address);
+                assert.equal(meltRequests,0);
+                console.log("Lightning Address QR routed to amount entry. Paste worked after camera permission denial.");
+            }
             await cas.goto(casOrigin+"/cas");
             await openWallet(wallet,true);
             await wallet.getByRole("button",{name:"Load Lightning address"}).click();
