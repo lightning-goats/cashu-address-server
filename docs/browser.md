@@ -58,3 +58,17 @@ CAS_PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
 CAS_NOSTR_BUNDLE=/path/to/lightning-goats/web/vendor/nostr.bundle.js \
 tools/browser/test.sh /usr/lib/postgresql/16/bin
 ```
+
+## Browser appearance
+
+The native web service serves a generic Cashu Address theme by default.
+Set `CAS_SITE_BRAND=lightning-goats` to use the Lightning Goats palette and
+the bundled project mark. The mark comes from the Lightning Goats site's
+`overlay/images/lightninggoatslogo1.png`. Other operators can keep the generic
+presentation.
+
+Set `CAS_BROWSER_WALLET_ORIGIN` to an HTTPS origin, with no credentials, path,
+query, or fragment, to show a link to that wallet. The web service exposes the
+two display settings as same-origin JSON at `/cas/assets/appearance.json`.
+The option adds navigation only and carries no signer identity, wallet
+request or token. CAS pages continue to use same-origin API connections.

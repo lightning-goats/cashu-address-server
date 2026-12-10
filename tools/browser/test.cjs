@@ -134,7 +134,12 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
 
         await page.getByRole("link", {name: "Open payment page"}).click();
         await page.getByRole("heading", {name, exact: true}).waitFor();
-        assert.equal(await page.locator("img").count(), 0);
+        assert.equal(await page.locator("#payment img").count(), 0);
+        if (process.env.CAS_SITE_BRAND === "lightning-goats") {
+            await page.locator("#brand-logo").waitFor();
+            await page.locator("#brand-logo").evaluate((image) => image.decode());
+            assert.equal(await page.locator("#brand-logo").getAttribute("src"), "/cas/assets/lightning-goats.png");
+        }
         assert.equal(await page.locator("#payment-address").textContent(), address);
         assert.ok(await page.locator("#lightning-qr").evaluate((node) => node.width > 150));
         assert.ok(await page.locator("#cashu-qr").evaluate((node) => node.width > 150));
@@ -146,7 +151,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
 
         await page.goto(origin + "/cas/inbox");
         await page.getByRole("button", {name: "Sign to view payments"}).click();
-        await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
+        await page.getByRole("heading", {name: "No incoming payments yet"}).waitFor();
 
         const operation = "00000000-0000-4000-8000-000000000123";
         const recoveryToken = "cashuA" + Buffer.from(JSON.stringify({token: [{mint: "https://mint.example.com", proofs: [

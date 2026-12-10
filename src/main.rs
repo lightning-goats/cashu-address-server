@@ -14,7 +14,7 @@ use cashu_address_server::{
     quote::{QuoteService, recover_record},
     recovery,
     relay::DirectRelay,
-    web, webhook,
+    site, web, webhook,
 };
 use sqlx::{
     PgPool,
@@ -227,6 +227,10 @@ async fn serve() -> Result<(), &'static str> {
         .map(|pool| web_enrollment(pool.clone()).map(Arc::new))
         .transpose()?;
     let mut router = web::router(enrollment.clone());
+    router = router.merge(site::appearance_router(
+        env::var("CAS_SITE_BRAND").ok().as_deref(),
+        env::var("CAS_BROWSER_WALLET_ORIGIN").ok().as_deref(),
+    )?);
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
         router = router.merge(profile_relay::edge_router(
             std::path::Path::new(&path),
