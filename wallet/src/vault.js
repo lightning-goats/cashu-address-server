@@ -3,9 +3,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal: true});
 const random = size => crypto.getRandomValues(new Uint8Array(size));
 export function encode(bits) {
+    const bytes = bits instanceof Uint8Array ? bits : new Uint8Array(bits);
     let text = "";
-    for (let offset = 0; offset < bits.length; offset += 8192) {
-        text += String.fromCharCode(...bits.subarray(offset, offset + 8192));
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+        text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
     }
     return btoa(text);
 }
@@ -96,7 +97,7 @@ async function seal(template, state, key) {
     const ciphertext = await crypto.subtle.encrypt({
         name: "AES-GCM", iv, additionalData: binding(template),
     }, key, encoder.encode(JSON.stringify(state)));
-    const box = {...template, iv: encode(iv), ciphertext: encode(new Uint8Array(ciphertext))};
+    const box = {...template, iv: encode(iv), ciphertext: encode(ciphertext)};
     if (box.ciphertext.length > maximum) throw new Error("The wallet exceeds the storage limit.");
     return box;
 }
