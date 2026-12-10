@@ -626,7 +626,23 @@ async function directInBrowser(browser, relay, sender) {
     const receiver = await receiverContext.newPage();
     await openWallet(receiver, false);
     await receiver.getByText("Automatic claiming is connected.").waitFor();
-    const request = await receiver.locator("#request").inputValue();
+    const encoded = await receiver.locator("#request").inputValue();
+    // CAS publishes the canonical creqA form. cashu-ts 3.7.2 does not
+    // preserve the spending lock when decoding the wallet's CREQB form.
+    const {bech32m} = await import("@scure/base");
+    const {PaymentRequest} = await import("@cashu/cashu-ts");
+    const {bytes} = bech32m.decodeToBytes(encoded);
+    const fields = new Map();
+    for (let offset = 0; offset < bytes.length;) {
+        const size = (bytes[offset+1] << 8) + bytes[offset+2];
+        fields.set(bytes[offset], bytes.slice(offset+3,offset+3+size));
+        offset += size + 3;
+    }
+    const lock = fields.get(8);
+    assert.deepEqual([...lock.subarray(0,7)],[1,0,1,0,2,0,66]);
+    const parsed = PaymentRequest.fromEncodedRequest(encoded);
+    parsed.nut10 = {kind:"P2PK",data:new TextDecoder().decode(lock.subarray(7))};
+    const request = parsed.toEncodedCreqA().replace(/=+$/, "");
     const address = "recipient@addresses.example.com";
     await view(sender, "send");
     const review = async () => {

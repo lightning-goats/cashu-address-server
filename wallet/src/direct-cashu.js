@@ -13,7 +13,7 @@ function fullKey(value, prefix = "") {
 
 export function parseDirectRequest(encoded, config) {
     try {
-        if (typeof encoded !== "string" || encoded.length > 8192 || !/^CREQB/i.test(encoded)) throw new Error();
+        if (typeof encoded !== "string" || encoded.length > 8192 || !/^creqA[A-Za-z0-9_-]+$/.test(encoded)) throw new Error();
         const request = PaymentRequest.fromEncodedRequest(encoded);
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id ?? "") || request.unit !== "sat" ||
             request.singleUse || request.amount !== undefined ||
@@ -29,7 +29,7 @@ export function parseDirectRequest(encoded, config) {
         if (profile.type !== "nprofile" || profile.data.relays.length !== 1 ||
             new URL(profile.data.relays[0]).href !== config.deliveryRelay) throw new Error();
         fullKey(profile.data.pubkey, "02");
-        return {requestId: request.id, spendingKey: request.nut10.data, transportKey: profile.data.pubkey};
+        return {mint: config.mint, requestId: request.id, spendingKey: request.nut10.data, transportKey: profile.data.pubkey};
     } catch {
         throw new SpendError("This wallet’s direct Cashu request is invalid or uses an unsupported mint or relay.");
     }
@@ -78,6 +78,7 @@ export function sendDirectGift(event, relay) {
 }
 
 export function sameDirectRecipient(before, after) {
-    return after && before.address === after.address && before.requestId === after.requestId
+    return after && before.address === after.address && before.mint === after.mint
+        && before.requestId === after.requestId
         && before.spendingKey === after.spendingKey && before.transportKey === after.transportKey;
 }
