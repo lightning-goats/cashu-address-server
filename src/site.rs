@@ -70,21 +70,28 @@ async fn goats_logo() -> Response {
 pub fn appearance_router(
     brand: Option<&str>,
     wallet: Option<&str>,
+    landing: Option<&str>,
+    service: Option<&str>,
 ) -> Result<Router, &'static str> {
     let lightning_goats = match brand {
         None | Some("default") => false,
         Some("lightning-goats") => true,
         Some(_) => return Err("invalid CAS_SITE_BRAND"),
     };
-    let wallet = wallet
-        .map(|value| {
-            crate::wallet_browser::https_origin(value)
-                .ok_or("CAS_BROWSER_WALLET_ORIGIN must be an HTTPS origin")
-        })
-        .transpose()?;
+    let origin = |value: Option<&str>, message| {
+        value
+            .map(|value| crate::wallet_browser::https_origin(value).ok_or(message))
+            .transpose()
+            .map(|url| url.map(|url| url.to_string()))
+    };
     let appearance = serde_json::json!({
         "lightning_goats": lightning_goats,
-        "wallet_url": wallet.map(|url| url.to_string()),
+        "wallet_url": origin(wallet, "CAS_BROWSER_WALLET_ORIGIN must be an HTTPS origin")?,
+        "landing_url": origin(landing, "CAS_BROWSER_LANDING_ORIGIN must be an HTTPS origin")?,
+        "service_url": if landing.is_some() {
+            origin(Some(service.ok_or("CAS_ORIGIN is required for a separate landing origin")?),
+                "CAS_ORIGIN must be an HTTPS origin")?
+        } else { None },
     });
     Ok(Router::new().route(
         "/cas/assets/appearance.json",
@@ -151,11 +158,15 @@ mod tests {
 
     #[test]
     fn browser_appearance_accepts_an_optional_https_wallet_origin() {
-        assert!(appearance_router(None, None).is_ok());
+        assert!(appearance_router(None, None, None, None).is_ok());
         assert!(
-            appearance_router(Some("lightning-goats"), Some("https://wallet.example.com")).is_ok()
+            appearance_router(
+                Some("lightning-goats"), Some("https://wallet.example.com"),
+                Some("https://cashu.example.com"), Some("https://example.com"),
+            ).is_ok()
         );
-        assert!(appearance_router(Some("unknown"), None).is_err());
+        assert!(appearance_router(Some("unknown"), None, None, None).is_err());
+        assert!(appearance_router(None, None, Some("https://cashu.example.com"), None).is_err());
         for invalid in [
             "http://wallet.example.com",
             "https://user@wallet.example.com",
@@ -163,7 +174,7 @@ mod tests {
             "https://wallet.example.com/?next=http://example.com",
             "https://wallet.example.com/#login",
         ] {
-            assert!(appearance_router(None, Some(invalid)).is_err(), "{invalid}");
+            assert!(appearance_router(None, Some(invalid), None, None).is_err(), "{invalid}");
         }
     }
 }

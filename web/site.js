@@ -1058,6 +1058,20 @@ async function applyAppearance() {
             link.hidden = false;
         }
     }
+    if (appearance.landing_url && appearance.service_url) {
+        const landing = new URL(appearance.landing_url);
+        const service = new URL(appearance.service_url);
+        if (landing.protocol !== "https:" || service.protocol !== "https:") return;
+        byId("landing-link").href = landing.href;
+        for (const link of document.querySelectorAll(".address-service-link")) {
+            link.href = new URL(link.getAttribute("href"), service).href;
+        }
+        if (location.origin === landing.origin && landing.origin !== service.origin) {
+            const note = byId("address-site-note");
+            note.textContent = "Address setup and your signed inbox open on " + service.host + ".";
+            note.hidden = false;
+        }
+    }
 }
 
 applyAppearance().catch(() => {});

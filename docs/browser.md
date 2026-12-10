@@ -72,3 +72,10 @@ query, or fragment, to show a link to that wallet. The web service exposes the
 two display settings as same-origin JSON at `/cas/assets/appearance.json`.
 The option adds navigation only and carries no signer identity, wallet
 request or token. CAS pages continue to use same-origin API connections.
+
+For a dedicated landing host, set `CAS_BROWSER_LANDING_ORIGIN` to its HTTPS
+origin. Serve the landing document and its same-origin assets there. Send
+setup and inbox navigation to `CAS_ORIGIN`, where those actions sign their
+existing origin-bound challenges. Configure edge redirects for landing-host
+setup and inbox links when JavaScript is unavailable. Scope the landing
+virtual host to the landing document and assets.
