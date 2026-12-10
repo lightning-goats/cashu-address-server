@@ -1,19 +1,17 @@
-# Manual Cashu wallet candidate
+# Lightning Goats Cashu wallet
 
-This static wallet is for an owner-pinned browser pilot. It creates independent
-spending and receive-transport keys in the browser. The NIP-07 extension
-signs a fresh local owner challenge when creating, restoring or unlocking the
-vault. That local check controls the wallet UI. Apex CAS must separately
-enforce the approved owner and single alias at its enrollment and admission
-boundary. Keep the legacy address until the authorized cutover.
+The wallet creates independent spending and receive-transport keys in the
+browser. The NIP-07 extension authorizes the account when creating,
+restoring or unlocking a vault. CAS separately controls who can register an
+address and who can view or claim each payment. The signer key, passphrase,
+and wallet private keys stay on the client.
 
-Copy the wallet's reusable receive request into the existing CAS setup at
-`https://lightning-goats.com`. Claim via the signed CAS inbox and manually
-paste the export into the wallet on `https://wallet.lightning-goats.com`.
-The wallet sends proof-state, swap and restore requests to the configured
-mint. It has no automatic relay receiver and makes no cross-origin CAS API
-requests. The social signing key stays in the extension. The wallet never
-shares its private keys or passphrase with CAS or the mint.
+The wallet can register and claim Lightning payments through the enabled CAS
+browser API. Signed CAS export remains available for recovery and compatible
+wallets. The existing pilot has private relay delivery disabled. The integrated
+wallet asks for a fresh signed inbox action when the user checks or claims
+payments. See [wallet help](../docs/wallet-user-help.md) and the
+[CAS browser contract](../docs/wallet-cas-integration.md).
 
 ## Build and test
 
@@ -31,6 +29,15 @@ with HTTPS, no framing or third-party scripts, and no mutable unreviewed
 assets at this origin. The production build uses the fixed apex and mint
 origins. The test build writes to `dist-fixture/` with separate fixture
 origins. Do not serve that directory on the wallet origin.
+
+Set `WALLET_CAS_RECEIVE=yes` when CAS provides the reviewed browser API
+for the wallet origin. Set `WALLET_MULTIPLE_ACCOUNTS=yes` to allow switching
+local vaults with the browser signer. That setting does not change CAS
+enrollment, admission or inbox ownership. With `WALLET_RUNTIME_CONFIG=yes`,
+serve the pinned build's owner and relay as same-origin no-store JSON instead
+of embedding them in the bundle. Keep an older wallet build as a rollback for
+legacy single-account data. Account-scoped vaults created by the successor
+require the successor or an encrypted backup restore.
 
 From the repo root, run the disposable Chromium test with installed
 Playwright, PostgreSQL 18 on PATH, and the existing pinned Goats and patched
@@ -77,8 +84,8 @@ tabs, duplicate imports, and encrypted backup restore.
   npm advertises an end-of-support condition for cashu-ts v3. Review the
   approved SDK version and repeat the mint integration tests before release.
   Complete trusted mint TLS/CORS and scoped mint/journal readiness checks,
-  plus lg1's separate fixed-owner apex alias design. Keep production paused
-  through review and explicit activation approval.
+  plus LG1's fixed-owner apex alias checks. The existing pilot continues on
+  its pinned build during successor review.
 
 ## Disposable BOLT11 pay slice
 
@@ -106,10 +113,9 @@ receive contract:
 - `POST /v1/melt/bolt11`
 - `GET /v1/melt/quote/bolt11/{quote}`
 
-LG1 needs to verify those exact methods and paths with the wallet
-origin's CORS before any live use. The wallet has no dependency on new
-CAS pages, LNURL resolvers or new private HOME endpoints for this slice.
-Keep the signed live CAS and issued mint releases independently pinned.
+LG1 needs to verify those exact methods and paths with the wallet origin's
+CORS before any live use. Keep the signed CAS and issuer releases independently
+pinned.
 
 To test the spend path, run the same browser fixture with
 `CAS_WALLET_TEST_ISSUER_ARCHIVE` pointing to the verified HOME
@@ -146,8 +152,11 @@ Enter a whole-sat amount and an address served by a CORS-capable HTTPS
 endpoint. Discovery and the callback run in the browser with credentials
 omitted and redirects disabled. The callback invoice must bind the
 original LNURL metadata and requested amount before the wallet opens
-its normal BOLT11 review. Wallet CSP permits HTTPS connections for
-discovery and callback. Mint requests still use the pinned mint.
+its normal BOLT11 review. Configure a space-separated list of HTTPS
+discovery and callback origins in `WALLET_LIGHTNING_ADDRESS_ORIGINS`. The
+same list is embedded in the wallet's request checks and CSP. The default
+production list contains the Lightning Goats apex. Use a BOLT11 invoice for
+other domains or endpoints that do not allow browser requests.
 
 With exact-issuer melt testing enabled, the browser fixture also tests
 Lightning Address validation, pending Cashu send backup/recovery,
@@ -156,3 +165,8 @@ reconciliation of a pre-send backup. Set `CAS_WALLET_TEST_SWAP_FAULT` and
 `CAS_WALLET_TEST_MELT_FAULT` to `before` or `after` for the respective
 request-loss and response-loss runs. Set `TMPDIR` to a workspace scratch
 filesystem if the fixture archive exceeds the default temporary quota.
+
+Use `CAS_WALLET_TEST_RECEIVE=yes` and `CAS_WALLET_TEST_ACCOUNTS=yes` to
+exercise integrated receipt and account selection. Set
+`CAS_WALLET_TEST_MOBILE=yes` for the narrow mobile viewport and
+`CAS_WALLET_TEST_SCREENSHOTS` to a local output directory for redacted screens.
