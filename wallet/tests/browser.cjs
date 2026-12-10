@@ -233,12 +233,14 @@ async function interceptDelivery(context) {
 }
 
 async function fixtureGifts(request, token) {
-    const {PaymentRequest, getDecodedToken} = await import("@cashu/cashu-ts");
+    const {Mint, PaymentRequest, Wallet, getDecodedToken} = await import("@cashu/cashu-ts");
     const {decode} = await import("nostr-tools/nip19");
     const {wrapEvent} = await import("nostr-tools/nip59");
     const parsed = PaymentRequest.fromEncodedRequest(request);
     const recipient = decode(parsed.transport[0].target).data.pubkey;
-    const payload = {...getDecodedToken(token), id:parsed.id};
+    const fixtureMint = new Wallet(new Mint(mintUpstream.replace(/\/$/, "")));
+    await fixtureMint.loadMint();
+    const payload = {...getDecodedToken(token, fixtureMint.keyChain.getKeysets()), id:parsed.id};
     const make = (key, body) => wrapEvent({
         kind:14, created_at:Math.floor(Date.now()/1000), tags:[["p",recipient]],
         content:JSON.stringify(body),
