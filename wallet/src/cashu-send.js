@@ -1,6 +1,7 @@
 import {getEncodedTokenV4, hasValidDleq, OutputData} from "@cashu/cashu-ts";
+import {secp256k1} from "@noble/curves/secp256k1.js";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
-import {openMint} from "./wallet.js";
+import {isLockedTo, openMint} from "./wallet.js";
 
 const sum = proofs => proofs.reduce((total, proof) => total + proof.amount, 0);
 const all = (states, expected, count) => states.length === count && states.every(({state}) => state === expected);
@@ -17,24 +18,63 @@ function thaw(outputs) {
         BigInt("0x"+output.blindingFactor), decode(output.secret)));
 }
 
-export async function reviewCashuSend(session, config, amount) {
+function validateRecipient(recipient, mint) {
+    if (recipient === undefined) return;
+    if (!recipient || Object.keys(recipient).length !== 2 ||
+        !Object.hasOwn(recipient, "mint") || !Object.hasOwn(recipient, "spendingKey") ||
+        ![mint, mint + "/"].includes(recipient.mint) ||
+        typeof recipient.spendingKey !== "string" || !/^(02|03)[0-9a-f]{64}$/.test(recipient.spendingKey)) {
+        throw new Error("Use a recipient lock bound to the configured mint.");
+    }
+    try {
+        secp256k1.Point.fromHex(recipient.spendingKey);
+    } catch {
+        throw new Error("The recipient spending key is invalid.");
+    }
+    return {mint, spendingKey:recipient.spendingKey};
+}
+
+function requireSendOutputs(secrets, recipient) {
+    const matches = recipient
+        ? secret => isLockedTo(secret, recipient.spendingKey)
+        : secret => /^[0-9a-f]{64}$/i.test(secret);
+    if (!secrets.length || !secrets.every(matches)) {
+        throw new Error("The send outputs do not match the reviewed recipient lock.");
+    }
+}
+
+function requireSendPlan(pending, mint) {
+    const recipient = validateRecipient(pending.recipient, mint);
+    requireSendOutputs(pending.send.map(output => decoder.decode(decode(output.secret))), recipient);
+    if (pending.keep.length) {
+        requireSendOutputs(pending.keep.map(output => decoder.decode(decode(output.secret))));
+    }
+}
+
+// The caller validates the payment request and its delivery terms. This core
+// accepts only its parsed mint and single compressed P2PK spending key.
+export async function reviewCashuSend(session, config, amount, lock) {
     if (!Number.isSafeInteger(amount) || amount < 1) throw new Error("Enter a positive whole-sat amount.");
     const {box, state} = await session.read();
     requireReconciled(state);
     if (state.pending) throw new Error("Resolve the pending wallet operation first.");
-    const wallet = await openMint(config.mint);
+    const recipient = validateRecipient(lock, box.mint);
+    if (box.mint !== config.mint) throw new Error("The wallet mint changed.");
+    const wallet = await openMint(box.mint);
+    const send = recipient ? {type:"p2pk",options:{pubkey:recipient.spendingKey}} : {type:"random"};
     const preview = await wallet.prepareSwapToSend(amount, state.proofs, {},
-        {send:{type:"random"},keep:{type:"random"}});
+        {send,keep:{type:"random"}});
     const pending = {kind:"send", id:crypto.randomUUID(), amount, fees:preview.fees,
         keysetId:preview.keysetId, inputs:preview.inputs,
-        send:freeze(preview.sendOutputs), keep:freeze(preview.keepOutputs)};
+        send:freeze(preview.sendOutputs), keep:freeze(preview.keepOutputs), ...(recipient && {recipient})};
     const combined = [...pending.send, ...pending.keep];
     if (!Number.isSafeInteger(pending.fees) || pending.fees < 0 ||
         sum(pending.send.map(output => output.blindedMessage)) !== amount ||
         sum(combined.map(output => output.blindedMessage)) + pending.fees !== sum(pending.inputs) ||
         new Set(combined.map(output => output.blindedMessage.B_)).size !== combined.length) {
-        throw new Error("The mint could not prepare an exact bearer send.");
+        throw new Error("The mint could not prepare an exact Cashu send.");
     }
+    requireSendPlan(pending, box.mint);
     return {pending, vaultId:box.id, revision:box.revision};
 }
 
@@ -42,11 +82,12 @@ export function confirmCashuSend(session, config, review) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
         requireReconciled(state);
-        if (state.pending || box.id !== review.vaultId || box.revision !== review.revision) {
+        if (state.pending || box.mint !== config.mint || box.id !== review.vaultId || box.revision !== review.revision) {
             throw new Error("The wallet changed. Review the send again.");
         }
-        const wallet = await openMint(config.mint);
-        const {pending} = review;
+        const pending = structuredClone(review.pending);
+        requireSendPlan(pending, box.mint);
+        const wallet = await openMint(box.mint);
         if (wallet.getFeesForProofs(pending.inputs) !== pending.fees ||
             !all(await wallet.checkProofsStates(pending.inputs), "UNSPENT", pending.inputs.length)) {
             throw new Error("The selected proof states or fees changed.");
@@ -96,7 +137,8 @@ async function commitHandoff(session,box,state,wallet,keep,send) {
         new Set([...remaining,...allProofs].map(proof => proof.secret)).size !== remaining.length + allProofs.length) {
         return {kind:"pending"};
     }
-    const handoff = {id:pending.id, amount:pending.amount, proofs:send};
+    const handoff = {id:pending.id, amount:pending.amount, proofs:send,
+        ...(pending.recipient && {recipient:pending.recipient})};
     const entry = {direction:"sent", type:"cashu", at:Date.now(), amount:pending.amount, fee:pending.fees};
     await session.commit(box,{...state,pending:null,proofs:[...remaining,...keep],
         outbox:[...(state.outbox ?? []),handoff],activity:[...(state.activity ?? []),entry]});
@@ -109,7 +151,9 @@ export function recoverCashuSend(session,config,retry = false) {
         const {pending} = state;
         if (pending?.kind !== "send") return {kind:"empty"};
         try {
-            const wallet = await openMint(config.mint);
+            if (box.mint !== config.mint) return {kind:"pending"};
+            requireSendPlan(pending, box.mint);
+            const wallet = await openMint(box.mint);
             const plan = planFor(pending);
             const outputs = [...plan.keepOutputs,...plan.sendOutputs];
             const inputsState = await wallet.checkProofsStates(plan.inputs);
@@ -132,7 +176,7 @@ export function recoverCashuSend(session,config,retry = false) {
                 recovered[index] = output.toProof(sig,keyset);
                 expected.delete(entry.B_);
             }
-            return commitHandoff(session,box,state,wallet,recovered.slice(0,plan.keepOutputs.length),
+            return await commitHandoff(session,box,state,wallet,recovered.slice(0,plan.keepOutputs.length),
                 recovered.slice(plan.keepOutputs.length));
         } catch {
             return {kind:"pending"};
@@ -141,13 +185,15 @@ export function recoverCashuSend(session,config,retry = false) {
 }
 
 export async function readCashuHandoff(session,config,id) {
-    const {state} = await session.read();
+    const {box,state} = await session.read();
     requireReconciled(state);
+    if (box.mint !== config.mint) throw new Error("The wallet mint changed.");
     const handoff = state.outbox?.find(item => item.id === id);
     if (!handoff) throw new Error("No saved token is available.");
-    const wallet = await openMint(config.mint);
+    requireSendOutputs(handoff.proofs.map(proof => proof.secret), validateRecipient(handoff.recipient, box.mint));
+    const wallet = await openMint(box.mint);
     if (!all(await wallet.checkProofsStates(handoff.proofs),"UNSPENT",handoff.proofs.length)) {
         throw new Error("The saved token has been used or has pending proofs.");
     }
-    return getEncodedTokenV4({mint:config.mint,unit:"sat",proofs:handoff.proofs});
+    return getEncodedTokenV4({mint:box.mint,unit:"sat",proofs:handoff.proofs});
 }

@@ -94,18 +94,20 @@ export async function receiveFingerprint(state) {
     return hex(digest.subarray(0, 8));
 }
 
-export function lockedProofsTo(proofs, recipient) {
-    for (const proof of proofs) {
-        let lock;
-        if (typeof proof?.secret !== "string" || proof.secret.length > 512) return false;
-        try { lock = JSON.parse(proof.secret); } catch { return false; }
-        if (lock?.[0] !== "P2PK" || lock.length !== 2 ||
-            lock[1]?.data !== recipient || (lock[1]?.tags !== undefined &&
-                (!Array.isArray(lock[1].tags) || lock[1].tags.length !== 0))) {
-            return false;
-        }
+export function isLockedTo(secret, recipient) {
+    if (typeof secret !== "string" || secret.length > 512) return false;
+    try {
+        const lock = JSON.parse(secret);
+        return Array.isArray(lock) && lock.length === 2 && lock[0] === "P2PK" &&
+            lock[1]?.data === recipient && (lock[1].tags === undefined ||
+                (Array.isArray(lock[1].tags) && lock[1].tags.length === 0));
+    } catch {
+        return false;
     }
-    return true;
+}
+
+export function lockedProofsTo(proofs, recipient) {
+    return proofs.every(proof => isLockedTo(proof?.secret, recipient));
 }
 
 function readToken(encoded, keysets, config, spending, requireLocked) {
