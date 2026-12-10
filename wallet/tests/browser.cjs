@@ -247,10 +247,10 @@ async function interceptDelivery(context) {
     };
 }
 
-async function interceptDirectRelay(...contexts) {
+function interceptDirectRelay() {
     const subscribers = new Map();
     const published = [];
-    for (const context of contexts) {
+    async function attach(context) {
         await context.routeWebSocket("wss://relay.example.com/", route => {
             route.onClose(() => subscribers.delete(route));
             route.onMessage(raw => {
@@ -277,7 +277,7 @@ async function interceptDirectRelay(...contexts) {
             });
         });
     }
-    return published;
+    return {published, attach};
 }
 
 async function fixtureGifts(request, token) {
@@ -619,9 +619,10 @@ async function sendInBrowser(browser, context, wallet) {
         recipient_net_sats:1,used_handoff_not_shown:true,stale_proof_removed:true,failed_proof_check_held:true}));
 }
 
-async function directInBrowser(browser, senderContext, sender) {
+async function directInBrowser(browser, relay, sender) {
     const receiverContext = await contextFor(browser, Array(32).fill(28), true);
-    const events = await interceptDirectRelay(senderContext, receiverContext);
+    const {published:events} = relay;
+    await relay.attach(receiverContext);
     const receiver = await receiverContext.newPage();
     await openWallet(receiver, false);
     await receiver.getByText("Automatic claiming is connected.").waitFor();
@@ -689,6 +690,8 @@ async function directInBrowser(browser, senderContext, sender) {
         }
 
         const context = await contextFor(browser);
+        const directRelay = direct ? interceptDirectRelay() : undefined;
+        if (directRelay) await directRelay.attach(context);
         const sendGift = automatic ? await interceptDelivery(context) : undefined;
         const wallet = await context.newPage();
         await openWallet(wallet,false,"home");
@@ -807,6 +810,7 @@ async function directInBrowser(browser, senderContext, sender) {
         const encrypted = fs.readFileSync(backup);
         assert(!encrypted.includes(Buffer.from(token)));
         const restored = await contextFor(browser);
+        if (directRelay) await directRelay.attach(restored);
         const page = await restored.newPage();
         await page.goto(walletOrigin);
         if (multipleAccounts) await page.getByRole("button",{name:"Use current signer account"}).click();
@@ -860,7 +864,7 @@ async function directInBrowser(browser, senderContext, sender) {
             await cas.close();
             await releaseInBrowser(wallet);
         } else if (direct) {
-            await directInBrowser(browser, context, wallet);
+            await directInBrowser(browser, directRelay, wallet);
         } else if (meltFault) {
             await spendInBrowser(wallet,secondTab);
             await sendInBrowser(browser,context,wallet);

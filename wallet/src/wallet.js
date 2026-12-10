@@ -6,7 +6,7 @@ import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 const encoder = new TextEncoder();
 const hex = data => Array.from(data, byte => byte.toString(16).padStart(2, "0")).join("");
 const secret = () => hex(secp256k1.utils.randomSecretKey());
-function publicKey(key) {
+export function publicKey(key) {
     if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) throw new Error("Invalid wallet key.");
     return hex(secp256k1.getPublicKey(Uint8Array.from(key.match(/../g), pair => Number.parseInt(pair, 16)), true));
 }
@@ -94,6 +94,20 @@ export async function receiveFingerprint(state) {
     return hex(digest.subarray(0, 8));
 }
 
+export function lockedProofsTo(proofs, recipient) {
+    for (const proof of proofs) {
+        let lock;
+        if (typeof proof?.secret !== "string" || proof.secret.length > 512) return false;
+        try { lock = JSON.parse(proof.secret); } catch { return false; }
+        if (lock?.[0] !== "P2PK" || lock.length !== 2 ||
+            lock[1]?.data !== recipient || (lock[1]?.tags !== undefined &&
+                (!Array.isArray(lock[1].tags) || lock[1].tags.length !== 0))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function readToken(encoded, keysets, config, spending, requireLocked) {
     if (typeof encoded !== "string" || encoded.length > 128 * 1024) throw new Error("The token is too large.");
     let token;
@@ -110,15 +124,7 @@ function readToken(encoded, keysets, config, spending, requireLocked) {
         return {token, locked: false};
     }
     const recipient = publicKey(spending);
-    for (const proof of token.proofs) {
-        let lock;
-        try { lock = JSON.parse(proof.secret); } catch { /* checked below */ }
-        if (lock?.[0] !== "P2PK" || lock.length !== 2 ||
-            lock[1]?.data !== recipient || (lock[1]?.tags !== undefined &&
-                (!Array.isArray(lock[1].tags) || lock[1].tags.length !== 0))) {
-            throw new Error("This token is not locked exclusively to this wallet.");
-        }
-    }
+    if (!lockedProofsTo(token.proofs, recipient)) throw new Error("This token is not locked exclusively to this wallet.");
     return {token, locked: true};
 }
 

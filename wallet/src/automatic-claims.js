@@ -1,7 +1,7 @@
 import {getEncodedTokenV3} from "@cashu/cashu-ts";
 import {unwrapEvent} from "nostr-tools/nip59";
 import {getEventHash, getPublicKey, verifyEvent} from "nostr-tools/pure";
-import {importToken, recoverPending} from "./wallet.js";
+import {importToken, lockedProofsTo, publicKey, recoverPending} from "./wallet.js";
 
 const queueLimit = 100;
 const retryDelay = 5000;
@@ -23,7 +23,8 @@ function toToken(frame, subscription, receiver, config) {
         const payment = JSON.parse(rumor.content);
         if (payment.id !== receiver.requestId || ![config.mint, config.mint + "/"].includes(payment.mint)
             || payment.unit !== "sat" || !Array.isArray(payment.proofs)
-            || payment.proofs.length === 0 || payment.proofs.length > 64) return;
+            || payment.proofs.length === 0 || payment.proofs.length > 64
+            || (!lightning && !lockedProofsTo(payment.proofs, receiver.spendingKey))) return;
         return {id: wrap.id, token: getEncodedTokenV3(payment), lightning};
     } catch {
         // Relay messages are untrusted and can contain encrypted payment data.
@@ -142,7 +143,7 @@ export function startAutomaticClaims(session, config, {canClaim, onChange, onSta
     session.read().then(({state}) => {
         if (signal.aborted) return;
         const secret = Uint8Array.from(state.transport.match(/../g), pair => Number.parseInt(pair, 16));
-        connect({secret, pubkey: getPublicKey(secret), requestId: state.requestId});
+        connect({secret, pubkey: getPublicKey(secret), requestId: state.requestId, spendingKey: publicKey(state.spending)});
         if (state.pending?.automatic) runAfter();
     }).catch(() => {
         if (!signal.aborted) onStatus("Automatic claiming is unavailable. Check your Lightning payments.");
