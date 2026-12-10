@@ -1,4 +1,4 @@
-import {hasValidDleq, OutputData} from "@cashu/cashu-ts";
+import {hashToCurve, hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {bech32, hex} from "@scure/base";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 import {openMint} from "./wallet.js";
@@ -130,6 +130,74 @@ export function recoverSpend(session, config, retry = false) {
             return await reconcile(session, box, state, wallet, status, retry);
         } catch {
             return {kind:"pending"};
+        }
+    });
+}
+
+// The issuer must attest its own current Unix time on this uncached quote
+// response. A browser clock or a proxy-generated HTTP Date cannot authorize release.
+async function expiredUnpaid(mint, quote) {
+    const origin = new URL(mint);
+    if (origin.protocol !== "https:" || origin.origin !== mint || !quoteId.test(quote.quote) ||
+        !sat(quote.expiry) || quote.expiry === 0) return false;
+    const url = new URL(`/v1/melt/quote/bolt11/${quote.quote}`, origin);
+    const response = await fetch(url, {
+        mode:"cors", credentials:"omit", redirect:"error", cache:"no-store",
+        referrerPolicy:"no-referrer", signal:AbortSignal.timeout(12000),
+    });
+    const timestamp = response.headers.get("X-Cashu-Issuer-Time") ?? "";
+    const cacheControl = response.headers.get("Cache-Control") ?? "";
+    if (!response.ok || !cacheControl.split(",").some(value => value.trim().toLowerCase() === "no-store") ||
+        !/^[1-9][0-9]{0,14}$/.test(timestamp) || Number(timestamp) <= quote.expiry) return false;
+    const status = await response.json();
+    return status.state === "UNPAID" && quoteMatches(status, quote) &&
+        !status.payment_preimage && (status.change == null ||
+            (Array.isArray(status.change) && status.change.length === 0));
+}
+
+export function releaseExpiredSpend(session, config, confirmation) {
+    return withWalletWriter(async () => {
+        const {box, state} = await session.read();
+        const {pending} = state;
+        if (confirmation?.quiescent !== true || confirmation.vaultId !== box.id ||
+            confirmation.revision !== box.revision || box.mint !== config.mint ||
+            pending?.kind !== "melt" || confirmation.quote !== pending.quote.quote ||
+            pending.payload.quote !== pending.quote.quote) return {kind:"release-held"};
+        try {
+            const payment = parseInvoice(pending.quote.request);
+            if (payment.paymentHash !== pending.paymentHash || payment.amount !== pending.quote.amount ||
+                state.paidInvoices?.includes(payment.paymentHash)) return {kind:"release-held"};
+            if (!await expiredUnpaid(box.mint, pending.quote)) return {kind:"expiry-unverified"};
+
+            const {inputs, outputs} = pending.payload;
+            const proofs = new Map(state.proofs.map(proof => [proof.secret, proof]));
+            if (!inputs.length || inputs.some(input => {
+                const proof = proofs.get(input.secret);
+                return !proof || proof.id !== input.id || proof.amount !== input.amount || proof.C !== input.C;
+            })) return {kind:"release-held"};
+            const encoder = new TextEncoder();
+            const ys = inputs.map(({secret}) => hashToCurve(encoder.encode(secret)).toHex(true));
+            if (new Set(ys).size !== ys.length) return {kind:"release-held"};
+
+            const wallet = await openMint(box.mint);
+            for (let offset = 0; offset < ys.length; offset += 100) {
+                const batch = new Set(ys.slice(offset, offset + 100));
+                const {states} = await wallet.mint.check({Ys:[...batch]});
+                if (!Array.isArray(states) || states.length !== batch.size ||
+                    !states.every(item => item.state === "UNSPENT" && batch.delete(item.Y))) {
+                    return {kind:"release-held"};
+                }
+            }
+            if (!Array.isArray(outputs) || outputs.length !== pending.change.length) return {kind:"release-held"};
+            if (outputs.length) {
+                const restored = await wallet.mint.restore({outputs});
+                if (!Array.isArray(restored.outputs) || !Array.isArray(restored.signatures) ||
+                    restored.outputs.length || restored.signatures.length) return {kind:"release-held"};
+            }
+            await session.commit(box, {...state, pending:null});
+            return {kind:"released"};
+        } catch {
+            return {kind:"release-held"};
         }
     });
 }

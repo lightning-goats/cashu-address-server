@@ -156,3 +156,29 @@ reconciliation of a pre-send backup. Set `CAS_WALLET_TEST_SWAP_FAULT` and
 `CAS_WALLET_TEST_MELT_FAULT` to `before` or `after` for the respective
 request-loss and response-loss runs. Set `TMPDIR` to a workspace scratch
 filesystem if the fixture archive exceeds the default temporary quota.
+
+## Clearing an expired unpaid payment
+
+The operator must stop payment retries and close other tabs and restored
+copies before confirming release. The wallet rechecks the same vault revision
+under the writer lock. It matches the pinned mint, the saved quote and invoice,
+and the exact inputs. It clears only the local pending marker after the mint
+confirms every original input is unspent and restores no signatures or outputs
+for the saved blanks. A restored vault still needs its normal proof check.
+
+The quote status GET must return `Cache-Control: no-store` and
+`X-Cashu-Issuer-Time: <Unix seconds>`. The issuer must set that value using the
+same clock it uses to reject expired melts. Ingress must preserve the value,
+prevent caching of the response, and expose the header to the approved wallet
+origin through `Access-Control-Expose-Headers`. A browser clock or a proxy
+`Date` header is insufficient. Exact issuer 7994 retains expired unpaid quotes
+but does not emit this header. Reservations therefore stay held on the
+existing deployment until the issuer and CORS contract is provided. The
+dependent change is on the exact melt quote status route.
+
+Run the disposable browser expiry check with the exact issuer archive and
+`CAS_WALLET_TEST_MELT_FAULT=before CAS_WALLET_TEST_EXPIRY=yes`. The fixture
+drops the first melt request before it reaches the issuer. Its loopback
+transport maps the exact issuer's response time to the proposed header for
+the positive case. It also exercises the current missing-header case and
+checks that each denied release leaves the encrypted vault byte-identical.

@@ -48,6 +48,7 @@ env -i PATH="$PATH" \
     CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
+    CAS_WALLET_TEST_EXPIRY="${CAS_WALLET_TEST_EXPIRY:-}" \
     CAS_WALLET_TEST_MELT_FAULT="${CAS_WALLET_TEST_MELT_FAULT:-}" CAS_WALLET_TEST_ISSUER_RUNTIME="$issuer_runtime" \
     "$nutshell/.venv/bin/python" -B "$here/driver.py" "$root" "$support" \
         "$binary" "$target/debug/examples/manual_wallet_fixture_inbox"
