@@ -113,7 +113,10 @@ async fn main() {
         .build()
         .unwrap();
     let origin = Url::parse(&env::var("CAS_ORIGIN").unwrap()).unwrap();
-    assert_eq!(origin.as_str(), "https://addresses.example.com/");
+    assert!(matches!(
+        origin.as_str(),
+        "https://addresses.example.com/" | "https://lightning-goats.com/"
+    ));
     let inbox = Inbox::router(
         pg,
         origin,

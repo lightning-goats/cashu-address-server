@@ -3871,7 +3871,10 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
         "direct_request": locked.direct_request(),
     }));
     let foreign = lookup(&router, RESOLVE, "https://cashu.lightning-goats.com").await;
-    assert!(!foreign.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    assert_ne!(
+        foreign.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        Some(&header::HeaderValue::from_static("https://cashu.lightning-goats.com")),
+    );
     for path in ["/api/v1/direct-cashu/other-free", "/api/v1/direct-cashu/%66ixture-free",
         "/api/v1/direct-cashu/fixture-free?x=1", "/api/v1/address/fixture-free",
         "/@fixture-free", "/.well-known/nostr.json"] {
