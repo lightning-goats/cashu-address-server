@@ -28,11 +28,25 @@ address and who can view or claim each payment. The signer key, passphrase,
 and wallet private keys stay on the client.
 
 The wallet can register and claim Lightning payments through the enabled CAS
-browser API. Signed CAS export remains available for recovery and compatible
-wallets. The existing pilot has private relay delivery disabled. The integrated
-wallet asks for a fresh signed inbox action when the user checks or claims
-payments. See [wallet help](../docs/wallet-user-help.md) and the
+browser API. Enable `WALLET_AUTOMATIC_INBOX=yes` and the same-origin runtime
+setting `automaticInbox: true` for the approved fixed-owner signed inbox.
+The wallet opens an inbox session when the owner unlocks and polls only while
+unlocked. Signed manual export remains available for recovery and compatible
+wallets. See [wallet help](../docs/wallet-user-help.md) and the
 [CAS browser contract](../docs/wallet-cas-integration.md).
+
+### Scan and share payments
+
+**Scan QR** opens the device camera from Home, Send or Receive. It also accepts
+a saved QR image or pasted text. A BOLT11 invoice opens the Lightning review.
+A Lightning address or its Lightning Address LNURL opens the amount entry.
+A supported locked Cashu request from the configured mint and relay opens the
+Cashu amount entry, and a Cashu token opens Import. Review and confirm to send.
+
+Receive lets you show a QR for your Lightning address or reusable locked Cashu
+request. A saved bearer token can be shown as a single QR or copied. Use the
+copy-and-paste path for oversized or animated Cashu tokens. The camera stops
+after reading a supported QR, closing the scanner, or leaving the page.
 
 ## Build and test
 
@@ -83,6 +97,9 @@ with NUT-09 after reopening the vault. Set
 `CAS_WALLET_TEST_SWAP_FAULT=before` to drop the first request before the
 mint sees it and verify a byte-identical retry. Both runs check competing
 tabs, duplicate imports, and encrypted backup restore.
+
+Set `CAS_WALLET_TEST_CAMERA=yes` with the direct Cashu or Lightning melt
+fixture to exercise the payment routes using simulated camera frames in Chromium.
 
 ## Durability and custody review
 
