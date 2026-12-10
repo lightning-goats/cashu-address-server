@@ -10,6 +10,7 @@ export function startAutomaticInbox(session, config, access, {canClaim, onChange
     const seen = new Set();
     let timer;
     let before;
+    let expires = access.expires;
 
     function schedule() {
         if (!signal.aborted) timer = setTimeout(run, intervalMs);
@@ -17,7 +18,7 @@ export function startAutomaticInbox(session, config, access, {canClaim, onChange
 
     async function run() {
         if (signal.aborted) return;
-        if (Date.now() >= access.expires) {
+        if (Date.now() >= expires) {
             onStatus("The signed inbox session expired. Reopen the wallet to reconnect.");
             return;
         }
@@ -46,6 +47,9 @@ export function startAutomaticInbox(session, config, access, {canClaim, onChange
                 (page.next_before != null && (!operationId.test(page.next_before) ||
                     page.next_before === before || !page.operations.includes(page.next_before)))) {
                 throw new Error("Invalid receipt listing.");
+            }
+            if (Number.isSafeInteger(page.expires_in) && page.expires_in > 0 && page.expires_in <= 600) {
+                expires = Date.now() + page.expires_in * 1000;
             }
             onStatus("Signed inbox sync is active.");
             for (const operation of page.operations) {

@@ -9,8 +9,10 @@ const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
 const qrcode = require("../../web/vendor/qrcode.js");
 const [root, edge, mintUpstream] = process.argv.slice(2);
 const realDirectLookup = process.env.CAS_WALLET_TEST_DIRECT_REAL === "yes";
-const walletOrigin = realDirectLookup ? "https://wallet.lightning-goats.com" : "https://wallet.fixture.test";
-const casOrigin = realDirectLookup ? "https://lightning-goats.com" : "https://addresses.example.com";
+const realAutomaticInbox = process.env.CAS_WALLET_TEST_AUTOMATIC_INBOX_REAL === "yes";
+const canonicalFixture = realDirectLookup || realAutomaticInbox;
+const walletOrigin = canonicalFixture ? "https://wallet.lightning-goats.com" : "https://wallet.fixture.test";
+const casOrigin = canonicalFixture ? "https://lightning-goats.com" : "https://addresses.example.com";
 const mintOrigin = "https://mint.example.com";
 const nostr = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
 const assets = process.env.CAS_WALLET_TEST_DIST;
@@ -117,7 +119,8 @@ function mockAutomaticInbox(verifyEvent) {
 }
 
 async function contextFor(browser, key = ownerSecret, recipient = false) {
-    const fallback = automaticInbox ? mockAutomaticInbox((await import("nostr-tools/pure")).verifyEvent) : undefined;
+    const fallback = automaticInbox && !realAutomaticInbox
+        ? mockAutomaticInbox((await import("nostr-tools/pure")).verifyEvent) : undefined;
     const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true,
         viewport: mobile ? {width:360,height:780} : {width:1280,height:900},
         isMobile:mobile, hasTouch:mobile});
@@ -141,6 +144,16 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
         }
         if (url.origin === casOrigin) {
             if (fallback && url.pathname.startsWith("/api/v1/inbox/automatic/")) return fallback(route,request,url);
+            if (realAutomaticInbox && request.method() === "POST") {
+                if (url.pathname === "/api/v1/inbox/automatic/session") automaticSessions++;
+                if (url.pathname === "/api/v1/inbox/automatic/poll") {
+                    automaticPolls++;
+                    // Snapshot the original export privately for replay assertions before
+                    // the automatic wallet can consume the fixture's proofs.
+                    if (!fallbackToken) return route.fulfill({json:{operations:[],next_before:null},
+                        headers:{"access-control-allow-origin":walletOrigin,"cache-control":"no-store"}});
+                }
+            }
             if (direct && !realDirectLookup && url.pathname === "/api/v1/direct-cashu/recipient") {
                 assert.equal(request.method(), "GET");
                 assert(!request.headers().authorization && !request.headers().cookie);
