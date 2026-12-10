@@ -6,7 +6,7 @@ import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} f
 import {resolveLightningAddress} from "./lightning-address.js";
 
 const node = id => document.getElementById(id);
-const controls = [...document.querySelectorAll("button")];
+const controls = [...document.querySelectorAll("button, select")];
 let session;
 let spendReview;
 let sendReview;
