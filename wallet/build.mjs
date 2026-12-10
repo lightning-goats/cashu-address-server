@@ -17,8 +17,12 @@ const config = {
     mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
     origin: fixture && !canonicalFixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
+    automaticInbox: process.env.WALLET_AUTOMATIC_INBOX === "yes",
     multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
 };
+if (config.automaticInbox && !config.casReceive) {
+    throw new Error("Automatic inbox requires the approved CAS wallet origin.");
+}
 if (process.env.WALLET_DELIVERY_RELAY) {
     const deliveryRelay = new URL(process.env.WALLET_DELIVERY_RELAY);
     const signer = process.env.WALLET_DELIVERY_SIGNER_PUBKEY ?? "";

@@ -1,6 +1,7 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {npubEncode} from "nostr-tools/nip19";
 import {startAutomaticClaims} from "./automatic-claims.js";
+import {startAutomaticInbox} from "./automatic-inbox.js";
 import {casClient, CasError} from "./cas.js";
 import {drawQr, readQr} from "./qr.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
@@ -25,6 +26,8 @@ let addressVersion;
 let nextPayment;
 let activityLimit = 10;
 let stopAutomaticClaims;
+let stopInboxSync;
+let inboxAccess;
 const notice = value => { node("status").textContent = value; };
 
 const views = [...document.querySelectorAll("[data-wallet-view]")];
@@ -74,7 +77,7 @@ async function loadRuntimeConfig(base) {
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         throw new Error();
     }
-    const {owner, relay, multipleAccounts, deliverySigner, directCashu} = await response.json();
+    const {owner, relay, multipleAccounts, deliverySigner, directCashu, automaticInbox} = await response.json();
     if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
         throw new Error();
     }
@@ -85,6 +88,7 @@ async function loadRuntimeConfig(base) {
     return {...base, owner, relay: url.href,
         multipleAccounts: base.multipleAccounts && multipleAccounts === true,
         directCashu: base.directCashu && directCashu === true && url.href === base.deliveryRelay,
+        automaticInbox: base.automaticInbox && automaticInbox === true,
         deliverySigner: url.href === base.deliveryRelay && typeof deliverySigner === "string"
             && /^[a-f0-9]{64}$/.test(deliverySigner) ? deliverySigner : undefined};
 }
@@ -104,18 +108,18 @@ if (baseConfig.directCashu) node("review-address").textContent = "Review payment
 
 function stopReceiving() {
     stopAutomaticClaims?.();
+    stopInboxSync?.();
     stopAutomaticClaims = undefined;
+    stopInboxSync = undefined;
     node("automatic-claim-status").hidden = true;
+    node("automatic-inbox-status").hidden = true;
 }
 
 function startReceiving() {
     stopReceiving();
-    if (!session || !(config.deliverySigner || config.directCashu)) return;
+    if (!session) return;
     const active = session;
-    const status = node("automatic-claim-status");
-    status.hidden = false;
-    status.textContent = "Connecting for automatic claims…";
-    stopAutomaticClaims = startAutomaticClaims(active, config, {
+    const callbacks = {
         canClaim: () => session === active && !busy,
         onChange: result => {
             if (session !== active || busy) return;
@@ -123,8 +127,24 @@ function startReceiving() {
             if (result.kind === "pending") notice("Import pending. The wallet will check it automatically.");
             void render().catch(() => notice("Reopen the wallet to refresh its balance."));
         },
-        onStatus: message => { if (session === active) status.textContent = message; },
-    });
+    };
+    if (config.deliverySigner || config.directCashu) {
+        const status = node("automatic-claim-status");
+        status.hidden = false;
+        status.textContent = "Connecting to the receipt relay…";
+        stopAutomaticClaims = startAutomaticClaims(active, config, {...callbacks,
+            onStatus: message => { if (session === active) status.textContent = message; },
+        });
+    }
+    if (config.automaticInbox) {
+        const inboxStatus = node("automatic-inbox-status");
+        inboxStatus.hidden = false;
+        inboxStatus.textContent = inboxAccess ? "Connecting to the signed inbox…"
+            : "Signed inbox sync is unavailable. You can still open your incoming payments.";
+        if (inboxAccess) stopInboxSync = startAutomaticInbox(active, config, inboxAccess, {...callbacks,
+            onStatus: message => { if (session === active) inboxStatus.textContent = message; },
+        });
+    }
 }
 
 window.addEventListener("pagehide", stopReceiving);
@@ -281,8 +301,20 @@ async function action(run) {
 class PublicError extends Error {}
 
 async function ensureOwner() {
-    try { await authorizeOwner(); }
-    catch { throw new PublicError("Approve the wallet with the configured NIP-07 owner to continue."); }
+    inboxAccess = undefined;
+    try {
+        if (config.automaticInbox && cas) {
+            try {
+                inboxAccess = await cas.openAutomaticInbox();
+                return;
+            } catch (error) {
+                if (!(error instanceof CasError) || ![0,404,429,502,503,504].includes(error.status)) throw error;
+            }
+        }
+        await authorizeOwner();
+    } catch {
+        throw new PublicError("Approve the wallet with the configured NIP-07 owner to continue.");
+    }
 }
 
 function takePassphrase() {
@@ -305,6 +337,7 @@ node("select-owner").onclick = () => action(async () => {
     catch { throw new PublicError("The signer did not share an account. Approve the account request and try again."); }
     if (!/^[a-f0-9]{64}$/.test(owner)) throw new PublicError("The signer returned an invalid Nostr public key.");
     stopReceiving();
+    inboxAccess = undefined;
     session = undefined;
     config = {...baseConfig, owner};
     cas = config.casReceive ? casClient(config) : undefined;
@@ -467,6 +500,7 @@ node("restore-button").onclick = () => action(async () => {
 
 node("lock").onclick = () => action(async () => {
     stopReceiving();
+    inboxAccess = undefined;
     session = undefined;
     await render();
     notice("Wallet locked.");

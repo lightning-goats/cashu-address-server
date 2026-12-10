@@ -7,6 +7,7 @@ const paths = {
     directCashu: ["/api/v1/account/direct-cashu/challenge", "/api/v1/account/direct-cashu"],
     list: ["/api/v1/inbox/challenge", "/api/v1/inbox"],
     export: ["/api/v1/inbox/challenge", "/api/v1/inbox/export"],
+    automatic: ["/api/v1/inbox/automatic/challenge", "/api/v1/inbox/automatic/session"],
 };
 
 export class CasError extends Error {
@@ -17,7 +18,7 @@ export class CasError extends Error {
 }
 
 export function casClient({cas, owner}) {
-    async function post(target, body, authorization) {
+    async function post(target, body, authorization, signal) {
         const headers = {"Content-Type": "application/json"};
         if (authorization) headers.Authorization = authorization;
         let response;
@@ -25,10 +26,10 @@ export function casClient({cas, owner}) {
             response = await fetch(target, {
                 method: "POST", headers, body, credentials: "omit",
                 cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
-                signal: AbortSignal.timeout(15000),
+                signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
             });
         } catch {
-            throw new CasError("The address service is unavailable. Check the latest status before retrying.");
+            throw new CasError("The address service is unavailable. Check the latest status before retrying.", 0);
         }
         if (!response.ok) {
             const messages = {
@@ -83,7 +84,23 @@ export function casClient({cas, owner}) {
         return post(url.href, body, "Nostr " + btoa(JSON.stringify(signedEvent)));
     }
 
+    async function openAutomaticInbox() {
+        const session = await signed("automatic", {});
+        if (typeof session?.token !== "string" || !/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{43})$/.test(session.token)
+            || !Number.isSafeInteger(session.expires_in) || session.expires_in < 1 || session.expires_in > 28800) {
+            throw new CasError("The address service returned an invalid receipt session.");
+        }
+        const send = (path, payload, signal) => post(cas + "/api/v1/inbox/automatic/" + path,
+            JSON.stringify(payload), "Bearer " + session.token, signal);
+        return {
+            expires: Date.now() + session.expires_in * 1000,
+            poll: (before, signal) => send("poll", before ? {before} : {}, signal),
+            export: (operation, signal) => send("export", {operation}, signal),
+        };
+    }
+
     return {
+        openAutomaticInbox,
         settings: () => signed("settings", {}),
         preview: request => post(cas + "/api/v1/account/preview", JSON.stringify({wallet_request: request})),
         register: request => signed("register", {
