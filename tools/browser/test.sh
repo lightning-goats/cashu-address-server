@@ -30,11 +30,11 @@ binary="$target/debug/cashu-address-server"
 "$pg_bin/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
     -o "-c listen_addresses='' -c unix_socket_directories='$root'" -w start >/dev/null
 
-read -r port wallet_port other_port < <(python3 - <<'PY'
+read -r port wallet_port other_port landing_port < <(python3 - <<'PY'
 import socket
 from contextlib import ExitStack
 with ExitStack() as stack:
-    listeners = [stack.enter_context(socket.socket()) for _ in range(3)]
+    listeners = [stack.enter_context(socket.socket()) for _ in range(4)]
     for listener in listeners:
         listener.bind(("127.0.0.1", 0))
     print(*(listener.getsockname()[1] for listener in listeners))
@@ -56,6 +56,7 @@ export CAS_DB_SOCKET="$root" CAS_DB_USER=cas_test CAS_DB_NAME=postgres \
     CAS_INBOX_ENDPOINT="$root/sockets/inbox.sock"
 if [[ "${CAS_TEST_WALLET_BROWSER:-no}" == yes ]]; then
     export CAS_WALLET_API_ORIGIN="https://localhost:$wallet_port" CAS_TEST_OTHER_ORIGIN="https://localhost:$other_port"
+    export CAS_BROWSER_LANDING_ORIGIN="https://localhost:$landing_port"
 fi
 "$binary" migrate
 psql -h "$root" -U cas_test -d postgres -v ON_ERROR_STOP=1 -f "$project/deploy/native/create-db.sql" >/dev/null
@@ -95,6 +96,17 @@ http {
         ssl_certificate_key $root/tls.key;
         default_type text/html;
         return 200 '<!doctype html><title>Disposable browser origin</title>';
+    }
+    server {
+        listen 127.0.0.1:$landing_port ssl;
+        server_name localhost;
+        ssl_certificate $root/tls.crt;
+        ssl_certificate_key $root/tls.key;
+        location = / { proxy_pass http://cas_fixture/cas; }
+        location /cas/assets/ { proxy_pass http://cas_fixture; }
+        location = /cas/setup { return 302 $CAS_ORIGIN/cas/setup; }
+        location = /cas/inbox { return 302 $CAS_ORIGIN/cas/inbox; }
+        location / { return 404; }
     }
 }
 NGINX

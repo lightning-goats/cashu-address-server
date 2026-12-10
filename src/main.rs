@@ -237,6 +237,8 @@ async fn serve() -> Result<(), &'static str> {
     router = router.merge(site::appearance_router(
         env::var("CAS_SITE_BRAND").ok().as_deref(),
         env::var("CAS_BROWSER_WALLET_ORIGIN").ok().as_deref(),
+        env::var("CAS_BROWSER_LANDING_ORIGIN").ok().as_deref(),
+        env::var("CAS_ORIGIN").ok().as_deref(),
     )?);
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
         router = router.merge(profile_relay::edge_router(

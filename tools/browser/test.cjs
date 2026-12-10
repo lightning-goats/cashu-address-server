@@ -27,6 +27,17 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         const pageErrors = [];
         page.on("pageerror", (error) => pageErrors.push(error.message));
 
+        if (process.env.CAS_BROWSER_LANDING_ORIGIN) {
+            const landing = await context.newPage();
+            await landing.goto(process.env.CAS_BROWSER_LANDING_ORIGIN);
+            await landing.getByRole("heading", {name:"Receive sats at your Lightning address"}).waitFor();
+            await landing.getByText("Address setup and your signed inbox open on", {exact:false}).waitFor();
+            assert.equal(await landing.getByRole("link", {name:"Set up my address"}).getAttribute("href"), origin + "/cas/setup");
+            assert.equal(await landing.getByRole("link", {name:"Open payment inbox"}).getAttribute("href"), origin + "/cas/inbox");
+            assert.equal((await context.request.post(process.env.CAS_BROWSER_LANDING_ORIGIN + "/api/v1/account/challenge")).status(),404);
+            await landing.close();
+        }
+
         const walletOrigin = process.env.CAS_WALLET_API_ORIGIN;
         if (walletOrigin && process.env.CAS_TEST_OTHER_ORIGIN) {
             const crossOrigin = await context.newPage();

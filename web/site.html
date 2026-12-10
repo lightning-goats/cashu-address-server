@@ -12,13 +12,13 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
-    <a class="brand" href="/cas">
+    <a id="landing-link" class="brand" href="/cas">
       <img id="brand-logo" alt="" width="34" height="34" hidden>
       <span id="brand-name">Cashu Address</span>
     </a>
     <nav aria-label="Main">
-      <a href="/cas/setup">Set up</a>
-      <a href="/cas/inbox">Inbox</a>
+      <a href="/cas/setup" class="address-service-link">Set up</a>
+      <a href="/cas/inbox" class="address-service-link">Inbox</a>
       <a class="wallet-link" hidden>Wallet</a>
       <a id="member-nav" href="/cas/member" hidden>Membership</a>
       <a id="organization-nav" href="/cas/organization" hidden>Organization</a>
@@ -29,7 +29,8 @@
       <div class="hero">
         <h1>Receive sats at your Lightning address</h1>
         <p class="lead">Share one address for repeat payments. Your wallet uses its own spending key to claim the ecash, even if it was offline when the payment arrived.</p>
-        <div class="actions"><a class="button primary" href="/cas/setup">Set up my address</a><a class="button" href="/cas/inbox">Open payment inbox</a></div>
+        <div class="actions"><a class="button primary address-service-link" href="/cas/setup">Set up my address</a><a class="button address-service-link" href="/cas/inbox">Open payment inbox</a></div>
+        <p id="address-site-note" class="muted" hidden></p>
       </div>
       <section class="callout">
         <h2>What you’ll need</h2>
