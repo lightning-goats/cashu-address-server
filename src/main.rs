@@ -247,8 +247,9 @@ async fn serve() -> Result<(), &'static str> {
         )?);
     }
     if let Some(path) = env::var_os("CAS_CLAIMANT_UPSTREAM") {
-        let routes = lnurl::edge_router(std::path::Path::new(&path))
-            .map_err(|_| "invalid claimant upstream")?;
+        let routes =
+            lnurl::edge_router_with_wallet(std::path::Path::new(&path), wallet_browser.as_ref())
+                .map_err(|_| "invalid claimant upstream")?;
         router = router.merge(routes);
     }
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {

@@ -488,6 +488,13 @@ fn response<T: Serialize>(value: Result<T, LnurlError>) -> Response {
 /// Edge-side forwarding over one operator-selected Unix socket. Only the two
 /// LNURL paths are exposed, and the request target's query remains encoded.
 pub fn edge_router(socket: &std::path::Path) -> Result<Router, LnurlError> {
+    edge_router_with_wallet(socket, None)
+}
+
+pub fn edge_router_with_wallet(
+    socket: &std::path::Path,
+    wallet: Option<&crate::wallet_browser::WalletBrowser>,
+) -> Result<Router, LnurlError> {
     if !socket.is_absolute() {
         return Err(LnurlError::Terms);
     }
@@ -500,13 +507,17 @@ pub fn edge_router(socket: &std::path::Path) -> Result<Router, LnurlError> {
         .timeout(std::time::Duration::from_secs(26))
         .build()
         .map_err(|_| LnurlError::Unavailable)?;
-    Ok(Router::new()
+    let routes = Router::new()
         .route("/.well-known/lnurlp/{name}", get(edge_discovery))
         .route(
             "/lnurlp/{name}/callback",
             get(edge_callback).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
         )
-        .with_state(client))
+        .with_state(client);
+    Ok(match wallet {
+        Some(wallet) => wallet.allow_lnurl(routes),
+        None => routes,
+    })
 }
 
 async fn edge_discovery(
