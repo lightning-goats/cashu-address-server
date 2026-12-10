@@ -41,7 +41,14 @@ fi
 
 cd "$project/wallet"
 owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
+delivery_relay=
+delivery_signer=
+if [[ "${CAS_WALLET_TEST_AUTOMATIC:-no}" == yes ]]; then
+    delivery_relay=wss://relay.example.com
+    delivery_signer=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(33)))')
+fi
 WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_RECEIVE_RELAY=wss://relay.example.com \
+    WALLET_DELIVERY_RELAY="$delivery_relay" WALLET_DELIVERY_SIGNER_PUBKEY="$delivery_signer" \
     WALLET_MULTIPLE_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
 env -i PATH="$PATH" \
@@ -51,6 +58,7 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_DIST="$project/wallet/dist-fixture" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
+    CAS_WALLET_TEST_AUTOMATIC="${CAS_WALLET_TEST_AUTOMATIC:-no}" \
     CAS_WALLET_TEST_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     CAS_WALLET_TEST_SCREENSHOTS="${CAS_WALLET_TEST_SCREENSHOTS:-}" \
     CAS_WALLET_TEST_MOBILE="${CAS_WALLET_TEST_MOBILE:-no}" \

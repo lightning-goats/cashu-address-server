@@ -18,6 +18,18 @@ const config = {
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
     multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
 };
+if (process.env.WALLET_DELIVERY_RELAY) {
+    const deliveryRelay = new URL(process.env.WALLET_DELIVERY_RELAY);
+    const signer = process.env.WALLET_DELIVERY_SIGNER_PUBKEY ?? "";
+    if (deliveryRelay.protocol !== "wss:" || !deliveryRelay.hostname
+        || deliveryRelay.username || deliveryRelay.password || deliveryRelay.port
+        || deliveryRelay.search || deliveryRelay.hash
+        || (!runtime && (deliveryRelay.href !== relay.href || !/^[a-f0-9]{64}$/.test(signer)))) {
+        throw new Error("Set the approved delivery relay and its CAS signing public key.");
+    }
+    config.deliveryRelay = deliveryRelay.href;
+    if (!runtime) config.deliverySigner = signer;
+}
 const addressOrigins = (process.env.WALLET_LIGHTNING_ADDRESS_ORIGINS ??
     (fixture ? "https://tip.example.com" : config.cas)).split(/\s+/).filter(Boolean);
 config.addressOrigins = [...new Set(addressOrigins.map(value => {
@@ -31,6 +43,7 @@ config.addressOrigins = [...new Set(addressOrigins.map(value => {
 const connections = [...new Set([
     ...(runtime ? ["'self'"] : []),
     config.mint, ...(config.casReceive ? [config.cas] : []), ...config.addressOrigins,
+    ...(config.deliveryRelay ? [new URL(config.deliveryRelay).origin] : []),
 ])];
 const out = fixture ? "dist-fixture" : "dist";
 await mkdir(out, {recursive: true});

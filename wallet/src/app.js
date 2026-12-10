@@ -1,5 +1,6 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {npubEncode} from "nostr-tools/nip19";
+import {startAutomaticClaims} from "./automatic-claims.js";
 import {casClient, CasError} from "./cas.js";
 import {drawQr, readQr} from "./qr.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
@@ -19,6 +20,7 @@ let enrollmentRequest;
 let address;
 let nextPayment;
 let activityLimit = 10;
+let stopAutomaticClaims;
 const notice = value => { node("status").textContent = value; };
 
 async function loadRuntimeConfig(base) {
@@ -29,7 +31,7 @@ async function loadRuntimeConfig(base) {
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         throw new Error();
     }
-    const {owner, relay, multipleAccounts} = await response.json();
+    const {owner, relay, multipleAccounts, deliverySigner} = await response.json();
     if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
         throw new Error();
     }
@@ -38,7 +40,9 @@ async function loadRuntimeConfig(base) {
         throw new Error();
     }
     return {...base, owner, relay: url.href,
-        multipleAccounts: base.multipleAccounts && multipleAccounts === true};
+        multipleAccounts: base.multipleAccounts && multipleAccounts === true,
+        deliverySigner: url.href === base.deliveryRelay && typeof deliverySigner === "string"
+            && /^[a-f0-9]{64}$/.test(deliverySigner) ? deliverySigner : undefined};
 }
 
 const baseConfig = __WALLET_RUNTIME_CONFIG__
@@ -52,6 +56,33 @@ let config = baseConfig.multipleAccounts ? {...baseConfig, owner: undefined} : b
 let cas = config.casReceive ? casClient(config) : undefined;
 node("wallet-account").hidden = false;
 node("select-owner").hidden = !baseConfig.multipleAccounts;
+
+function stopReceiving() {
+    stopAutomaticClaims?.();
+    stopAutomaticClaims = undefined;
+    node("automatic-claim-status").hidden = true;
+}
+
+function startReceiving() {
+    stopReceiving();
+    if (!session || !config.deliverySigner) return;
+    const active = session;
+    const status = node("automatic-claim-status");
+    status.hidden = false;
+    status.textContent = "Connecting for automatic claims…";
+    stopAutomaticClaims = startAutomaticClaims(active, config, {
+        canClaim: () => session === active && !busy,
+        onChange: result => {
+            if (session !== active || busy) return;
+            if (result.kind === "credited") notice(`Automatically credited ${result.sats} sats.`);
+            void render().catch(() => notice("Reopen the wallet to refresh its balance."));
+        },
+        onStatus: message => { if (session === active) status.textContent = message; },
+    });
+}
+
+window.addEventListener("pagehide", stopReceiving);
+window.addEventListener("pageshow", event => { if (event.persisted) startReceiving(); });
 
 async function authorizeOwner() {
     if (location.origin !== config.origin || !window.isSecureContext) throw new Error("Open the approved wallet origin.");
@@ -208,6 +239,7 @@ node("select-owner").onclick = () => action(async () => {
     try { owner = await signer.getPublicKey(); }
     catch { throw new PublicError("The signer did not share an account. Approve the account request and try again."); }
     if (!/^[a-f0-9]{64}$/.test(owner)) throw new PublicError("The signer returned an invalid Nostr public key.");
+    stopReceiving();
     session = undefined;
     config = {...baseConfig, owner};
     cas = config.casReceive ? casClient(config) : undefined;
@@ -337,6 +369,7 @@ node("access").onsubmit = event => {
         } catch { throw new PublicError("The wallet could not be opened. Check the passphrase and browser storage."); }
         await render();
         notice(exists ? "Wallet unlocked." : "Wallet created. Download an encrypted backup.");
+        startReceiving();
     });
 };
 
@@ -350,9 +383,11 @@ node("restore-button").onclick = () => action(async () => {
     catch { throw new PublicError("Backup could not be restored. Use the correct owner, passphrase and an empty wallet profile."); }
     await render();
     notice("Backup restored. Resolve any pending operation and check the restored proofs.");
+    startReceiving();
 });
 
 node("lock").onclick = () => action(async () => {
+    stopReceiving();
     session = undefined;
     await render();
     notice("Wallet locked.");

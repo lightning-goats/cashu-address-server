@@ -176,8 +176,9 @@ async function commitOutputs(session, box, state, wallet, proofs) {
     return {kind: "credited", sats: state.pending.amount};
 }
 
-export function importToken(session, config, encoded, receipt = false) {
+export function importToken(session, config, encoded, receipt = false, automaticSignal) {
     return withWalletWriter(async () => {
+        automaticSignal?.throwIfAborted();
         const {box, state} = await session.read();
         requireReconciled(state);
         if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
@@ -196,7 +197,8 @@ export function importToken(session, config, encoded, receipt = false) {
         }
         const preview = await wallet.prepareSwapToReceive(token, {requireDleq: true});
         if (locked) preview.inputs = wallet.signP2PKProofs(preview.inputs, state.spending, preview.keepOutputs);
-        const pending = {...freeze(preview, ids), receipt};
+        automaticSignal?.throwIfAborted();
+        const pending = {...freeze(preview, ids), receipt, ...(automaticSignal && {automatic: true})};
         const next = {...state, pending};
         const saved = await session.commit(box, next);
         return submitPending(session, saved, next, wallet);
@@ -214,10 +216,12 @@ async function submitPending(session, box, state, wallet) {
     }
 }
 
-export function recoverPending(session, config) {
+export function recoverPending(session, config, automaticSignal) {
     return withWalletWriter(async () => {
+        automaticSignal?.throwIfAborted();
         const {box, state} = await session.read();
         if (!state.pending || state.pending.kind) return {kind: "empty"};
+        if (automaticSignal && !state.pending.automatic) return {kind: "empty"};
         const wallet = await openMint(config.mint);
         const plan = thaw(state.pending);
         const inputs = await wallet.checkProofsStates(plan.inputs);
@@ -225,6 +229,7 @@ export function recoverPending(session, config) {
         const response = await wallet.mint.restore({outputs: plan.keepOutputs.map(output => output.blindedMessage)});
         if (response.outputs.length !== response.signatures.length) return {kind: "pending"};
         if (response.outputs.length === 0 && all(inputs, "UNSPENT", plan.inputs.length)) {
+            automaticSignal?.throwIfAborted();
             return submitPending(session, box, state, wallet);
         }
         if (!all(inputs, "SPENT", plan.inputs.length) || response.outputs.length !== expected.size) {

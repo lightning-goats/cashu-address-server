@@ -1,5 +1,26 @@
 # Lightning Goats Cashu wallet
 
+### Automatic Lightning claims
+
+To rehearse encrypted delivery, build the wallet with `WALLET_DELIVERY_RELAY`
+equal to the relay used in the wallet's receive request. Set
+`WALLET_DELIVERY_SIGNER_PUBKEY` for a build-time fixture, or set the public
+`deliverySigner` in the same-origin wallet runtime configuration for an approved
+deployment. The build's policy permits connections only to that relay origin.
+Without an approved signer and a matching relay, the wallet continues to use
+the signed inbox.
+
+The unlocked wallet listens for CAS-signed encrypted deliveries, verifies the
+receiving request and mint, and claims the locked proofs. Reopening the
+wallet checks the relay's recent history and reconciles saved automatic
+claims. Locking closes the connection. Unavailable, older, or unsupported
+deliveries can still be claimed via the signed inbox. The browser uses its
+existing encrypted vault and shared writer lock to prevent duplicate credit.
+
+Use `CAS_WALLET_TEST_AUTOMATIC=yes` with the disposable wallet acceptance
+runner to exercise automatic receipt and replay. Live rollout requires the
+separate delivery worker, signer and relay approval.
+
 The wallet creates independent spending and receive-transport keys in the
 browser. The NIP-07 extension authorizes the account when creating,
 restoring or unlocking a vault. CAS separately controls who can register an

@@ -24,6 +24,7 @@ let unspentOutputs = false;
 let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
+const automatic = process.env.CAS_WALLET_TEST_AUTOMATIC === "yes";
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
 const mobile = process.env.CAS_WALLET_TEST_MOBILE === "yes";
 const screenshots = process.env.CAS_WALLET_TEST_SCREENSHOTS;
@@ -208,6 +209,45 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
         return route.abort();
     });
     return context;
+}
+
+async function interceptDelivery(context) {
+    const clients = new Map();
+    await context.routeWebSocket("wss://relay.example.com/", route => {
+        route.onMessage(message => {
+            const [kind, id, filter] = JSON.parse(message);
+            assert.equal(kind, "REQ");
+            assert.deepEqual(filter.kinds, [1059]);
+            assert.equal(filter["#p"].length, 1);
+            clients.set(route, id);
+            route.send(JSON.stringify(["EOSE", id]));
+        });
+        route.onClose(() => clients.delete(route));
+    });
+    return events => {
+        assert(clients.size > 0, "Wallet did not subscribe to the fixture relay");
+        for (const [route, id] of clients) {
+            for (const event of events) route.send(JSON.stringify(["EVENT", id, event]));
+        }
+    };
+}
+
+async function fixtureGifts(request, token) {
+    const {PaymentRequest, getDecodedToken} = await import("@cashu/cashu-ts");
+    const {decode} = await import("nostr-tools/nip19");
+    const {wrapEvent} = await import("nostr-tools/nip59");
+    const parsed = PaymentRequest.fromEncodedRequest(request);
+    const recipient = decode(parsed.transport[0].target).data.pubkey;
+    const payload = {...getDecodedToken(token), id:parsed.id};
+    const make = (key, body) => wrapEvent({
+        kind:14, created_at:Math.floor(Date.now()/1000), tags:[["p",recipient]],
+        content:JSON.stringify(body),
+    }, new Uint8Array(32).fill(key), recipient);
+    return {
+        invalid:[make(34,payload), make(33,{...payload,id:"wrong request"})],
+        first:make(33,payload),
+        replay:make(33,payload),
+    };
 }
 
 async function openWallet(page, existing) {
@@ -513,6 +553,7 @@ async function sendInBrowser(browser, context, wallet) {
         }
 
         const context = await contextFor(browser);
+        const sendGift = automatic ? await interceptDelivery(context) : undefined;
         const wallet = await context.newPage();
         await openWallet(wallet,false);
         await screenshot(wallet,"opening");
@@ -566,7 +607,8 @@ async function sendInBrowser(browser, context, wallet) {
         fs.closeSync(fs.openSync(root+"/invoice-ready","wx",0o600));
         await waitForFile("issuance-ready");
         let token;
-        if (integratedReceive) {
+        let gifts;
+        if (integratedReceive && !automatic) {
             await wallet.getByRole("button",{name:"Load Lightning payments"}).click();
             await wallet.getByText("Ecash issued",{exact:false}).waitFor();
             const exported = wallet.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export" && response.request().method()==="POST");
@@ -584,7 +626,15 @@ async function sendInBrowser(browser, context, wallet) {
             assert.equal((await exported).status(),200);
             await cas.locator("#export-token").waitFor();
             token = await cas.locator("#export-token").inputValue();
-            await paste(wallet,token);
+            if (automatic) {
+                gifts = await fixtureGifts(request,token);
+                await wallet.getByText("Automatic claiming is connected.").waitFor();
+                sendGift(gifts.invalid);
+                assert.equal(swapRequests,0);
+                sendGift([gifts.first,gifts.first]);
+            } else {
+                await paste(wallet,token);
+            }
         }
         assert.match(token,/^cashu[AB]/);
         assert.equal(signedExports,1);
@@ -595,8 +645,16 @@ async function sendInBrowser(browser, context, wallet) {
         assert.equal(await wallet.locator("#balance").textContent(),"0");
         await openWallet(wallet,true);
         const secondTab = await context.newPage();
-        await openWallet(secondTab,true);
-        await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Recover pending import"}).click()));
+        if (automatic) {
+            await wallet.waitForFunction(()=>document.querySelector("#balance").textContent==="14");
+            await openWallet(secondTab,true);
+            await secondTab.getByText("Automatic claiming is connected.").waitFor();
+            sendGift([gifts.first,gifts.replay]);
+            assert.equal(await wallet.locator("#activity-list li").count(),1);
+        } else {
+            await openWallet(secondTab,true);
+            await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Recover pending import"}).click()));
+        }
         await Promise.all([wallet,secondTab].map(page=>page.waitForFunction(()=>document.querySelector("#balance").textContent==="14")));
         assert(spentOriginals && unspentOutputs && restores === (fault === "after" ? 1 : 0));
         assert.equal(acceptedSwaps,1);
