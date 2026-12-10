@@ -58,6 +58,12 @@ sends only JSON and the NIP-98 Authorization header. Use omitted cookie
 credentials, no-store, no-referrer and redirect rejection. Keep private
 responses out of caches and vary cross-origin responses on Origin.
 
+The same wallet origin can read the two public LNURL-pay paths already
+forwarded to the claimant. This permission is GET-only and requires no
+authorization header or cookies. It does not change admission, amount limits or
+legacy Lightning Address handling at the ingress. Use an explicit list of
+supported HTTPS discovery and callback origins for outgoing wallet lookup.
+
 Keep the challenge's existing server-side checks. Before invoking the signer,
 the wallet verifies that the challenge URL has the configured CAS origin, the
 exact action path, and the expected one-use query. The signature covers the
