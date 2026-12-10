@@ -1,6 +1,8 @@
 from contextlib import ExitStack
 from pathlib import Path
 import os
+import json
+from hashlib import sha256
 import sqlite3
 import subprocess
 import sys
@@ -17,8 +19,16 @@ runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault else 
 with ExitStack() as stack:
     adapter, mint = stack.enter_context(fixture(support, binary, 0, issuer_runtime=runtime, wallet_spend=bool(melt_fault)))
     if melt_fault:
-        adapter.reserve.destination = invoice(8, memo="disposable browser spend")
+        metadata = json.dumps([["text/plain","Disposable browser recipient"]], separators=(",",":"))
+        digest = sha256(metadata.encode()).hexdigest()
+        adapter.reserve.destination = invoice(8, digest=digest)
         (root / "spend-invoice").write_text(adapter.reserve.destination[0])
+        (root / "address-fixture.json").write_text(json.dumps({
+            "metadata": metadata,
+            "invoice": adapter.reserve.destination[0],
+            "wrong_amount": invoice(9, digest=digest)[0],
+            "wrong_metadata": invoice(8, digest="cd" * 32)[0],
+        }))
     edge = adapter.root / "edge.sock"
     spawn = subprocess.Popen
 
