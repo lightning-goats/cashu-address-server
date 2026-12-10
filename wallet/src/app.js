@@ -2,12 +2,38 @@ import {verifyEvent} from "nostr-tools/pure";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
 import {balance, importToken, newWallet, receiveRequest, recoverPending} from "./wallet.js";
 
-const config = __WALLET_CONFIG__;
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button")];
 let session;
 let busy = false;
 const notice = value => { node("status").textContent = value; };
+
+async function loadRuntimeConfig(base) {
+    if (location.origin !== base.origin || !window.isSecureContext) throw new Error();
+    const response = await fetch("/wallet-config.json", {
+        cache: "no-store", mode: "same-origin", redirect: "error",
+    });
+    if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
+        throw new Error();
+    }
+    const {owner, relay} = await response.json();
+    if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
+        throw new Error();
+    }
+    const url = new URL(relay);
+    if (url.protocol !== "wss:" || !url.hostname || url.username || url.password || url.hash || url.search || url.port) {
+        throw new Error();
+    }
+    return {...base, owner, relay: url.href};
+}
+
+const config = __WALLET_RUNTIME_CONFIG__
+    ? await loadRuntimeConfig(__WALLET_CONFIG__).catch(() => null)
+    : __WALLET_CONFIG__;
+if (!config) {
+    notice("The wallet configuration is unavailable. Contact the operator.");
+    throw new Error("Wallet configuration unavailable");
+}
 
 async function authorizeOwner() {
     if (location.origin !== config.origin || !window.isSecureContext) throw new Error("Open the approved wallet origin.");
