@@ -3,6 +3,7 @@ import {copyFile, mkdir, writeFile} from "node:fs/promises";
 
 const fixture = process.env.WALLET_FIXTURE === "yes";
 const runtime = process.env.WALLET_RUNTIME_CONFIG === "yes";
+const canonicalFixture = fixture && process.env.WALLET_FIXTURE_CANONICAL === "yes";
 if (fixture && runtime) throw new Error("Fixture builds use disposable build-time configuration.");
 const owner = process.env.WALLET_OWNER_PUBKEY ?? "";
 const relay = new URL(runtime ? "invalid:" : process.env.WALLET_RECEIVE_RELAY ?? "invalid:");
@@ -12,9 +13,9 @@ if (!runtime && (!/^[a-f0-9]{64}$/.test(owner) || relay.protocol !== "wss:" || !
 }
 const config = {
     ...(runtime ? {} : {owner, relay: relay.href}),
-    cas: fixture ? "https://addresses.example.com" : "https://lightning-goats.com",
+    cas: fixture && !canonicalFixture ? "https://addresses.example.com" : "https://lightning-goats.com",
     mint: fixture ? "https://mint.example.com" : "https://mint.lightning-goats.com",
-    origin: fixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
+    origin: fixture && !canonicalFixture ? "https://wallet.fixture.test" : "https://wallet.lightning-goats.com",
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
     multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
 };

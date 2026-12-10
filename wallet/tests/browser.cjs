@@ -8,8 +8,9 @@ const {randomBytes} = require("node:crypto");
 const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
 const qrcode = require("../../web/vendor/qrcode.js");
 const [root, edge, mintUpstream] = process.argv.slice(2);
-const walletOrigin = "https://wallet.fixture.test";
-const casOrigin = "https://addresses.example.com";
+const realDirectLookup = process.env.CAS_WALLET_TEST_DIRECT_REAL === "yes";
+const walletOrigin = realDirectLookup ? "https://wallet.lightning-goats.com" : "https://wallet.fixture.test";
+const casOrigin = realDirectLookup ? "https://lightning-goats.com" : "https://addresses.example.com";
 const mintOrigin = "https://mint.example.com";
 const nostr = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
 const assets = process.env.CAS_WALLET_TEST_DIST;
@@ -26,9 +27,9 @@ const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 const automatic = process.env.CAS_WALLET_TEST_AUTOMATIC === "yes";
 const direct = process.env.CAS_WALLET_TEST_DIRECT === "yes";
-const realDirectLookup = process.env.CAS_WALLET_TEST_DIRECT_REAL === "yes";
 let directLookup;
 let recipientSwaps = 0;
+let fixedDirectReady = false;
 const multipleAccounts = process.env.CAS_WALLET_TEST_ACCOUNTS === "yes";
 const mobile = process.env.CAS_WALLET_TEST_MOBILE === "yes";
 const screenshots = process.env.CAS_WALLET_TEST_SCREENSHOTS;
@@ -55,7 +56,9 @@ let rejectSameMint = false;
 
 const edgeRequest = (request) => new Promise((resolve, reject) => {
     const url = new URL(request.url());
-    const req = http.request({socketPath: edge, path: url.pathname + url.search,
+    const fixed = realDirectLookup && fixedDirectReady &&
+        (url.pathname.startsWith("/api/v1/account/") || url.pathname.startsWith("/api/v1/direct-cashu/"));
+    const req = http.request({socketPath: fixed ? root + "/fixed-direct.sock" : edge, path: url.pathname + url.search,
         method: request.method(), headers: request.headers()}, response => {
         const chunks = [];
         response.on("data", chunk => chunks.push(chunk));
@@ -630,6 +633,9 @@ async function directInBrowser(browser, relay, sender) {
     let address;
     let request;
     if (realDirectLookup) {
+        fs.closeSync(fs.openSync(root+"/fixed-direct-requested","wx",0o600));
+        await waitForFile("fixed-direct-ready");
+        fixedDirectReady = true;
         await receiver.getByRole("button",{name:"Load Lightning address"}).click();
         await receiver.locator("#wallet-fingerprint").waitFor();
         await receiver.getByRole("button",{name:"Confirm and sign"}).click();
@@ -772,7 +778,7 @@ async function directInBrowser(browser, relay, sender) {
             await cas.goto(casOrigin+"/cas");
             await openWallet(wallet,true);
             await wallet.getByRole("button",{name:"Load Lightning address"}).click();
-            await wallet.getByText(alias + "@addresses.example.com",{exact:true}).waitFor();
+            await wallet.getByText(alias + "@" + new URL(casOrigin).hostname,{exact:true}).waitFor();
         } else {
             await cas.goto(casOrigin+"/cas/setup");
             await cas.locator("#wallet-request").fill(request);

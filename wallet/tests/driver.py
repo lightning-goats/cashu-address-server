@@ -17,6 +17,10 @@ pg = Path("/usr/lib/postgresql/18/bin")
 melt_fault = os.environ.get("CAS_WALLET_TEST_MELT_FAULT")
 expiry_test = os.environ.get("CAS_WALLET_TEST_EXPIRY") == "yes"
 direct = os.environ.get("CAS_WALLET_TEST_DIRECT") == "yes"
+real_direct = os.environ.get("CAS_WALLET_TEST_DIRECT_REAL") == "yes"
+assert not real_direct or (direct and os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes")
+cas_origin = "https://lightning-goats.com" if real_direct else "https://addresses.example.com"
+wallet_origin = "https://wallet.lightning-goats.com" if real_direct else "https://wallet.fixture.test"
 runtime = Path(os.environ["CAS_WALLET_TEST_ISSUER_RUNTIME"]) if melt_fault or direct else None
 with ExitStack() as stack:
     if expiry_test:
@@ -36,6 +40,7 @@ with ExitStack() as stack:
         }))
     edge = adapter.root / "edge.sock"
     spawn = subprocess.Popen
+    edge_env = {}
 
     def start_with_fixture_inbox(args, *pos, **kwargs):
         if isinstance(args, list) and args == [binary, "inbox"]:
@@ -43,15 +48,14 @@ with ExitStack() as stack:
             kwargs["env"] = {**kwargs["env"], "CAS_FIXTURE_MINT_HTTP": mint["wallet_upstream"]}
         if args == [binary, "serve"]:
             if os.environ.get("CAS_WALLET_TEST_RECEIVE") == "yes":
-                kwargs["env"] = {**kwargs["env"], "CAS_WALLET_API_ORIGIN": "https://wallet.fixture.test"}
-            if os.environ.get("CAS_WALLET_TEST_DIRECT_REAL") == "yes":
-                assert direct
-                kwargs["env"] = {**kwargs["env"], "CAS_DIRECT_CASHU_ENABLED": "yes"}
+                kwargs["env"] = {**kwargs["env"], "CAS_WALLET_API_ORIGIN": wallet_origin}
+            if real_direct:
+                edge_env.update(kwargs["env"])
         return spawn(args, *pos, **kwargs)
 
     with patch("subprocess.Popen", side_effect=start_with_fixture_inbox):
         processes = start_cas(stack, binary, pg, adapter, mint,
-                             edge, "https://addresses.example.com", "https://mint.example.com",
+                             edge, cas_origin, "https://mint.example.com",
                              "wss://relay.example.com", None, True)
     child = subprocess.Popen(["node", Path(__file__).with_name("browser.cjs"), root, edge, mint["wallet_upstream"]])
     stack.callback(stop_process, child)
@@ -76,6 +80,18 @@ with ExitStack() as stack:
         assert adapter.reserve.pay_attempts == 1
         adapter.reserve.complete_sends = True
         (root / "melt-ready").touch(exist_ok=False)
+    if real_direct:
+        wait_for((root / "fixed-direct-requested").is_file, processes, "sender funded before fixed-alias verification", 90)
+        fixed_edge = root / "fixed-direct.sock"
+        log = stack.enter_context((root / "fixed-direct.log").open("ab"))
+        server = spawn([binary, "serve"], env={**edge_env, "CAS_DIRECT_CASHU_ENABLED": "yes",
+            "CAS_FIXED_FREE_OWNER": os.environ["CAS_WALLET_TEST_RECIPIENT"],
+            "CAS_FIXED_FREE_ALIAS": "recipient",
+            "CAS_EDGE_ENDPOINT": str(fixed_edge)}, stdout=log, stderr=log)
+        stack.callback(stop_process, server)
+        processes["fixed-direct"] = server
+        wait_for(fixed_edge.is_socket, processes, "fixed-alias CAS socket", 20)
+        (root / "fixed-direct-ready").touch(exist_ok=False)
     assert child.wait(timeout=60) == 0
     assert snapshot() == "1:1:1"
     assert adapter.reserve.pay_attempts == (1 if melt_fault and not expiry_test else 0)
