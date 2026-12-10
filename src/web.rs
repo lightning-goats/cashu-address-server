@@ -8,7 +8,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, OriginalUri, Query, State},
+    extract::{DefaultBodyLimit, OriginalUri, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -17,7 +17,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    enrollment::{Enrollment, EnrollmentError, RegisteredAddress},
+    enrollment::{DIRECT_CASHU_CONSENT_PATH, Enrollment, EnrollmentError, RegisteredAddress},
     wallet_browser::WalletBrowser,
 };
 
@@ -58,6 +58,77 @@ pub fn router_with_wallet(
         root.merge(routes)
     } else {
         root
+    }
+}
+
+/// A distinct opt-in surface for the configured fixed Free address.
+pub fn direct_cashu_router(enrollment: Arc<Enrollment>) -> Result<Router, &'static str> {
+    if !enrollment.direct_cashu_configured() {
+        return Err("direct Cashu requires the canonical apex and a fixed Free address");
+    }
+    let wallet = WalletBrowser::new("https://wallet.lightning-goats.com")?;
+    let resolver = Router::new()
+        .route("/api/v1/direct-cashu/{alias}", get(resolve_direct_cashu))
+        .with_state(enrollment.clone());
+    let consent = Router::new()
+        .route(
+            "/api/v1/account/direct-cashu/challenge",
+            post(direct_cashu_challenge),
+        )
+        .route(DIRECT_CASHU_CONSENT_PATH, post(direct_cashu_consent))
+        .with_state(enrollment)
+        .layer(DefaultBodyLimit::max(1024));
+    Ok(wallet
+        .allow_lnurl(resolver)
+        .merge(wallet.allow(consent))
+        .layer(middleware::map_response(private)))
+}
+
+async fn resolve_direct_cashu(
+    State(enrollment): State<Arc<Enrollment>>,
+    OriginalUri(uri): OriginalUri,
+    Path(alias): Path<String>,
+) -> Response {
+    if uri.query().is_some() || uri.path() != format!("/api/v1/direct-cashu/{alias}") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match enrollment.direct_cashu_request(&alias).await {
+        Ok(Some(direct_request)) => Json(serde_json::json!({
+            "address": format!("{alias}@{}", enrollment.domain()),
+            "direct_request": direct_request,
+        }))
+        .into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn direct_cashu_challenge(State(enrollment): State<Arc<Enrollment>>) -> Response {
+    result_response(enrollment.direct_cashu_challenge().await.map(|url| Challenge {
+        sign_url: url.into(),
+    }))
+}
+
+async fn direct_cashu_consent(
+    State(enrollment): State<Arc<Enrollment>>,
+    OriginalUri(uri): OriginalUri,
+    Query(query): Query<ChallengeQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if uri.path() != DIRECT_CASHU_CONSENT_PATH {
+        return error(EnrollmentError::Authorization);
+    }
+    let (authorization, now) = match signed_headers(&uri, &query, &headers) {
+        Ok(auth) => auth,
+        Err(reason) => return error(reason),
+    };
+    match enrollment
+        .set_direct_cashu_consent(&query.challenge, authorization, &body, now)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(reason) => error(reason),
     }
 }
 

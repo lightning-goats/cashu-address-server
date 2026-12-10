@@ -16,6 +16,7 @@ use crate::{nostr::Event, profile::Preferences, request::LockedRequest};
 
 const ROUTE_PATH: &str = "/api/v1/account/route";
 pub(crate) const SETTINGS_PATH: &str = "/api/v1/account/settings";
+pub(crate) const DIRECT_CASHU_CONSENT_PATH: &str = "/api/v1/account/direct-cashu";
 const MAX_BODY: usize = 10_240;
 const MAX_EVENT_AGE_SECONDS: u64 = 120;
 const CLOCK_SKEW_SECONDS: u64 = 15;
@@ -498,6 +499,131 @@ impl Enrollment {
          .fetch_one(db).await.map_err(|_| EnrollmentError::Storage)
     }
 
+    pub(crate) fn direct_cashu_configured(&self) -> bool {
+        self.origin.as_str() == "https://lightning-goats.com/" && self.fixed_free.is_some()
+    }
+
+    pub(crate) async fn direct_cashu_challenge(&self) -> Result<Url, EnrollmentError> {
+        self.challenge_at(DIRECT_CASHU_CONSENT_PATH).await
+    }
+
+    pub(crate) async fn set_direct_cashu_consent(
+        &self,
+        challenge: &str,
+        header: &str,
+        body: &[u8],
+        now: u64,
+    ) -> Result<(), EnrollmentError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Consent {
+            alias: String,
+            route_version: i64,
+            enabled: bool,
+        }
+
+        let form: Consent = serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        let Some((fixed_owner, fixed_name)) = &self.fixed_free else {
+            return Err(EnrollmentError::Configuration);
+        };
+        let owner = self
+            .consume_account_challenge(DIRECT_CASHU_CONSENT_PATH, challenge, header, body, now)
+            .await?;
+        if &owner != fixed_owner {
+            return Err(EnrollmentError::Authorization);
+        }
+        if &form.alias != fixed_name {
+            return Err(EnrollmentError::AddressUnavailable);
+        }
+        let owner = owner.serialize();
+        let domain = self.domain();
+        let mut tx = self.db.begin().await.map_err(|_| EnrollmentError::Storage)?;
+        // The same account lock is taken when the owner rotates the route.
+        let suspended = sqlx::query_scalar::<_, bool>(
+            "SELECT suspended_at IS NOT NULL FROM account WHERE pubkey = $1 FOR UPDATE",
+        )
+        .bind(owner.as_slice())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        if suspended.is_none() {
+            return Err(EnrollmentError::AddressUnavailable);
+        }
+        if form.enabled && suspended == Some(true) {
+            return Err(EnrollmentError::Suspended);
+        }
+        let current = sqlx::query_scalar::<_, i64>(
+            "SELECT r.version FROM address a
+             JOIN wallet_route r USING (owner, domain)
+             WHERE (a.domain, a.name, a.owner) = ($1, $2, $3) AND a.kind = 'free'
+                 AND (NOT $4 OR (a.active AND NOT EXISTS (
+                     SELECT 1 FROM organization_routing_domain od WHERE od.domain = a.domain
+                 )))
+             ORDER BY r.version DESC LIMIT 1",
+        )
+        .bind(domain)
+        .bind(fixed_name)
+        .bind(owner.as_slice())
+        .bind(form.enabled)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?
+        .ok_or(EnrollmentError::AddressUnavailable)?;
+        if current != form.route_version {
+            return Err(EnrollmentError::StaleVersion);
+        }
+        if form.enabled {
+            sqlx::query(
+                "INSERT INTO direct_cashu_consent (domain, name, owner, route_version)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (domain, name) DO UPDATE SET route_version = EXCLUDED.route_version",
+            )
+            .bind(domain)
+            .bind(fixed_name)
+            .bind(owner.as_slice())
+            .bind(current)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+        } else {
+            sqlx::query(
+                "DELETE FROM direct_cashu_consent WHERE (domain, name, owner) = ($1, $2, $3)",
+            )
+            .bind(domain)
+            .bind(fixed_name)
+            .bind(owner.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+        }
+        tx.commit().await.map_err(|_| EnrollmentError::Storage)
+    }
+
+    pub(crate) async fn direct_cashu_request(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, EnrollmentError> {
+        let Some((owner, fixed_name)) = &self.fixed_free else {
+            return Ok(None);
+        };
+        if name != fixed_name {
+            return Ok(None);
+        }
+        let selected = sqlx::query_as::<_, RouteRow>(
+            "SELECT owner, version, key_id, nonce, encrypted_request
+             FROM direct_cashu_route WHERE (domain, name, owner) = ($1, $2, $3)",
+        )
+        .bind(self.domain())
+        .bind(name)
+        .bind(owner.serialize().as_slice())
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?;
+        selected
+            .map(|row| self.open_route(row).map(|r| r.request.direct_request().to_owned()))
+            .transpose()
+    }
+
     /// Resolve a currently payable address into an immutable wallet snapshot.
     pub(crate) async fn payment_route(&self, name: &str) -> Result<PaymentRoute, EnrollmentError> {
         let selected = sqlx::query_as::<_, RouteRow>(
@@ -517,6 +643,10 @@ impl Enrollment {
         .await
         .map_err(|_| EnrollmentError::Storage)?
         .ok_or(EnrollmentError::AddressUnavailable)?;
+        self.open_route(selected)
+    }
+
+    fn open_route(&self, selected: RouteRow) -> Result<PaymentRoute, EnrollmentError> {
         let key_id = selected.key_id;
         if key_id != self.route_key_id {
             return Err(EnrollmentError::Storage);

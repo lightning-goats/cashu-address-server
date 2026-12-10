@@ -3718,3 +3718,185 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         assert!(audit.iter().any(|entry| entry == action));
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgPool) {
+    use std::sync::Arc;
+
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+        response::Response,
+    };
+    use tower::ServiceExt;
+
+    const WALLET: &str = "https://wallet.lightning-goats.com";
+    const RESOLVE: &str = "/api/v1/direct-cashu/fixture-free";
+    const CHALLENGE: &str = "/api/v1/account/direct-cashu/challenge";
+
+    async fn signed(
+        router: &Router,
+        key: &Keypair,
+        alias: &str,
+        version: i64,
+        enabled: bool,
+    ) -> (String, String, Vec<u8>) {
+        let response = router
+            .clone()
+            .oneshot(Request::post(CHALLENGE).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let reply: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        let url: Url = reply["sign_url"].as_str().unwrap().parse().unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "https://lightning-goats.com");
+        assert_eq!(url.path(), "/api/v1/account/direct-cashu");
+        let body = serde_json::to_vec(
+            &json!({"alias": alias, "route_version": version, "enabled": enabled}),
+        )
+        .unwrap();
+        let auth = authorization(key, &url, "POST", &body, now(), false);
+        (format!("{}?{}", url.path(), url.query().unwrap()), auth, body)
+    }
+
+    async fn submit(router: &Router, signed: &(String, String, Vec<u8>)) -> StatusCode {
+        router
+            .clone()
+            .oneshot(
+                Request::post(signed.0.as_str())
+                    .header(header::ORIGIN, WALLET)
+                    .header(header::AUTHORIZATION, signed.1.as_str())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(signed.2.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn lookup(router: &Router, path: &str, origin: &str) -> Response {
+        router
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(header::ORIGIN, origin)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    let scoped_roles = apply_role_grants(&pool);
+    let owner = signer(31);
+    let other = signer(32);
+    let owner_hex = owner.x_only_public_key().0.to_string();
+    let web = role_pool(&pool, "cas_web").await;
+    if scoped_roles {
+        assert_denied(&web, "SELECT encrypted_request FROM wallet_route").await;
+        assert_denied(
+            &role_pool(&pool, "cas_inbox").await,
+            "SELECT encrypted_request FROM direct_cashu_route",
+        )
+        .await;
+    }
+    let enrollment = Arc::new(
+        Enrollment::new(
+            web,
+            "https://lightning-goats.com".parse().unwrap(),
+            "https://mint.example.com".parse().unwrap(),
+            vec!["wss://relay.example.com".parse().unwrap()],
+            "fixture-key".into(),
+            &[42; 32],
+        )
+        .unwrap()
+        .with_fixed_free(&owner_hex, "fixture-free".into())
+        .unwrap(),
+    );
+    // A legacy publication flag cannot grant direct-Cashu resolver consent.
+    let write_route = |version| {
+        let enrollment = enrollment.clone();
+        let owner = &owner;
+        async move {
+            let target = enrollment.start_challenge().await.unwrap();
+            let body = form(version, true);
+            let time = now();
+            enrollment
+                .apply_route(
+                    &challenge(&target),
+                    &authorization(owner, &target, "POST", &body, time, false),
+                    &body,
+                    time,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    write_route(0).await;
+    let router = cashu_address_server::web::direct_cashu_router(enrollment.clone()).unwrap();
+    let disabled = cashu_address_server::web::router(None);
+    assert_eq!(lookup(&disabled, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+
+    let wrong_owner = signed(&router, &other, "fixture-free", 1, true).await;
+    assert_eq!(submit(&router, &wrong_owner).await, StatusCode::UNAUTHORIZED);
+    let wrong_alias = signed(&router, &owner, "other-free", 1, true).await;
+    assert_eq!(submit(&router, &wrong_alias).await, StatusCode::CONFLICT);
+    let opted_in = signed(&router, &owner, "fixture-free", 1, true).await;
+    let mut tampered = opted_in.clone();
+    tampered.2.push(b' ');
+    assert_eq!(submit(&router, &tampered).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(submit(&router, &opted_in).await, StatusCode::NO_CONTENT);
+    assert_eq!(submit(&router, &opted_in).await, StatusCode::UNAUTHORIZED);
+
+    let response = lookup(&router, RESOLVE, WALLET).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], WALLET);
+    assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    let reply: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_240).await.unwrap()).unwrap();
+    let locked = cashu_address_server::request::LockedRequest::parse(
+        LOCKED,
+        &"https://mint.example.com".parse().unwrap(),
+        &["wss://relay.example.com".parse().unwrap()],
+    )
+    .unwrap();
+    assert_eq!(reply, json!({
+        "address": "fixture-free@lightning-goats.com",
+        "direct_request": locked.direct_request(),
+    }));
+    let foreign = lookup(&router, RESOLVE, "https://cashu.lightning-goats.com").await;
+    assert!(!foreign.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    for path in ["/api/v1/direct-cashu/other-free", "/api/v1/direct-cashu/%66ixture-free",
+        "/api/v1/direct-cashu/fixture-free?x=1", "/api/v1/address/fixture-free",
+        "/@fixture-free", "/.well-known/nostr.json"] {
+        assert_eq!(lookup(&router, path, WALLET).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    let revoked = signed(&router, &owner, "fixture-free", 1, false).await;
+    assert_eq!(submit(&router, &revoked).await, StatusCode::NO_CONTENT);
+    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    let opted_in = signed(&router, &owner, "fixture-free", 1, true).await;
+    assert_eq!(submit(&router, &opted_in).await, StatusCode::NO_CONTENT);
+
+    let stale = signed(&router, &owner, "fixture-free", 1, true).await;
+    write_route(1).await;
+    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(submit(&router, &stale).await, StatusCode::CONFLICT);
+    let renewed = signed(&router, &owner, "fixture-free", 2, true).await;
+    assert_eq!(submit(&router, &renewed).await, StatusCode::NO_CONTENT);
+    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::OK);
+
+    sqlx::query("UPDATE address SET active = false WHERE name = 'fixture-free'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let inactive = lookup(&router, RESOLVE, WALLET).await;
+    assert_eq!(inactive.status(), StatusCode::NOT_FOUND);
+    assert_eq!(inactive.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(to_bytes(inactive.into_body(), 1024).await.unwrap().is_empty());
+}

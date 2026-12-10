@@ -216,7 +216,12 @@ async fn serve() -> Result<(), &'static str> {
         _ => return Err("CAS_ENROLLMENT_ENABLED must be yes or no"),
     };
     let public_pages = matches!(env::var("CAS_PUBLIC_PAGES_ENABLED").as_deref(), Ok("yes"));
-    let database = if enrollment_enabled || public_pages || organization_origin() {
+    let direct_cashu = match env::var("CAS_DIRECT_CASHU_ENABLED").as_deref() {
+        Ok("yes") => true,
+        Ok("no") | Err(env::VarError::NotPresent) => false,
+        _ => return Err("CAS_DIRECT_CASHU_ENABLED must be yes or no"),
+    };
+    let database = if enrollment_enabled || public_pages || direct_cashu || organization_origin() {
         let pool = database().await?;
         check_organization_origin(&pool).await?;
         Some(pool)
@@ -234,6 +239,14 @@ async fn serve() -> Result<(), &'static str> {
         Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_WALLET_API_ORIGIN"),
     };
     let mut router = web::router_with_wallet(enrollment.clone(), wallet_browser.as_ref());
+    if direct_cashu {
+        let pool = database.as_ref().ok_or("direct Cashu requires a database")?;
+        let configured = match &enrollment {
+            Some(service) => service.clone(),
+            None => Arc::new(web_enrollment(pool.clone())?),
+        };
+        router = router.merge(web::direct_cashu_router(configured)?);
+    }
     router = router.merge(site::appearance_router(
         env::var("CAS_SITE_BRAND").ok().as_deref(),
         env::var("CAS_BROWSER_WALLET_ORIGIN").ok().as_deref(),
