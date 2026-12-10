@@ -105,7 +105,8 @@ export async function reviewCashuSend(session, config, amount, destination) {
         throw new Error("The mint could not prepare an exact Cashu send.");
     }
     requireSendPlan(pending, box.mint);
-    return {pending, vaultId:box.id, revision:box.revision};
+    const recipientFee = direct ? wallet.getFeesForKeyset(preview.sendOutputs.length, preview.keysetId) : undefined;
+    return {pending, vaultId:box.id, revision:box.revision, recipientFee};
 }
 
 export function confirmCashuSend(session, config, review) {

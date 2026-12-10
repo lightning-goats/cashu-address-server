@@ -631,7 +631,7 @@ async function directInBrowser(browser, relay, sender) {
     // preserve the spending lock when decoding the wallet's CREQB form.
     const {bech32m} = await import("@scure/base");
     const {PaymentRequest} = await import("@cashu/cashu-ts");
-    const {bytes} = bech32m.decodeToBytes(encoded);
+    const bytes = bech32m.fromWords(bech32m.decode(encoded,8192).words);
     const fields = new Map();
     for (let offset = 0; offset < bytes.length;) {
         const size = (bytes[offset+1] << 8) + bytes[offset+2];
@@ -645,9 +645,9 @@ async function directInBrowser(browser, relay, sender) {
     const request = parsed.toEncodedCreqA().replace(/=+$/, "");
     const address = "recipient@addresses.example.com";
     await view(sender, "send");
-    const review = async () => {
+    const review = async (amount = "2") => {
         await sender.getByLabel("Lightning Address",{exact:true}).fill(address);
-        await sender.getByLabel("Lightning Address amount (sats)").fill("2");
+        await sender.getByLabel("Lightning Address amount (sats)").fill(amount);
         await sender.getByRole("button",{name:"Review payment", exact:true}).first().click();
     };
     directLookup = {address:"changed@addresses.example.com",direct_request:request};
@@ -663,9 +663,13 @@ async function directInBrowser(browser, relay, sender) {
 
     sendPhase = true;
     directLookup = {address,direct_request:request};
+    await review("1");
+    await sender.getByText("Increase the amount so the recipient receives at least 1 sat").waitFor();
+    assert.equal(sendRequests + meltRequests, 0);
     await review();
     await sender.getByRole("button",{name:"Confirm Cashu transfer"}).waitFor();
     assert.equal(await sender.locator("#direct-total").textContent(), "3");
+    assert.equal(await sender.locator("#direct-net").textContent(), "1");
     await sender.getByRole("button",{name:"Confirm Cashu transfer"}).click();
     await sender.getByText("Cashu send pending.").waitFor();
     assert.equal(acceptedSends, 1);

@@ -567,7 +567,11 @@ node("address-form").onsubmit = event => {
             if (recipient) {
                 const {mint, ...direct} = recipient;
                 if (mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
-                directReview = {recipient, swap: await reviewCashuSend(session, config, amount, direct)};
+                const swap = await reviewCashuSend(session, config, amount, direct);
+                if (!Number.isSafeInteger(swap.recipientFee) || swap.recipientFee < 0 || swap.recipientFee >= amount) {
+                    throw new SpendError("Increase the amount so the recipient receives at least 1 sat after the mint fee.");
+                }
+                directReview = {recipient, swap};
                 showSpendReview();
                 showDirectReview();
                 notice("Review the recipient, amount and fee before sending.");
@@ -646,11 +650,12 @@ node("check-restored-proofs").onclick = () => action(async () => {
 function showDirectReview() {
     node("direct-review").hidden = !directReview;
     if (!directReview) return;
-    const {recipient, swap: {pending}} = directReview;
+    const {recipient, swap: {pending, recipientFee}} = directReview;
     node("direct-address").textContent = recipient.address;
     node("direct-amount").textContent = pending.amount;
     node("direct-fee").textContent = pending.fees;
     node("direct-total").textContent = pending.amount + pending.fees;
+    node("direct-net").textContent = pending.amount - recipientFee;
 }
 
 node("cancel-direct").onclick = () => {
