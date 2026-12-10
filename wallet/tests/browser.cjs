@@ -457,19 +457,20 @@ async function sendInBrowser(browser, context, wallet) {
             await cas.getByRole("status").filter({hasText:"Address saved."}).waitFor();
             alias = (await cas.locator("#saved-address").textContent()).split("@")[0];
         }
-        const invoice = await cas.evaluate(async alias => {
-            const discovery = await fetch("/.well-known/lnurlp/"+encodeURIComponent(alias)).then(response=>response.json());
+        const invoice = await (integratedReceive ? wallet : cas).evaluate(async ({alias,casOrigin}) => {
+            const options = {credentials:"omit", redirect:"error"};
+            const discovery = await fetch(casOrigin+"/.well-known/lnurlp/"+encodeURIComponent(alias),options).then(response=>response.json());
             if (discovery.tag !== "payRequest") throw new Error("LNURL discovery failed");
             const callback = new URL(discovery.callback);
-            if (callback.origin !== location.origin) throw new Error("Unexpected callback origin");
+            if (callback.origin !== casOrigin) throw new Error("Unexpected callback origin");
             callback.searchParams.set("amount","15000");
-            const reply = await fetch(callback);
+            const reply = await fetch(callback,options);
             const payment = await reply.json();
             if (!reply.ok || typeof payment.pr !== "string") {
                 throw new Error("CAS fixture callback returned " + reply.status + (payment.status === "ERROR" ? " (LNURL error)" : ""));
             }
             return payment.pr;
-        },alias);
+        },{alias,casOrigin});
         assert.match(invoice,/^lnbc/);
         fs.closeSync(fs.openSync(root+"/invoice-ready","wx",0o600));
         await waitForFile("issuance-ready");
