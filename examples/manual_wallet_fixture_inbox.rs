@@ -6,7 +6,7 @@ use std::{
 };
 
 use cashu_address_server::{
-    inbox::Inbox,
+    inbox::{AutomaticInbox, Inbox},
     proof_state::{ObservingError, ProofStatus, SpendState},
     publication::{PublicationKey, PublicationKind, Publisher},
     relay::RelaySink,
@@ -175,7 +175,15 @@ async fn main() {
         assert!(!publisher.run_one().await.unwrap());
         return;
     }
-    let inbox = Inbox::router(pg, origin, key, status).unwrap();
+    let inbox = if env::var("CAS_INBOX_AUTOMATIC_ENABLED").as_deref() == Ok("yes") {
+        let owner = env::var("CAS_FIXED_FREE_OWNER").unwrap().parse().unwrap();
+        let cutoff = env::var("CAS_DELIVERY_NEW_SINCE_UNIX").unwrap().parse().unwrap();
+        let automatic = AutomaticInbox::new(env::var("CAS_FIXED_FREE_ALIAS").unwrap(), cutoff).unwrap();
+        Inbox::router_with_automatic(pg, origin, key, status, Vec::new(), Some(owner), Some(automatic))
+    } else {
+        Inbox::router(pg, origin, key, status)
+    }
+    .unwrap();
     let socket = UnixListener::bind(env::var("CAS_INBOX_ENDPOINT").unwrap()).unwrap();
     axum::serve(socket, inbox).await.unwrap();
 }
