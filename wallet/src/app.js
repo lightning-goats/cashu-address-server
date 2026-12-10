@@ -565,7 +565,9 @@ node("address-form").onsubmit = event => {
         if (config.directCashu) {
             const recipient = await findDirectRecipient(input, config);
             if (recipient) {
-                directReview = {recipient, swap: await reviewCashuSend(session, config, amount, recipient)};
+                const {mint, ...direct} = recipient;
+                if (mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
+                directReview = {recipient, swap: await reviewCashuSend(session, config, amount, direct)};
                 showSpendReview();
                 showDirectReview();
                 notice("Review the recipient, amount and fee before sending.");
