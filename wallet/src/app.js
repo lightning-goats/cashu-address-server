@@ -21,6 +21,7 @@ let directReview;
 let busy = false;
 let enrollmentRequest;
 let address;
+let addressVersion;
 let nextPayment;
 let activityLimit = 10;
 let stopAutomaticClaims;
@@ -322,8 +323,12 @@ function resetAddress() {
     node("empty-payments").hidden = true;
 }
 
-function showAddress(value) {
+function showAddress(value, version) {
     address = value;
+    addressVersion = version;
+    node("direct-consent").hidden = !address || !config.directCashu || !Number.isSafeInteger(version);
+    node("direct-consent").open = false;
+    node("direct-consent-state").textContent = "";
     node("address-status").textContent = address || "Load your Lightning address with your Nostr signer.";
     node("copy-lightning-address").hidden = !address;
 }
@@ -338,7 +343,7 @@ node("load-address").onclick = () => action(async () => {
     node("address-review").hidden = true;
     const settings = await cas.settings();
     if (settings.route_version > 0 && validAddress(settings.address)) {
-        showAddress(settings.address);
+        showAddress(settings.address, settings.route_version);
         return;
     }
     if (settings.address !== null || settings.route_version !== 0) {
@@ -367,7 +372,7 @@ node("save-address").onclick = () => action(async () => {
     if (saved.route_version !== 1 || !validAddress(saved.address)) {
         throw new PublicError("The address was not confirmed. Load your address before trying again.");
     }
-    showAddress(saved.address);
+    showAddress(saved.address, saved.route_version);
     notice("Lightning address ready.");
 });
 
@@ -375,6 +380,16 @@ node("copy-lightning-address").onclick = () => action(async () => {
     if (address) await navigator.clipboard.writeText(address);
     notice("Lightning address copied.");
 });
+
+for (const [id, enabled] of [["enable-direct", true], ["disable-direct", false]]) {
+    node(id).onclick = () => action(async () => {
+        if (!config.directCashu || !address || !Number.isSafeInteger(addressVersion)) return;
+        await cas.directCashu(address.split("@")[0], addressVersion, enabled);
+        node("direct-consent-state").textContent = enabled
+            ? "Direct Cashu payments are allowed for this address."
+            : "Direct Cashu payments are disabled for this address.";
+    });
+}
 
 function paymentLine(payment) {
     const row = document.createElement("li");

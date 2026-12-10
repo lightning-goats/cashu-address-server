@@ -4,6 +4,7 @@ const encoder = new TextEncoder();
 const paths = {
     settings: ["/api/v1/account/settings/challenge", "/api/v1/account/settings"],
     register: ["/api/v1/account/challenge", "/api/v1/account/route"],
+    directCashu: ["/api/v1/account/direct-cashu/challenge", "/api/v1/account/direct-cashu"],
     list: ["/api/v1/inbox/challenge", "/api/v1/inbox"],
     export: ["/api/v1/inbox/challenge", "/api/v1/inbox/export"],
 };
@@ -37,6 +38,7 @@ export function casClient({cas, owner}) {
             };
             throw new CasError(messages[response.status] || "The address service could not complete this action.", response.status);
         }
+        if (response.status === 204) return;
         try {
             return await response.json();
         } catch {
@@ -88,6 +90,7 @@ export function casClient({cas, owner}) {
             wallet_request: request, expected_version: 0, disclose_direct_request: false,
             profile: {visible: false, publish_nip05: false, display_name: "", about: "", website: ""},
         }),
+        directCashu: (alias, route_version, enabled) => signed("directCashu", {alias, route_version, enabled}),
         list: before => signed("list", before ? {before} : {}),
         export: operation => signed("export", {operation}),
     };

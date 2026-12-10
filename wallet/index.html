@@ -78,6 +78,15 @@
                         <button id="load-address" type="button">Load Lightning address</button>
                         <button id="copy-lightning-address" type="button" class="secondary" hidden>Copy address</button>
                     </div>
+                    <details id="direct-consent" hidden>
+                        <summary>Direct Cashu payments</summary>
+                        <p>Allowing direct payments shares the locked receive request currently linked to this address with people who look it up.</p>
+                        <p id="direct-consent-state" class="muted"></p>
+                        <div class="actions">
+                            <button id="enable-direct" type="button">Allow direct Cashu and sign</button>
+                            <button id="disable-direct" type="button" class="secondary">Disable direct Cashu and sign</button>
+                        </div>
+                    </details>
                     <div id="address-review" hidden>
                         <p>A new Lightning address will send payments to this wallet. Your payment page, direct Cashu request, and Nostr lookup stay private.</p>
                         <p>Wallet fingerprint <output id="wallet-fingerprint"></output></p>
