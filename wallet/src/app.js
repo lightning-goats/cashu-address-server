@@ -8,6 +8,8 @@ import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, rec
 import {confirmSpend, recoverSpend, releaseExpiredSpend, reviewSpend, SpendError} from "./spend.js";
 import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} from "./cashu-send.js";
 import {resolveLightningAddress} from "./lightning-address.js";
+import {findDirectRecipient, sameDirectRecipient} from "./direct-cashu.js";
+import {deliverDirectCashu} from "./direct-delivery.js";
 
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button, select, #spend-quiescent")];
@@ -15,6 +17,7 @@ let session;
 let spendReview;
 let spendRelease;
 let sendReview;
+let directReview;
 let busy = false;
 let enrollmentRequest;
 let address;
@@ -96,6 +99,7 @@ let config = baseConfig.multipleAccounts ? {...baseConfig, owner: undefined} : b
 let cas = config.casReceive ? casClient(config) : undefined;
 node("wallet-account").hidden = false;
 node("select-owner").hidden = !baseConfig.multipleAccounts;
+if (baseConfig.directCashu) node("review-address").textContent = "Review payment";
 
 function stopReceiving() {
     stopAutomaticClaims?.();
@@ -165,6 +169,9 @@ async function render() {
         spendReview = undefined;
         spendRelease = undefined;
         sendReview = undefined;
+        directReview = undefined;
+        node("direct-list").replaceChildren();
+        node("direct-address").textContent = "";
         node("access").hidden = !config.owner;
         return;
     }
@@ -200,18 +207,25 @@ async function render() {
     if (blocked) {
         spendReview = undefined;
         sendReview = undefined;
+        directReview = undefined;
     }
     if (melt) {
         node("pending-spend-amount").textContent = state.pending.quote.amount;
         node("pending-spend-maximum").textContent =
             state.pending.quote.amount + state.pending.quote.fee_reserve + state.pending.inputFee;
     }
-    node("handoff-list").replaceChildren(...(state.outbox ?? []).map((item,index) =>
+    const bearer = (state.outbox ?? []).filter(item => !item.direct);
+    node("handoff-list").replaceChildren(...bearer.map((item,index) =>
         new Option(`Send ${index+1} · ${item.amount} sats`,item.id)));
-    node("cashu-handoffs").hidden = Boolean(state.restoreCheck || !state.outbox?.length);
+    node("cashu-handoffs").hidden = Boolean(state.restoreCheck || !bearer.length);
+    const transfers = config.directCashu ? (state.outbox ?? []).filter(item => item.direct) : [];
+    node("direct-list").replaceChildren(...transfers.map(item => new Option(
+        `${item.direct.address} · ${item.amount} sats · ${item.delivered ? "Relay accepted" : "Needs delivery"}`, item.id)));
+    node("direct-deliveries").hidden = Boolean(state.restoreCheck || !transfers.length);
     node("handoff-token").value = "";
     node("handoff-result").hidden = true;
     showSpendReview();
+    showDirectReview();
     showSendReview();
     node("access").hidden = true;
     node("settings-account").append(node("wallet-account"));
@@ -518,7 +532,7 @@ function showSpendReview() {
     node("spend-review").hidden = !spendReview;
     node("invoice").readOnly = Boolean(spendReview);
     node("review-payment").hidden = Boolean(spendReview);
-    const hideInputs = Boolean(spendReview || node("spend-form").hidden);
+    const hideInputs = Boolean(spendReview || directReview || node("spend-form").hidden);
     node("address-form").hidden = hideInputs;
     node("invoice-options").hidden = hideInputs;
     node("spend-address-review").hidden = !spendReview?.address;
@@ -544,9 +558,21 @@ node("spend-form").onsubmit = event => {
 
 node("address-form").onsubmit = event => {
     event.preventDefault();
-    if (spendReview) return;
+    if (spendReview || directReview || sendReview) return;
     action(async () => {
-        const payee = await resolveLightningAddress(node("address").value, node("address-amount").valueAsNumber, config.addressOrigins);
+        const input = node("address").value;
+        const amount = node("address-amount").valueAsNumber;
+        if (config.directCashu) {
+            const recipient = await findDirectRecipient(input, config);
+            if (recipient) {
+                directReview = {recipient, swap: await reviewCashuSend(session, config, amount, recipient)};
+                showSpendReview();
+                showDirectReview();
+                notice("Review the recipient, amount and fee before sending.");
+                return;
+            }
+        }
+        const payee = await resolveLightningAddress(input, amount, config.addressOrigins);
         spendReview = {...await reviewSpend(session, config, payee.invoice),
             address:payee.address, description:payee.description};
         node("invoice").value = payee.invoice;
@@ -615,6 +641,54 @@ node("check-restored-proofs").onclick = () => action(async () => {
     else notice(`Restored proofs checked. Removed ${result.spent} spent proof(s).`);
 });
 
+function showDirectReview() {
+    node("direct-review").hidden = !directReview;
+    if (!directReview) return;
+    const {recipient, swap: {pending}} = directReview;
+    node("direct-address").textContent = recipient.address;
+    node("direct-amount").textContent = pending.amount;
+    node("direct-fee").textContent = pending.fees;
+    node("direct-total").textContent = pending.amount + pending.fees;
+}
+
+node("cancel-direct").onclick = () => {
+    directReview = undefined;
+    showDirectReview();
+    showSpendReview();
+};
+
+async function publishDirectTransfer(id) {
+    try {
+        await deliverDirectCashu(session, config, id);
+        notice("Cashu transfer sent. The recipient can claim it in their wallet.");
+    } catch {
+        notice("Cashu transfer saved. Retry delivery from Saved Cashu transfers.");
+    }
+    await render();
+    node("direct-list").value = id;
+}
+
+node("confirm-direct").onclick = () => action(async () => {
+    if (!directReview || !config.directCashu) return;
+    const {recipient, swap} = directReview;
+    directReview = undefined;
+    showDirectReview();
+    showSpendReview();
+    if (!sameDirectRecipient(recipient, await findDirectRecipient(recipient.address, config))) {
+        throw new SpendError("This address changed its receiving details. Review a new transfer.");
+    }
+    const result = await confirmCashuSend(session, config, swap);
+    node("address").value = "";
+    node("address-amount").value = "";
+    await render();
+    if (result.kind === "ready") await publishDirectTransfer(result.id);
+    else showSendResult(result);
+});
+
+node("retry-direct").onclick = () => action(async () => {
+    if (config.directCashu) await publishDirectTransfer(node("direct-list").value);
+});
+
 function showSendReview() {
     node("send-review").hidden = !sendReview;
     node("send-amount").readOnly = Boolean(sendReview);
@@ -640,7 +714,7 @@ function showSendResult(result) {
 
 node("cashu-send-form").onsubmit = event => {
     event.preventDefault();
-    if (sendReview) return;
+    if (sendReview || directReview || spendReview) return;
     action(async () => {
         sendReview = await reviewCashuSend(session,config,node("send-amount").valueAsNumber);
         showSendReview();
@@ -670,7 +744,10 @@ for (const [button,retry] of [["send-check",false],["send-retry",true]]) {
     node(button).onclick = () => action(async () => {
         const result = await recoverCashuSend(session,config,retry);
         await render();
-        showSendResult(result);
+        if (config.directCashu && result.kind === "ready" &&
+            (await session.read()).state.outbox?.some(item => item.id === result.id && item.direct)) {
+            await publishDirectTransfer(result.id);
+        } else showSendResult(result);
     });
 }
 

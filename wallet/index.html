@@ -134,7 +134,7 @@
                     <input id="address" placeholder="name@lightning-goats.com" type="text" inputmode="email" autocapitalize="none" required maxlength="254" autocomplete="off" spellcheck="false">
                     <label for="address-amount">Lightning Address amount (sats)</label>
                     <input id="address-amount" type="number" min="1" step="1" required>
-                    <button type="submit">Review Lightning payment</button>
+                    <button id="review-address" type="submit">Review Lightning payment</button>
                 </form>
                 <details id="invoice-options">
                     <summary>Pay a Lightning invoice</summary>
@@ -161,6 +161,24 @@
                             <button id="cancel-payment" type="button" class="secondary">Cancel review</button>
                         </div>
                     </div>
+                <div id="direct-review" hidden>
+                    <p>Cashu transfer to <strong id="direct-address"></strong></p>
+                    <dl>
+                        <dt>Transfer amount</dt><dd><output id="direct-amount"></output> sats</dd>
+                        <dt>Mint input fee</dt><dd><output id="direct-fee"></output> sats</dd>
+                        <dt>Total wallet debit</dt><dd><output id="direct-total"></output> sats</dd>
+                    </dl>
+                    <p class="muted">The recipient’s mint may charge a fee when they claim.</p>
+                    <div class="actions">
+                        <button id="confirm-direct" type="button">Confirm Cashu transfer</button>
+                        <button id="cancel-direct" type="button" class="secondary">Cancel transfer review</button>
+                    </div>
+                </div>
+                <div id="direct-deliveries" hidden>
+                    <label for="direct-list">Saved Cashu transfers</label>
+                    <select id="direct-list"></select>
+                    <button id="retry-direct" type="button" class="secondary">Retry delivery</button>
+                </div>
                 <div id="spend-pending" hidden>
                     <p>Pending payment of <output id="pending-spend-amount"></output> sats.
                         Maximum total <output id="pending-spend-maximum"></output> sats.</p>
