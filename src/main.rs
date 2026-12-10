@@ -240,7 +240,9 @@ async fn serve() -> Result<(), &'static str> {
     };
     let mut router = web::router_with_wallet(enrollment.clone(), wallet_browser.as_ref());
     if direct_cashu {
-        let pool = database.as_ref().ok_or("direct Cashu requires a database")?;
+        let pool = database
+            .as_ref()
+            .ok_or("direct Cashu requires a database")?;
         let configured = match &enrollment {
             Some(service) => service.clone(),
             None => Arc::new(web_enrollment(pool.clone())?),
@@ -265,11 +267,15 @@ async fn serve() -> Result<(), &'static str> {
                 .map_err(|_| "invalid claimant upstream")?;
         router = router.merge(routes);
     }
+    let automatic_inbox = automatic_inbox_enabled()?;
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
-        router = router.merge(inbox::edge_router_with_wallet(
+        router = router.merge(inbox::edge_router_with_automatic(
             std::path::Path::new(&path),
             wallet_browser.as_ref(),
+            automatic_inbox,
         )?);
+    } else if automatic_inbox {
+        return Err("CAS_INBOX_UPSTREAM is required for automatic inbox");
     }
     if let Some(path) = env::var_os("CAS_MEMBERSHIP_UPSTREAM") {
         router = router.merge(membership::http::edge_router(std::path::Path::new(&path))?);
@@ -878,6 +884,14 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
     }
 }
 
+fn automatic_inbox_enabled() -> Result<bool, &'static str> {
+    match env::var("CAS_INBOX_AUTOMATIC_ENABLED").as_deref() {
+        Ok("yes") => Ok(true),
+        Ok("no") | Err(env::VarError::NotPresent) => Ok(false),
+        _ => Err("CAS_INBOX_AUTOMATIC_ENABLED must be yes or no"),
+    }
+}
+
 async fn inbox_service() -> Result<(), &'static str> {
     let fixed_owner = match env::var("CAS_FIXED_FREE_OWNER") {
         Ok(owner) => Some(
@@ -895,13 +909,26 @@ async fn inbox_service() -> Result<(), &'static str> {
         Ok("no") | Err(env::VarError::NotPresent) => Vec::new(),
         _ => return Err("CAS_INBOX_RETARGET_ENABLED must be yes or no"),
     };
-    let router = inbox::Inbox::router_with_owner(
+    let automatic = if automatic_inbox_enabled()? {
+        Some(inbox::AutomaticInbox::new(
+            env::var("CAS_FIXED_FREE_ALIAS")
+                .map_err(|_| "CAS_FIXED_FREE_ALIAS is required for automatic inbox")?,
+            env::var("CAS_DELIVERY_NEW_SINCE_UNIX")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .ok_or("invalid or missing CAS_DELIVERY_NEW_SINCE_UNIX for automatic inbox")?,
+        )?)
+    } else {
+        None
+    };
+    let router = inbox::Inbox::router_with_automatic(
         database().await?,
         url("CAS_ORIGIN")?,
         publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
         status,
         recovery_relays,
         fixed_owner,
+        automatic,
     )?;
     axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
         .await

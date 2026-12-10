@@ -135,6 +135,19 @@ done
 [[ "$(status --interface 127.0.0.20 "$base/lnurlp/another/callback?amount=20000")" == 200 ]]
 [[ "$(status --interface 127.0.0.20 -H 'Host: other.example.test' "$base/lnurlp/limited/callback?amount=20000")" == 200 ]]
 [[ "$(status --interface 127.0.0.20 -X POST "$base/api/v1/inbox/challenge")" == 200 ]]
+for action in challenge session poll export; do
+    path="/api/v1/inbox/automatic/$action"
+    curl --noproxy '*' --interface 127.0.0.21 -fsS -X POST "$base$path?challenge=sentinel" |
+        jq -e --arg path "$path?challenge=sentinel" '.role == "cas" and .method == "POST" and .path == $path' >/dev/null
+done
+[[ "$(status --interface 127.0.0.21 -X POST "$base/api/v1/inbox/automatic/unknown")" == 404 ]]
+[[ "$(status --interface 127.0.0.21 "$base/api/v1/inbox/automatic/poll?challenge=sentinel")" == 405 ]]
+for _ in {1..12}; do
+    automatic_status=$(status --interface 127.0.0.21 -X POST "$base/api/v1/inbox/automatic/poll")
+    if [[ "$automatic_status" == 429 ]]; then break; fi
+done
+[[ "$automatic_status" == 429 ]]
+[[ "$(status --interface 127.0.0.21 -X POST "$base/api/v1/inbox/challenge")" == 200 ]]
 for number in {1..5}; do
     [[ "$(status --interface 127.0.0.30 "$base/lnurlp/from-one-$number/callback?amount=6000")" == 200 ]]
 done

@@ -1,0 +1,307 @@
+//! Opt-in, short-lived browser access to new ordinary payments for one alias.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, OriginalUri, Query, State},
+    http::{HeaderMap, header},
+    response::Response,
+    routing::post,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use secp256k1::XOnlyPublicKey;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{Action, Challenge, Inbox, InboxError, Operation, Page, respond};
+use crate::proof_state::ProofStatus;
+
+const CHALLENGE: &str = "/api/v1/inbox/automatic/challenge";
+pub(super) const SESSION: &str = "/api/v1/inbox/automatic/session";
+const POLL: &str = "/api/v1/inbox/automatic/poll";
+const EXPORT: &str = "/api/v1/inbox/automatic/export";
+pub(super) const PATHS: [&str; 4] = [CHALLENGE, SESSION, POLL, EXPORT];
+
+const SESSION_LIFETIME: Duration = Duration::from_secs(600);
+const MAX_SESSIONS: usize = 32;
+
+pub struct AutomaticInbox {
+    alias: String,
+    since: i64,
+}
+
+struct Automatic<S> {
+    inbox: Arc<Inbox<S>>,
+    owner: [u8; 32],
+    scope: AutomaticInbox,
+    sessions: Sessions,
+}
+
+#[derive(Default)]
+struct Sessions(Mutex<HashMap<[u8; 32], Instant>>);
+
+impl Sessions {
+    fn issue(&self, now: Instant) -> Result<String, InboxError> {
+        let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
+        sessions.retain(|_, deadline| *deadline > now);
+        let secret: [u8; 32] = rand::random();
+        let digest = Sha256::digest(secret).into();
+        if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&digest) {
+            return Err(InboxError::Unavailable);
+        }
+        sessions.insert(digest, now + SESSION_LIFETIME);
+        Ok(URL_SAFE_NO_PAD.encode(secret))
+    }
+
+    fn check(&self, headers: &HeaderMap, now: Instant) -> Result<(), InboxError> {
+        let mut headers = headers.get_all(header::AUTHORIZATION).iter();
+        let token = headers
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.len() == 43 && headers.next().is_none())
+            .ok_or(InboxError::SessionAuth)?;
+        let mut secret = [0; 32];
+        if URL_SAFE_NO_PAD.decode_slice(token, &mut secret).ok() != Some(secret.len()) {
+            return Err(InboxError::SessionAuth);
+        }
+        let digest: [u8; 32] = Sha256::digest(secret).into();
+        let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
+        sessions.retain(|_, deadline| *deadline > now);
+        sessions
+            .contains_key(&digest)
+            .then_some(())
+            .ok_or(InboxError::SessionAuth)
+    }
+}
+
+impl AutomaticInbox {
+    pub fn new(alias: String, since: i64) -> Result<Self, &'static str> {
+        if !crate::lnurl::valid_name(&alias) || !(1..=253_402_300_799).contains(&since) {
+            return Err("invalid automatic inbox alias or cutoff");
+        }
+        Ok(Self { alias, since })
+    }
+
+    pub(super) fn router<S: ProofStatus + Send + Sync + 'static>(
+        self,
+        inbox: Arc<Inbox<S>>,
+        owner: XOnlyPublicKey,
+    ) -> Router {
+        Router::new()
+            .route(CHALLENGE, post(challenge::<S>))
+            .route(SESSION, post(session::<S>))
+            .route(POLL, post(poll::<S>))
+            .route(EXPORT, post(export::<S>))
+            .layer(DefaultBodyLimit::max(2048))
+            .with_state(Arc::new(Automatic {
+                inbox,
+                owner: owner.serialize(),
+                scope: self,
+                sessions: Sessions::default(),
+            }))
+    }
+}
+
+impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
+    async fn poll(&self, page: Page) -> Result<Value, InboxError> {
+        let mut operations: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT p.operation FROM owner_payment_inbox p
+             JOIN personal_publication_input i ON i.operation = p.operation AND i.kind = 'private_delivery'
+             LEFT JOIN personal_delivery_observation s ON s.operation = p.operation
+             WHERE p.domain = $1 AND p.owner = $2 AND p.name = $3
+               AND p.automatic_admitted_at >= to_timestamp($4::bigint)
+               AND s.state IS DISTINCT FROM 'spent'
+               AND ($5::uuid IS NULL OR (p.created_at, p.operation) < (
+                 SELECT c.created_at, c.operation FROM owner_payment_inbox c
+                 WHERE c.operation = $5 AND c.domain = $1 AND c.owner = $2 AND c.name = $3
+                   AND c.automatic_admitted_at >= to_timestamp($4::bigint)
+               ))
+             ORDER BY p.created_at DESC, p.operation DESC LIMIT 51",
+        )
+        .bind(&self.inbox.domain)
+        .bind(self.owner.as_slice())
+        .bind(&self.scope.alias)
+        .bind(self.scope.since)
+        .bind(page.before)
+        .fetch_all(&self.inbox.db)
+        .await
+        .map_err(|_| InboxError::Unavailable)?;
+        let next = if operations.len() > 50 {
+            operations.truncate(50);
+            operations.last().copied()
+        } else {
+            None
+        };
+        Ok(json!({"operations": operations, "next_before": next}))
+    }
+
+    async fn export(&self, operation: Uuid) -> Result<Value, InboxError> {
+        let (nonce, ciphertext) = sqlx::query_as(
+            "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
+             JOIN owner_payment_inbox p ON p.operation = i.operation
+             WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.name = $4
+               AND p.automatic_admitted_at >= to_timestamp($5::bigint) AND i.kind = 'private_delivery'",
+        )
+        .bind(operation)
+        .bind(&self.inbox.domain)
+        .bind(self.owner.as_slice())
+        .bind(&self.scope.alias)
+        .bind(self.scope.since)
+        .fetch_optional(&self.inbox.db)
+        .await
+        .map_err(|_| InboxError::Unavailable)?
+        .ok_or(InboxError::Missing)?;
+        self.inbox.export_proofs(operation, nonce, ciphertext).await
+    }
+}
+
+fn parse_object<T: DeserializeOwned>(body: &[u8]) -> Result<T, InboxError> {
+    if body
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        != Some(b'{')
+    {
+        return Err(InboxError::Request);
+    }
+    serde_json::from_slice(body).map_err(|_| InboxError::Request)
+}
+
+fn empty_object(body: &[u8]) -> Result<(), InboxError> {
+    if parse_object::<Value>(body)? != json!({}) {
+        return Err(InboxError::Request);
+    }
+    Ok(())
+}
+
+async fn challenge<S: ProofStatus + Send + Sync + 'static>(
+    State(automatic): State<Arc<Automatic<S>>>,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            if uri.query().is_some() {
+                return Err(InboxError::Request);
+            }
+            if !body.is_empty() {
+                empty_object(&body)?;
+            }
+            let sign_url = automatic
+                .inbox
+                .new_challenge(Action::AutomaticSession)
+                .await?;
+            Ok(json!({"sign_url": sign_url}))
+        }
+        .await,
+    )
+}
+
+async fn session<S: ProofStatus + Send + Sync + 'static>(
+    State(automatic): State<Arc<Automatic<S>>>,
+    OriginalUri(uri): OriginalUri,
+    Query(challenge): Query<Challenge>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            empty_object(&body)?;
+            automatic
+                .inbox
+                .authorize(
+                    Action::AutomaticSession,
+                    &uri,
+                    &challenge.challenge,
+                    &headers,
+                    &body,
+                )
+                .await?;
+            let token = automatic.sessions.issue(Instant::now())?;
+            Ok(json!({"token": token, "expires_in": SESSION_LIFETIME.as_secs()}))
+        }
+        .await,
+    )
+}
+
+async fn poll<S: ProofStatus + Send + Sync + 'static>(
+    State(automatic): State<Arc<Automatic<S>>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            automatic.sessions.check(&headers, Instant::now())?;
+            if uri.query().is_some() {
+                return Err(InboxError::Request);
+            }
+            automatic.poll(parse_object(&body)?).await
+        }
+        .await,
+    )
+}
+
+async fn export<S: ProofStatus + Send + Sync + 'static>(
+    State(automatic): State<Arc<Automatic<S>>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            automatic.sessions.check(&headers, Instant::now())?;
+            if uri.query().is_some() {
+                return Err(InboxError::Request);
+            }
+            let input: Operation = parse_object(&body)?;
+            automatic.export(input.operation).await
+        }
+        .await,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_are_bounded_and_expire_at_the_deadline() {
+        let sessions = Sessions::default();
+        let now = Instant::now();
+        let token = sessions.issue(now).unwrap();
+        assert_eq!(token.len(), 43);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert_eq!(
+            sessions.check(&headers, now + SESSION_LIFETIME - Duration::from_secs(1)),
+            Ok(())
+        );
+        assert_eq!(
+            Sessions::default().check(&headers, now),
+            Err(InboxError::SessionAuth)
+        );
+        for _ in 1..MAX_SESSIONS {
+            sessions.issue(now).unwrap();
+        }
+        assert_eq!(sessions.issue(now), Err(InboxError::Unavailable));
+        let expired = now + SESSION_LIFETIME;
+        assert_eq!(
+            sessions.check(&headers, expired),
+            Err(InboxError::SessionAuth)
+        );
+        assert!(sessions.issue(expired).is_ok());
+    }
+}
