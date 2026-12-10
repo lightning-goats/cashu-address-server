@@ -1,5 +1,8 @@
 //! Owner-authenticated payment status, refresh and original proof export.
 
+mod automatic;
+pub use automatic::AutomaticInbox;
+
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -55,6 +58,7 @@ pub struct Inbox<S> {
 enum InboxError {
     Configuration,
     Auth,
+    SessionAuth,
     Request,
     Missing,
     Unavailable,
@@ -69,6 +73,8 @@ enum Action {
     Export,
     Retry,
     Retarget,
+    #[serde(skip)]
+    AutomaticSession,
 }
 
 impl Action {
@@ -78,7 +84,17 @@ impl Action {
             Self::Export => EXPORT,
             Self::Retry => RETRY,
             Self::Retarget => RETARGET,
+            Self::AutomaticSession => automatic::SESSION,
         }
+    }
+
+    fn digest(&self, nonce: &[u8; 32]) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        if matches!(self, Self::AutomaticSession) {
+            digest.update(b"cas-automatic-inbox-challenge-v1\0");
+        }
+        digest.update(nonce);
+        digest.finalize().into()
     }
 }
 
@@ -155,6 +171,26 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         recovery_relays: Vec<Url>,
         fixed_owner: Option<XOnlyPublicKey>,
     ) -> Result<Router, &'static str> {
+        Self::router_with_automatic(
+            db,
+            origin,
+            key,
+            proof_status,
+            recovery_relays,
+            fixed_owner,
+            None,
+        )
+    }
+
+    pub fn router_with_automatic(
+        db: PgPool,
+        origin: Url,
+        key: PublicationKey,
+        proof_status: S,
+        recovery_relays: Vec<Url>,
+        fixed_owner: Option<XOnlyPublicKey>,
+        automatic: Option<AutomaticInbox>,
+    ) -> Result<Router, &'static str> {
         let domain = origin.domain().ok_or("invalid inbox origin")?.to_owned();
         if origin.scheme() != "https"
             || origin.path() != "/"
@@ -194,9 +230,12 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             recovery_relays,
             fixed_owner,
         });
-        Ok(router
-            .layer(middleware::map_response(private))
-            .with_state(inbox))
+        let mut router = router.with_state(inbox.clone());
+        if let Some(automatic) = automatic {
+            let owner = fixed_owner.ok_or("automatic inbox requires a fixed owner")?;
+            router = router.merge(automatic.router(inbox, owner));
+        }
+        Ok(router.layer(middleware::map_response(private)))
     }
 
     async fn new_challenge(&self, action: Action) -> Result<String, InboxError> {
@@ -214,7 +253,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             "INSERT INTO enrollment_challenge (digest, domain, expires_at)
              VALUES ($1, $2, clock_timestamp() + interval '2 minutes')",
         )
-        .bind(Sha256::digest(bytes).as_slice())
+        .bind(action.digest(&bytes).as_slice())
         .bind(&self.domain)
         .execute(&self.db)
         .await
@@ -268,7 +307,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         let updated = sqlx::query(
             "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
              WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()"
-        ).bind(Sha256::digest(secret).as_slice()).bind(&self.domain).execute(&self.db)
+        ).bind(action.digest(&secret).as_slice()).bind(&self.domain).execute(&self.db)
           .await.map_err(|_| InboxError::Unavailable)?;
         if updated.rows_affected() != 1 {
             return Err(InboxError::Auth);
@@ -324,6 +363,15 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         .await
         .map_err(|_| InboxError::Unavailable)?
         .ok_or(InboxError::Missing)?;
+        self.export_proofs(operation, nonce, ciphertext).await
+    }
+
+    async fn export_proofs(
+        &self,
+        operation: Uuid,
+        nonce: Vec<u8>,
+        ciphertext: Vec<u8>,
+    ) -> Result<serde_json::Value, InboxError> {
         let input: PublicationInput = self
             .key
             .open(b"cas-publication-input-v1", operation, ciphertext, nonce)
@@ -571,6 +619,10 @@ fn respond(result: Result<serde_json::Value, InboxError>) -> Response {
                     "Recovery temporarily unavailable",
                 ),
                 InboxError::Auth => (StatusCode::UNAUTHORIZED, "Use a fresh signed challenge"),
+                InboxError::SessionAuth => (
+                    StatusCode::UNAUTHORIZED,
+                    "Use a fresh automatic inbox session",
+                ),
                 InboxError::Request => (StatusCode::BAD_REQUEST, "Invalid recovery request"),
                 InboxError::InvalidTransport => (
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -611,6 +663,14 @@ pub fn edge_router_with_wallet(
     socket: &std::path::Path,
     wallet: Option<&WalletBrowser>,
 ) -> Result<Router, &'static str> {
+    edge_router_with_automatic(socket, wallet, false)
+}
+
+pub fn edge_router_with_automatic(
+    socket: &std::path::Path,
+    wallet: Option<&WalletBrowser>,
+    automatic: bool,
+) -> Result<Router, &'static str> {
     if !socket.is_absolute() {
         return Err("invalid inbox socket path");
     }
@@ -623,11 +683,16 @@ pub fn edge_router_with_wallet(
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|_| "invalid inbox socket client")?;
-    let wallet_routes = Router::new()
+    let mut wallet_routes = Router::new()
         .route(CHALLENGE, post(forward))
         .route(LIST, post(forward))
-        .route(EXPORT, post(forward))
-        .with_state(client.clone());
+        .route(EXPORT, post(forward));
+    if automatic {
+        for path in automatic::PATHS {
+            wallet_routes = wallet_routes.route(path, post(forward));
+        }
+    }
+    let wallet_routes = wallet_routes.with_state(client.clone());
     let wallet_routes = match wallet {
         Some(wallet) => wallet.allow(wallet_routes),
         None => wallet_routes,
@@ -656,7 +721,8 @@ async fn forward(
         return respond(Err(InboxError::Request));
     };
     if target.as_str().len() > 512
-        || ![CHALLENGE, LIST, EXPORT, RETRY, RETARGET].contains(&uri.path())
+        || !([CHALLENGE, LIST, EXPORT, RETRY, RETARGET].contains(&uri.path())
+            || automatic::PATHS.contains(&uri.path()))
     {
         return respond(Err(InboxError::Request));
     }
@@ -667,7 +733,11 @@ async fn forward(
             if values.next().is_some() || value.as_bytes().len() > 22_000 {
                 return respond(Err(InboxError::Request));
             }
-            request = request.header(name, value.clone());
+            let mut value = value.clone();
+            if name == header::AUTHORIZATION {
+                value.set_sensitive(true);
+            }
+            request = request.header(name, value);
         }
     }
     if uri.path() == RETARGET {

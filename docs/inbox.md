@@ -32,6 +32,37 @@ Retry schedules a fresh proof observation for the current verified transport. It
 cannot create a new payment, bypass the proof check or change the spending key.
 Retries are rate-limited per payment.
 
+## Fixed-pilot automatic fallback
+
+Apply migration 0028 before enabling `CAS_INBOX_AUTOMATIC_ENABLED=yes` on
+both the web edge and inbox worker. The worker requires the exact
+`CAS_FIXED_FREE_OWNER`, `CAS_FIXED_FREE_ALIAS` and
+`CAS_DELIVERY_NEW_SINCE_UNIX` used by the fenced delivery worker. The edge
+uses `CAS_INBOX_UPSTREAM` and the existing `CAS_WALLET_API_ORIGIN` browser
+policy. The four routes share a separate ingress bucket of 24 requests
+per minute per source. Allow at least ten seconds between routine polls
+and back off on HTTP 429 or a failed cross-origin fetch.
+
+| POST under `/api/v1/inbox/automatic` | Request | Response |
+| --- | --- | --- |
+| `/challenge` | Empty body or `{}` | `{"sign_url":"…"}` |
+| `/session` | NIP-98 authorization for the returned URL and the exact `{}` body | `{"token":"…","expires_in":600}` |
+| `/poll` | Bearer token and `{}` or `{"before":"<UUID>"}` | `{"operations":["<UUID>"],"next_before":null}` (up to 50 operation IDs, with a UUID cursor when more are available) |
+| `/export` | Bearer token and `{"operation":"<UUID>"}` | `{"token":"<Cashu token>","sats":2}` |
+
+The session token is a 43-character base64url value. Keep it only in
+unlocked browser memory and clear it on lock. The inbox holds at most 32
+session digests in memory and forgets them on restart. HTTP 401 calls for a
+fresh signed session. An out-of-scope export returns 404. An in-scope
+export with zero confirmed unspent proofs returns 409.
+
+Polling and export are limited to original, paid, issued ordinary Lightning
+admissions at or after the inclusive cutoff. Older and reconstructed
+admissions and zaps still use the signed manual inbox. Export checks the
+original proofs at the pinned mint and returns only confirmed unspent
+proofs. Relay and fallback delivery may overlap. The wallet reconciles both
+against the same proof set.
+
 ## Portable encrypted backup
 
 1. In the private inbox, export a payment and select **Download encrypted file**.
