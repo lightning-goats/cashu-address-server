@@ -437,7 +437,7 @@ async function screenshot(page, state) {
 }
 
 async function qrImage(page, text) {
-    const qr = qrcode(0, "M");
+    const qr = qrcode(0, text.length > 2000 ? "L" : "M");
     qr.addData(text);
     qr.make();
     const modules = qr.getModuleCount();
@@ -1092,7 +1092,8 @@ async function directInBrowser(browser, relay, sender) {
         }
     } finally { await browser.close(); }
 })().catch(error => {
-    console.error(error.message);
+    console.error(error.message ?? (typeof error === "string" && error.startsWith("code length overflow")
+        ? error : "Unexpected browser fixture error"));
     console.error(error.stack?.split("\n").slice(1,4).join("\n"));
     process.exitCode = 1;
 });
