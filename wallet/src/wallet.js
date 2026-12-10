@@ -204,7 +204,7 @@ async function submitPending(session, box, state, wallet) {
 export function recoverPending(session, config) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
-        if (!state.pending || state.pending.kind === "melt") return {kind: "empty"};
+        if (!state.pending || state.pending.kind) return {kind: "empty"};
         const wallet = await openMint(config.mint);
         const plan = thaw(state.pending);
         const inputs = await wallet.checkProofsStates(plan.inputs);
