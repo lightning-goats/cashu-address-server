@@ -25,6 +25,15 @@ Reproduce the lockfile scan and target dependency check with the approved
 scanner and the release feature set. A different target or feature set requires
 its own resolution check.
 
+On 2026-12-10, OSV matched those optional packages again and reported three
+advisories for the compiled `serde_json` 1.0.151. The guided setup release pins
+1.0.157, which covers all three published fixes. Verify the version in the
+archive's compiled inventory when promoting an artifact. Review all running
+CAS process pins, including claimant and delivery workers, during rollout.
+[RawValue validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+[JSON stack depth](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) ·
+[Map key UTF-8](https://rustsec.org/advisories/RUSTSEC-2026-0659.html)
+
 ```sh
 osv-scanner scan source --lockfile Cargo.lock --format json
 for package in libsqlite3-sys rsa instant; do

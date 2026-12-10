@@ -22,7 +22,7 @@ hickory-proto = { version = "=0.26.4", default-features = false }
 reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls-manual-roots", "rustls-tls-webpki-roots"] }
 rand = "=0.9.5"
 ring = "=0.17.14"
-serde_json = { version = "=1.0.151", features = ["raw_value"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
 sha2 = "=0.10.9"
 subtle = "=2.6.1"
 sqlx = { version = "=0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "uuid"] }
