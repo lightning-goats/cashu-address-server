@@ -31,7 +31,7 @@ install -m 0644 "$reserve/mint/lg_mint.py" "$reserve/collector/operator_proofs.p
     "$reserve/collector/operator_wrap.cjs" "$goats/web/vendor/nostr.bundle.js" "$support/"
 
 issuer_runtime=""
-if [[ -n "${CAS_WALLET_TEST_MELT_FAULT:-}" || "${CAS_WALLET_TEST_DIRECT:-no}" == yes ]]; then
+if [[ -n "${CAS_WALLET_TEST_MELT_FAULT:-}" || "${CAS_WALLET_TEST_DIRECT:-no}" == yes || "${CAS_WALLET_TEST_DELIVERY_FENCE:-no}" == yes ]]; then
     issuer_archive=$(realpath "${CAS_WALLET_TEST_ISSUER_ARCHIVE:?Provide the approved exact 7994 HOME issuer archive}")
     printf 'b25de819fb70d886e414c4403bc06634474515fa9b6194e9c903fcdcd1a657f6  %s\n' "$issuer_archive" | sha256sum -c -
     issuer_runtime="$root/exact-issuer"
@@ -61,6 +61,7 @@ env -i PATH="$PATH" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \
     CAS_WALLET_TEST_DIRECT="${CAS_WALLET_TEST_DIRECT:-no}" \
     CAS_WALLET_TEST_DIRECT_REAL="${CAS_WALLET_TEST_DIRECT_REAL:-no}" CAS_WALLET_TEST_RECIPIENT="$recipient" \
+    CAS_WALLET_TEST_DELIVERY_FENCE="${CAS_WALLET_TEST_DELIVERY_FENCE:-no}" \
     CAS_WALLET_TEST_AUTOMATIC="${CAS_WALLET_TEST_AUTOMATIC:-no}" \
     CAS_WALLET_TEST_ACCOUNTS="${CAS_WALLET_TEST_ACCOUNTS:-no}" \
     CAS_WALLET_TEST_SCREENSHOTS="${CAS_WALLET_TEST_SCREENSHOTS:-}" \

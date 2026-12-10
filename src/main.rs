@@ -793,6 +793,25 @@ fn relay_policy(name: &'static str) -> Result<Vec<Url>, &'static str> {
 async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> {
     let origin = url("CAS_ORIGIN")?;
     let domain = origin.domain().ok_or("CAS_ORIGIN must have a domain")?;
+    let delivery_fence = if role == PublicationKind::Delivery {
+        match env::var("CAS_DELIVERY_NEW_SINCE_UNIX") {
+            Ok(since) => Some((
+                env::var("CAS_FIXED_FREE_OWNER")
+                    .map_err(|_| "CAS_FIXED_FREE_OWNER is required for fenced delivery")?
+                    .parse()
+                    .map_err(|_| "invalid CAS_FIXED_FREE_OWNER for fenced delivery")?,
+                env::var("CAS_FIXED_FREE_ALIAS")
+                    .map_err(|_| "CAS_FIXED_FREE_ALIAS is required for fenced delivery")?,
+                since
+                    .parse()
+                    .map_err(|_| "invalid CAS_DELIVERY_NEW_SINCE_UNIX")?,
+            )),
+            Err(env::VarError::NotPresent) => None,
+            Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_DELIVERY_NEW_SINCE_UNIX"),
+        }
+    } else {
+        None
+    };
     let (signing_name, handoff_name, relay_name) = match role {
         PublicationKind::Delivery => (
             "delivery-signing-key",
@@ -817,6 +836,11 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
         DirectRelay,
     )
     .map_err(|_| "invalid publisher configuration")?;
+    if let Some((owner, alias, since)) = delivery_fence {
+        publisher = publisher
+            .with_delivery_fence(owner, alias, since)
+            .map_err(|_| "invalid fixed pilot delivery fence")?;
+    }
     if role == PublicationKind::Receipt
         && matches!(
             env::var("CAS_RECEIPT_PREVIOUS_SIGNER_ENABLED").as_deref(),

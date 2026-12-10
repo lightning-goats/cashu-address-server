@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bitcoin::hashes::Hash;
+use bitcoin::{hashes::Hash, secp256k1::XOnlyPublicKey};
 use lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef};
 use nostr::{Event, EventBuilder, Keys, Kind, PublicKey, Tag, Timestamp};
 use ring::aead::{self, Aad, LessSafeKey, Nonce};
@@ -270,12 +270,30 @@ fn paid_receipt(
     Ok((receipt, relays.ok_or(PublicationError::Invalid)?))
 }
 
+struct DeliveryFence {
+    owner: [u8; 32],
+    name: String,
+    since: i64,
+}
+
+impl DeliveryFence {
+    fn sql(&self, first: u8) -> String {
+        format!(
+            "AND p.owner = ${first} AND p.name = ${} AND p.zap_event IS NULL
+             AND p.delivery_admitted_at >= to_timestamp(${}::bigint)",
+            first + 1,
+            first + 2,
+        )
+    }
+}
+
 pub struct Publisher<R> {
     db: PgPool,
     domain: String,
     key: PublicationKey,
     signing: Keys,
     previous_receipt_signer: Option<Keys>,
+    delivery_fence: Option<DeliveryFence>,
     relays: Vec<Url>,
     transport: R,
 }
@@ -304,6 +322,7 @@ impl<R: RelaySink> Publisher<R> {
             key,
             signing,
             previous_receipt_signer: None,
+            delivery_fence: None,
             relays,
             transport,
         })
@@ -316,6 +335,27 @@ impl<R: RelaySink> Publisher<R> {
             return Err(PublicationError::Configuration);
         }
         self.previous_receipt_signer = Some(signing);
+        Ok(self)
+    }
+
+    /// Allow only original Lightning admissions for the fixed pilot from this boundary.
+    pub fn with_delivery_fence(
+        mut self,
+        owner: XOnlyPublicKey,
+        name: String,
+        since: i64,
+    ) -> Result<Self, PublicationError> {
+        if self.key.kind != PublicationKind::Delivery
+            || !crate::lnurl::valid_name(&name)
+            || !(1..=253_402_300_799).contains(&since)
+        {
+            return Err(PublicationError::Configuration);
+        }
+        self.delivery_fence = Some(DeliveryFence {
+            owner: owner.serialize(),
+            name,
+            since,
+        });
         Ok(self)
     }
 
@@ -342,6 +382,10 @@ impl<R: RelaySink> Publisher<R> {
             // The receipt signer does not have access to delivery observations.
             ""
         };
+        let fence_filter = self
+            .delivery_fence
+            .as_ref()
+            .map_or_else(String::new, |f| f.sql(4));
         let query = format!(
             "WITH due AS (
                 SELECT j.operation FROM personal_payment_job j
@@ -349,6 +393,7 @@ impl<R: RelaySink> Publisher<R> {
                 WHERE j.kind = $1 AND p.paid_at IS NOT NULL AND j.finished_at IS NULL
                   AND j.next_attempt_at <= clock_timestamp() AND (j.lease_until IS NULL OR j.lease_until <= clock_timestamp())
                   {observation_filter}
+                  {fence_filter}
                   AND EXISTS (SELECT 1 FROM personal_publication_input i
                               WHERE i.operation = j.operation AND i.kind = j.kind)
                 ORDER BY j.next_attempt_at, j.operation LIMIT 1 FOR UPDATE OF j SKIP LOCKED
@@ -358,10 +403,17 @@ impl<R: RelaySink> Publisher<R> {
              FROM due WHERE j.operation = due.operation AND j.kind = $1
              RETURNING j.operation, j.attempts",
         );
-        sqlx::query_as::<_, (Uuid, i64)>(&query)
+        let mut query = sqlx::query_as::<_, (Uuid, i64)>(&query)
             .bind(self.key.kind.as_str())
             .bind(&self.domain)
-            .bind(token)
+            .bind(token);
+        if let Some(fence) = &self.delivery_fence {
+            query = query
+                .bind(fence.owner.as_slice())
+                .bind(&fence.name)
+                .bind(fence.since);
+        }
+        query
             .fetch_optional(&self.db)
             .await
             .map_err(|_| PublicationError::Storage)
@@ -576,12 +628,17 @@ impl<R: RelaySink> Publisher<R> {
             return Err(PublicationError::Configuration);
         }
         let token = Uuid::new_v4();
-        let lease: Option<ObservationLease> = sqlx::query_as(
+        let fence_filter = self
+            .delivery_fence
+            .as_ref()
+            .map_or_else(String::new, |f| f.sql(3));
+        let sql = format!(
             "WITH due AS (
                 SELECT s.operation FROM personal_delivery_observation s
                 JOIN personal_payment p ON p.operation = s.operation AND p.domain = $2
                 WHERE s.next_observation_at <= clock_timestamp() AND s.state <> 'spent'
                     AND (s.check_until IS NULL OR s.check_until <= clock_timestamp())
+                    {fence_filter}
                 ORDER BY s.next_observation_at, s.operation LIMIT 1 FOR UPDATE OF s SKIP LOCKED
              )
              UPDATE personal_delivery_observation s SET check_token = $1,
@@ -589,12 +646,20 @@ impl<R: RelaySink> Publisher<R> {
              FROM due WHERE s.operation = due.operation
              RETURNING s.operation, s.check_token AS token, s.refresh_after <= clock_timestamp() AS refresh,
                  s.recovery_target_nonce, s.recovery_target_ciphertext",
-        )
-        .bind(token)
-        .bind(&self.domain)
-        .fetch_optional(&self.db)
-        .await
-        .map_err(|_| PublicationError::Storage)?;
+        );
+        let mut query = sqlx::query_as::<_, ObservationLease>(&sql)
+            .bind(token)
+            .bind(&self.domain);
+        if let Some(fence) = &self.delivery_fence {
+            query = query
+                .bind(fence.owner.as_slice())
+                .bind(&fence.name)
+                .bind(fence.since);
+        }
+        let lease = query
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|_| PublicationError::Storage)?;
         let Some(lease) = lease else {
             return Ok(false);
         };
