@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const {randomBytes} = require("node:crypto");
+const {createHash, randomBytes} = require("node:crypto");
 const {chromium} = require(process.env.CAS_PLAYWRIGHT_MODULE);
 const qrcode = require("../../web/vendor/qrcode.js");
 const [root, edge, mintUpstream] = process.argv.slice(2);
@@ -26,6 +26,11 @@ let firstSwap;
 const fault = process.env.CAS_WALLET_TEST_SWAP_FAULT || "after";
 const integratedReceive = process.env.CAS_WALLET_TEST_RECEIVE === "yes";
 const automatic = process.env.CAS_WALLET_TEST_AUTOMATIC === "yes";
+const automaticInbox = process.env.CAS_WALLET_TEST_AUTOMATIC_INBOX === "yes";
+const fallbackOperation = "474e7e3a-e408-4787-8f60-de17caef66c0";
+let fallbackToken;
+let automaticPolls = 0;
+let automaticSessions = 0;
 const direct = process.env.CAS_WALLET_TEST_DIRECT === "yes";
 let directLookup;
 let recipientSwaps = 0;
@@ -68,7 +73,51 @@ const edgeRequest = (request) => new Promise((resolve, reject) => {
     req.end(request.postDataBuffer() || undefined);
 });
 
+function mockAutomaticInbox(verifyEvent) {
+    const challenges = new Set();
+    const tokens = new Set();
+    const prefix = "/api/v1/inbox/automatic/";
+    return async (route, request, url) => {
+        const headers = {"access-control-allow-origin":walletOrigin,"access-control-allow-methods":"POST, OPTIONS",
+            "access-control-allow-headers":"content-type, authorization", "cache-control":"no-store"};
+        if (request.method() === "OPTIONS") return route.fulfill({status:204,headers});
+        assert.equal(request.method(),"POST");
+        const body = request.postData() ?? "";
+        const auth = request.headers().authorization;
+        const path = url.pathname.slice(prefix.length);
+        if (path === "challenge") {
+            const challenge = randomBytes(32).toString("base64url");
+            challenges.add(challenge);
+            return route.fulfill({headers,json:{sign_url:casOrigin+prefix+"session?challenge="+challenge}});
+        }
+        if (path === "session") {
+            assert(challenges.delete(url.searchParams.get("challenge")));
+            assert.match(auth,/^Nostr /);
+            const event = JSON.parse(Buffer.from(auth.slice(6),"base64").toString());
+            assert(verifyEvent(event));
+            assert.equal(event.kind,27235);
+            const digest = createHash("sha256").update(body).digest("hex");
+            assert.deepEqual(event.tags,[["u",url.href],["method","POST"],["payload",digest]]);
+            assert.equal(body,"{}");
+            const token = randomBytes(32).toString("base64url");
+            tokens.add("Bearer "+token);
+            automaticSessions++;
+            return route.fulfill({headers,json:{token,expires_in:120}});
+        }
+        if (!tokens.has(auth)) return route.fulfill({headers,status:401,json:{}});
+        if (path === "poll") {
+            automaticPolls++;
+            assert.equal(body,"{}");
+            return route.fulfill({headers,json:{operations:fallbackToken ? [fallbackOperation] : [],next_before:null}});
+        }
+        assert.equal(path,"export");
+        assert.equal(JSON.parse(body).operation,fallbackOperation);
+        return route.fulfill({headers,json:{token:fallbackToken,sats:15}});
+    };
+}
+
 async function contextFor(browser, key = ownerSecret, recipient = false) {
+    const fallback = automaticInbox ? mockAutomaticInbox((await import("nostr-tools/pure")).verifyEvent) : undefined;
     const context = await browser.newContext({serviceWorkers: "block", acceptDownloads: true,
         viewport: mobile ? {width:360,height:780} : {width:1280,height:900},
         isMobile:mobile, hasTouch:mobile});
@@ -91,6 +140,7 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
         }
         if (url.origin === casOrigin) {
+            if (fallback && url.pathname.startsWith("/api/v1/inbox/automatic/")) return fallback(route,request,url);
             if (direct && !realDirectLookup && url.pathname === "/api/v1/direct-cashu/recipient") {
                 assert.equal(request.method(), "GET");
                 assert(!request.headers().authorization && !request.headers().cookie);
@@ -834,7 +884,7 @@ async function directInBrowser(browser, relay, sender) {
         await waitForFile("issuance-ready");
         let token;
         let gifts;
-        if (integratedReceive && !automatic) {
+        if (integratedReceive && !automatic && !automaticInbox) {
             await wallet.getByRole("button",{name:"Load Lightning payments"}).click();
             await wallet.getByText("Ecash issued",{exact:false}).waitFor();
             const exported = wallet.waitForResponse(response=>new URL(response.url()).pathname==="/api/v1/inbox/export" && response.request().method()==="POST");
@@ -858,6 +908,8 @@ async function directInBrowser(browser, relay, sender) {
                 sendGift(gifts.invalid);
                 assert.equal(swapRequests,0);
                 sendGift([gifts.first,gifts.first]);
+            } else if (automaticInbox) {
+                fallbackToken = token;
             } else {
                 await paste(wallet,token);
             }
@@ -865,7 +917,7 @@ async function directInBrowser(browser, relay, sender) {
         assert.match(token,/^cashu[AB]/);
         assert.equal(signedExports,1);
 
-        await wallet.getByRole("status").filter({hasText:"Import pending"}).waitFor({timeout:8000})
+        await wallet.getByRole("status").filter({hasText:"Import pending"}).waitFor({timeout:automaticInbox ? 16000 : 8000})
             .catch(async()=>{throw new Error("Import step failed: "+await wallet.locator("#status").textContent());});
         assert.equal(acceptedSwaps,fault === "after" ? 1 : 0);
         assert.equal(await wallet.locator("#balance").textContent(),"0");
@@ -877,6 +929,10 @@ async function directInBrowser(browser, relay, sender) {
             await secondTab.getByText("Automatic claiming is connected.").waitFor();
             sendGift([gifts.first,gifts.replay]);
             assert.equal(await wallet.locator("#activity-list li").count(),1);
+        } else if (automaticInbox) {
+            assert(automaticPolls > 0 && automaticSessions > 0);
+            await wallet.waitForFunction(()=>document.querySelector("#balance").textContent==="14");
+            await openWallet(secondTab,true);
         } else {
             await openWallet(secondTab,true);
             await Promise.all([wallet,secondTab].map(page=>page.getByRole("button",{name:"Recover pending import"}).click()));
@@ -941,6 +997,17 @@ async function directInBrowser(browser, relay, sender) {
             accepted_swaps:acceptedSwaps,swap_requests:swapRequests,nut09_recoveries:restores,original_proofs_spent:spentOriginals,
             new_proofs_unspent:unspentOutputs,
             net_sats:14,parallel_duplicate_credit_sats:0,encrypted_backup_restored:true,wrong_backup_passphrase_denied:true}));
+        if (automaticInbox) {
+            await secondTab.close();
+            await restored.close();
+            await view(wallet,"settings");
+            await wallet.getByRole("button",{name:"Lock wallet"}).click();
+            await wallet.getByText("Wallet locked.").waitFor();
+            const countAtLock = automaticPolls;
+            await new Promise(resolve=>setTimeout(resolve,8500));
+            assert.equal(automaticPolls,countAtLock);
+            console.log("Signed inbox polled without another Nostr signature, recovered, preserved replay protection and stopped at lock.");
+        }
         if (expiryTest) {
             await restored.close();
             await secondTab.close();
