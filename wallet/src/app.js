@@ -28,6 +28,7 @@ let activityLimit = 10;
 let stopAutomaticClaims;
 let stopInboxSync;
 let inboxAccess;
+let deferredReceipt;
 const notice = value => { node("status").textContent = value; };
 
 const views = [...document.querySelectorAll("[data-wallet-view]")];
@@ -106,11 +107,23 @@ node("wallet-account").hidden = false;
 node("select-owner").hidden = !baseConfig.multipleAccounts;
 if (baseConfig.directCashu) node("review-address").textContent = "Review payment";
 
+function showAutomaticReceipt(active, result) {
+    if (session !== active) return;
+    if (busy) {
+        if (result.kind === "credited" || result.kind === "pending") deferredReceipt = {active, result};
+        return;
+    }
+    if (result.kind === "credited") notice(`Automatically credited ${result.sats} sats.`);
+    if (result.kind === "pending") notice("Import pending. The wallet will check it automatically.");
+    void render().catch(() => notice("Reopen the wallet to refresh its balance."));
+}
+
 function stopReceiving() {
     stopAutomaticClaims?.();
     stopInboxSync?.();
     stopAutomaticClaims = undefined;
     stopInboxSync = undefined;
+    deferredReceipt = undefined;
     node("automatic-claim-status").hidden = true;
     node("automatic-inbox-status").hidden = true;
 }
@@ -121,12 +134,7 @@ function startReceiving() {
     const active = session;
     const callbacks = {
         canClaim: () => session === active && !busy,
-        onChange: result => {
-            if (session !== active || busy) return;
-            if (result.kind === "credited") notice(`Automatically credited ${result.sats} sats.`);
-            if (result.kind === "pending") notice("Import pending. The wallet will check it automatically.");
-            void render().catch(() => notice("Reopen the wallet to refresh its balance."));
-        },
+        onChange: result => showAutomaticReceipt(active, result),
     };
     if (config.deliverySigner || config.directCashu) {
         const status = node("automatic-claim-status");
@@ -296,6 +304,11 @@ async function action(run) {
     } finally {
         busy = false;
         controls.forEach(control => { control.disabled = false; });
+        if (deferredReceipt) {
+            const receipt = deferredReceipt;
+            deferredReceipt = undefined;
+            showAutomaticReceipt(receipt.active, receipt.result);
+        }
     }
 }
 class PublicError extends Error {}
@@ -303,6 +316,7 @@ class PublicError extends Error {}
 async function ensureOwner() {
     inboxAccess = undefined;
     try {
+        if (location.origin !== config.origin || !window.isSecureContext) throw new Error("Open the approved wallet origin.");
         if (config.automaticInbox && cas) {
             try {
                 inboxAccess = await cas.openAutomaticInbox();

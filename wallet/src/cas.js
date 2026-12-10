@@ -63,7 +63,7 @@ export function casClient({cas, owner}) {
         if (!url || url.origin !== cas || url.pathname !== signedPath || url.username
             || url.password || url.hash || [...url.searchParams].length !== 1
             || !/^[A-Za-z0-9_-]{43}$/.test(url.searchParams.get("challenge"))) {
-            throw new CasError("The address service returned an invalid signing challenge.");
+            throw new CasError("The address service returned an invalid signing challenge.", 502);
         }
         const body = JSON.stringify(payload);
         const hash = await crypto.subtle.digest("SHA-256", encoder.encode(body));
@@ -81,14 +81,21 @@ export function casClient({cas, owner}) {
             || JSON.stringify(signedEvent.tags) !== JSON.stringify(event.tags) || !verifyEvent(signedEvent)) {
             throw new CasError("The signer did not authorize this address action.");
         }
-        return post(url.href, body, "Nostr " + btoa(JSON.stringify(signedEvent)));
+        try {
+            return await post(url.href, body, "Nostr " + btoa(JSON.stringify(signedEvent)));
+        } catch (error) {
+            // The signed event was verified locally. Inbox availability cannot
+            // take away access to the owner's local wallet.
+            if (action === "automatic" && error instanceof CasError) return;
+            throw error;
+        }
     }
 
     async function openAutomaticInbox() {
         const session = await signed("automatic", {});
         if (typeof session?.token !== "string" || !/^(?:[a-f0-9]{64}|[A-Za-z0-9_-]{43})$/.test(session.token)
             || !Number.isSafeInteger(session.expires_in) || session.expires_in < 1 || session.expires_in > 28800) {
-            throw new CasError("The address service returned an invalid receipt session.");
+            return undefined;
         }
         const send = (path, payload, signal) => post(cas + "/api/v1/inbox/automatic/" + path,
             JSON.stringify(payload), "Bearer " + session.token, signal);
