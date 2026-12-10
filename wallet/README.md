@@ -119,7 +119,40 @@ state, forwards only the necessary local HTTP routes, and uses generated
 fixture credentials and a simulated reserve. Both runs also exercise
 the NIP-98 inbox receive path. There is no real Lightning payment.
 
-An older backup may omit a confirmed or pending spend, its change
-material, or later received proofs. Fencing the old profile and
-reconciling restored proof states and pending intents are separate
-recovery work. The paid-invoice history is local to the vault snapshot.
+## Restored vaults and bearer handoffs
+
+After restoring an encrypted backup, resolve any saved operation first.
+Then check proofs with the pinned mint before receiving, spending, or
+revealing a handoff. The wallet removes proofs confirmed spent and keeps
+the vault held if any returned state is pending or the result is
+incomplete. The old profile must be fenced before restoring. Snapshots
+taken before an operation can omit its change, later receipts, or a
+bearer handoff. Proof-state reconciliation cannot reconstruct that
+missing material or a paid-invoice marker. Save a fresh backup after
+the wallet confirms each custody change.
+
+A Cashu send shows the amount and the mint input fee for creating the
+token. The wallet saves the exact swap plan before submitting it. A
+successful swap commits the reserved handoff proofs and any change
+together. Backups taken after saving a pending plan can recover it, and
+backups taken after completion retain the exact handoff. The wallet
+checks that handoff proofs are unspent before displaying the token.
+Anyone holding the token can redeem it. The recipient may pay the mint's
+input fee when redeeming.
+
+## Lightning Address
+
+Enter a whole-sat amount and an address served by a CORS-capable HTTPS
+endpoint. Discovery and the callback run in the browser with credentials
+omitted and redirects disabled. The callback invoice must bind the
+original LNURL metadata and requested amount before the wallet opens
+its normal BOLT11 review. Wallet CSP permits HTTPS connections for
+discovery and callback. Mint requests still use the pinned mint.
+
+With exact-issuer melt testing enabled, the browser fixture also tests
+Lightning Address validation, pending Cashu send backup/recovery,
+byte-identical handoff after restore, recipient redemption, and
+reconciliation of a pre-send backup. Set `CAS_WALLET_TEST_SWAP_FAULT` and
+`CAS_WALLET_TEST_MELT_FAULT` to `before` or `after` for the respective
+request-loss and response-loss runs. Set `TMPDIR` to a workspace scratch
+filesystem if the fixture archive exceeds the default temporary quota.

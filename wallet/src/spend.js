@@ -1,6 +1,6 @@
 import {hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {bech32, hex} from "@scure/base";
-import {decode, encode, withWalletWriter} from "./vault.js";
+import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 import {openMint} from "./wallet.js";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -13,7 +13,7 @@ const signatureKey = ({id, amount, C_}) => JSON.stringify([id, amount, C_]);
 
 export class SpendError extends Error {}
 
-function parseInvoice(input) {
+export function parseInvoice(input) {
     const text = input.trim().replace(/^lightning:/i, "");
     const invalid = () => new SpendError("Enter a mainnet BOLT11 invoice with a whole-sat amount.");
     try {
@@ -25,20 +25,21 @@ function parseInvoice(input) {
         const pico = BigInt(match[1]) * scale[match[2]];
         const amount = Number(pico / 10000n);
         if (pico % 10000n || !sat(amount) || !amount) throw invalid();
-        let paymentHash;
+        const hashes = {};
         const end = words.length - 104;
         for (let i = 7; i < end;) {
             if (i + 3 > end) throw invalid();
             const length = words[i+1] * 32 + words[i+2];
             if (i + 3 + length > end) throw invalid();
-            if (words[i] === 1) { // BOLT11 'p' tag
-                if (paymentHash || length !== 52) throw invalid();
-                paymentHash = hex.encode(bech32.fromWords(words.slice(i+3, i+3+length)));
+            const field = words[i] === 1 ? "paymentHash" : words[i] === 23 ? "descriptionHash" : null;
+            if (field) {
+                if (hashes[field] || length !== 52) throw invalid();
+                hashes[field] = hex.encode(bech32.fromWords(words.slice(i+3, i+3+length)));
             }
             i += 3 + length;
         }
-        if (!paymentHash) throw invalid();
-        return {request: text.toLowerCase(), amount, paymentHash};
+        if (!hashes.paymentHash) throw invalid();
+        return {request: text.toLowerCase(), amount, ...hashes};
     } catch {
         throw invalid();
     }
@@ -52,6 +53,7 @@ function quoteMatches(quote, wanted) {
 
 export async function reviewSpend(session, config, invoice) {
     const {box, state} = await session.read();
+    requireReconciled(state);
     if (state.pending) throw new SpendError("Resolve the pending wallet operation first.");
     const payment = parseInvoice(invoice);
     if (state.paidInvoices?.includes(payment.paymentHash)) throw new SpendError("This invoice was already paid by this wallet.");
@@ -76,6 +78,7 @@ export async function reviewSpend(session, config, invoice) {
 export function confirmSpend(session, config, review) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
+        requireReconciled(state);
         if (state.pending || box.id !== review.vaultId || box.revision !== review.revision) {
             throw new SpendError("The wallet changed. Review a fresh quote.");
         }

@@ -20,7 +20,7 @@ binary=${CAS_WALLET_TEST_BINARY:-"$target/debug/cashu-address-server"}
 if [[ -z "${CAS_WALLET_TEST_BINARY:-}" ]]; then cargo build --locked --bin cashu-address-server; fi
 [[ -x "$binary" && -x "$target/debug/examples/manual_wallet_fixture_inbox" ]]
 
-root=$(mktemp -d /tmp/cas-manual-wallet-test.XXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/cas-manual-wallet-test.XXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 mkdir "$root/support"
 support="$root/support"

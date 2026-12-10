@@ -1,7 +1,7 @@
 import {getDecodedToken, hasValidDleq, Mint, OutputData, PaymentRequest, Wallet} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {nprofileEncode} from "nostr-tools/nip19";
-import {decode, encode, withWalletWriter} from "./vault.js";
+import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 
 const encoder = new TextEncoder();
 const hex = data => Array.from(data, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -44,6 +44,26 @@ export async function openMint(origin) {
     return wallet;
 }
 
+export function reconcileRestored(session, config) {
+    return withWalletWriter(async () => {
+        const {box, state} = await session.read();
+        if (!state.restoreCheck) return {kind: "checked", spent: 0};
+        if (state.pending) return {kind: "pending-operation"};
+        if (new Set(state.proofs.map(proof => proof.secret)).size !== state.proofs.length) {
+            throw new Error("The restored wallet contains repeated proofs.");
+        }
+        const wallet = await openMint(config.mint);
+        const {unspent, pending, spent} = await wallet.groupProofsByState(state.proofs);
+        if (unspent.length + pending.length + spent.length !== state.proofs.length) {
+            throw new Error("The mint did not classify every restored proof.");
+        }
+        const invalid = new Set(spent.map(proof => proof.secret));
+        await session.commit(box, {...state, proofs: state.proofs.filter(proof => !invalid.has(proof.secret)),
+            restoreCheck: Boolean(pending.length)});
+        return {kind: pending.length ? "pending-proofs" : "checked", spent: spent.length};
+    });
+}
+
 export function newWallet() {
     return {spending: secret(), transport: secret(), requestId: crypto.randomUUID(), proofs: [], imported: [], pending: null};
 }
@@ -63,7 +83,7 @@ export async function receiveFingerprint(state) {
     return hex(digest.subarray(0, 8));
 }
 
-function readToken(encoded, keysets, config, spending) {
+function readToken(encoded, keysets, config, spending, requireLocked) {
     if (typeof encoded !== "string" || encoded.length > 128 * 1024) throw new Error("The token is too large.");
     let token;
     try {
@@ -75,6 +95,9 @@ function readToken(encoded, keysets, config, spending) {
         token.unit !== "sat" || !token.proofs.length || token.proofs.length > 64) {
         throw new Error("Use a sat token from the configured mint.");
     }
+    if (!requireLocked && token.proofs.every(proof => /^[a-f0-9]{64}$/i.test(proof.secret))) {
+        return {token, locked: false};
+    }
     const recipient = publicKey(spending);
     for (const proof of token.proofs) {
         let lock;
@@ -85,7 +108,7 @@ function readToken(encoded, keysets, config, spending) {
             throw new Error("This token is not locked exclusively to this wallet.");
         }
     }
-    return token;
+    return {token, locked: true};
 }
 
 async function fingerprints(proofs) {
@@ -156,9 +179,10 @@ async function commitOutputs(session, box, state, wallet, proofs) {
 export function importToken(session, config, encoded, receipt = false) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
+        requireReconciled(state);
         if (state.pending) throw new Error("Resolve the pending wallet operation before importing another token.");
         const wallet = await openMint(config.mint);
-        const token = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending);
+        const {token, locked} = readToken(encoded, wallet.keyChain.getKeysets(), config, state.spending, receipt);
         const ids = await fingerprints(token.proofs);
         if (new Set(ids).size !== ids.length) throw new Error("The token repeats an input proof.");
         const prior = ids.filter(id => state.imported.includes(id)).length;
@@ -171,7 +195,7 @@ export function importToken(session, config, encoded, receipt = false) {
             await wallet.keyChain.ensureKeysetKeys(id);
         }
         const preview = await wallet.prepareSwapToReceive(token, {requireDleq: true});
-        preview.inputs = wallet.signP2PKProofs(preview.inputs, state.spending, preview.keepOutputs);
+        if (locked) preview.inputs = wallet.signP2PKProofs(preview.inputs, state.spending, preview.keepOutputs);
         const pending = {...freeze(preview, ids), receipt};
         const next = {...state, pending};
         const saved = await session.commit(box, next);
@@ -193,7 +217,7 @@ async function submitPending(session, box, state, wallet) {
 export function recoverPending(session, config) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
-        if (!state.pending || state.pending.kind === "melt") return {kind: "empty"};
+        if (!state.pending || state.pending.kind) return {kind: "empty"};
         const wallet = await openMint(config.mint);
         const plan = thaw(state.pending);
         const inputs = await wallet.checkProofsStates(plan.inputs);

@@ -18,6 +18,20 @@ const config = {
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
     multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
 };
+const addressOrigins = (process.env.WALLET_LIGHTNING_ADDRESS_ORIGINS ??
+    (fixture ? "https://tip.example.com" : config.cas)).split(/\s+/).filter(Boolean);
+config.addressOrigins = [...new Set(addressOrigins.map(value => {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.port
+        || url.pathname !== "/" || url.search || url.hash) {
+        throw new Error("Lightning Address destinations must be HTTPS origins.");
+    }
+    return url.origin;
+}))];
+const connections = [...new Set([
+    ...(runtime ? ["'self'"] : []),
+    config.mint, ...(config.casReceive ? [config.cas] : []), ...config.addressOrigins,
+])];
 const out = fixture ? "dist-fixture" : "dist";
 await mkdir(out, {recursive: true});
 await build({
@@ -27,7 +41,7 @@ await build({
 for (const file of ["index.html", "wallet.css", "LICENSES.md"]) await copyFile(file, `${out}/${file}`);
 for (const file of ["qrcode.LICENSE", "jsQR.LICENSE"]) await copyFile(`../web/vendor/${file}`, `${out}/${file}`);
 await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
-    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${runtime ? "'self' " : ""}${config.mint}${config.casReceive ? " " + config.cas : ""}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
+    `default-src 'none'; script-src 'self'; style-src 'self'; connect-src ${connections.join(" ")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n`);
 for (const [path, name] of [
     ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
     ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],
