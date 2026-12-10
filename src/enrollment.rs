@@ -48,6 +48,7 @@ pub struct Enrollment {
     route_key_id: String,
     route_key: LessSafeKey,
     organization_only: bool,
+    fixed_free: Option<(XOnlyPublicKey, String)>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -93,12 +94,27 @@ impl Enrollment {
             route_key_id,
             route_key: LessSafeKey::new(key),
             organization_only: false,
+            fixed_free: None,
         })
     }
 
     pub fn for_organization(mut self) -> Self {
         self.organization_only = true;
         self
+    }
+
+    /// Restrict this web enrollment instance to one initial Free registration.
+    pub fn with_fixed_free(
+        mut self,
+        owner: &str,
+        name: String,
+    ) -> Result<Self, EnrollmentError> {
+        if self.organization_only || !crate::lnurl::valid_name(&name) {
+            return Err(EnrollmentError::Configuration);
+        }
+        let owner = owner.parse().map_err(|_| EnrollmentError::Configuration)?;
+        self.fixed_free = Some((owner, name));
+        Ok(self)
     }
 
     /// Issue a URL to sign as the NIP-98 `u` tag. The caller must apply HTTP
@@ -206,7 +222,20 @@ impl Enrollment {
             .await
             .map_err(|_| EnrollmentError::Storage)?;
         let (version, disclose) = route.unwrap_or((0, false));
-        let name = self.recipient_name(&self.db, &owner, &generated).await?;
+        let name = if let Some((_, name)) = &self.fixed_free {
+            sqlx::query_scalar(
+                "SELECT name FROM address
+                 WHERE domain = $1 AND owner = $2 AND name = $3 AND kind = 'free'",
+            )
+            .bind(self.domain())
+            .bind(owner.as_slice())
+            .bind(name)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?
+        } else {
+            self.recipient_name(&self.db, &owner, &generated).await?
+        };
         Ok(CurrentSettings {
             address: name
                 .filter(|_| version > 0)
@@ -306,6 +335,13 @@ impl Enrollment {
         url.query_pairs_mut().append_pair("challenge", challenge);
         let owner = authorize(authorization, url.as_str(), body, current_unix_seconds)
             .ok_or(EnrollmentError::Authorization)?;
+        if self
+            .fixed_free
+            .as_ref()
+            .is_some_and(|(allowed, _)| *allowed != owner)
+        {
+            return Err(EnrollmentError::Authorization);
+        }
         let mut form: RouteForm =
             serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
         if let Some(profile) = &mut form.profile {
@@ -316,6 +352,9 @@ impl Enrollment {
             .checked_add(1)
             .filter(|_| form.expected_version >= 0)
             .ok_or(EnrollmentError::Request)?;
+        if self.fixed_free.is_some() && version != 1 {
+            return Err(EnrollmentError::StaleVersion);
+        }
         let request = LockedRequest::parse(&form.wallet_request, &self.mint, &self.relays)
             .map_err(|_| EnrollmentError::Request)?;
         let generated = generated_name(owner)?;
@@ -367,10 +406,23 @@ impl Enrollment {
             return Err(EnrollmentError::Suspended);
         }
 
-        let name = self
-            .recipient_name(&mut *tx, &owner, &generated)
-            .await?
-            .ok_or(EnrollmentError::AddressUnavailable)?;
+        let name = if let Some((_, name)) = &self.fixed_free {
+            let organization_domain: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain = $1)",
+            )
+            .bind(domain)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+            if organization_domain {
+                return Err(EnrollmentError::Configuration);
+            }
+            name.clone()
+        } else {
+            self.recipient_name(&mut *tx, &owner, &generated)
+                .await?
+                .ok_or(EnrollmentError::AddressUnavailable)?
+        };
         let current: i64 = sqlx::query_scalar(
             "SELECT coalesce(max(version), 0) FROM wallet_route WHERE owner = $1 AND domain = $2",
         )
@@ -382,7 +434,7 @@ impl Enrollment {
         if current != form.expected_version {
             return Err(EnrollmentError::StaleVersion);
         }
-        if version == 1 && name == generated {
+        if version == 1 && (self.fixed_free.is_some() || name == generated) {
             let inserted = sqlx::query(
                 "INSERT INTO address (domain, name, owner, kind) VALUES ($1, $2, $3, 'free')
                  ON CONFLICT DO NOTHING",

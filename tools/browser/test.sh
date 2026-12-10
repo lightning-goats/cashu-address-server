@@ -30,11 +30,14 @@ binary="$target/debug/cashu-address-server"
 "$pg_bin/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
     -o "-c listen_addresses='' -c unix_socket_directories='$root'" -w start >/dev/null
 
-port=$(python3 - <<'PY'
+read -r port wallet_port other_port < <(python3 - <<'PY'
 import socket
-with socket.socket() as listener:
-    listener.bind(("127.0.0.1", 0))
-    print(listener.getsockname()[1])
+from contextlib import ExitStack
+with ExitStack() as stack:
+    listeners = [stack.enter_context(socket.socket()) for _ in range(3)]
+    for listener in listeners:
+        listener.bind(("127.0.0.1", 0))
+    print(*(listener.getsockname()[1] for listener in listeners))
 PY
 )
 mkdir -m 0700 "$root/sockets" "$root/credentials"
@@ -51,6 +54,9 @@ export CAS_DB_SOCKET="$root" CAS_DB_USER=cas_test CAS_DB_NAME=postgres \
     CAS_MINT_URL=https://mint.example.com CAS_APPROVED_RELAYS=wss://relay.example.com \
     CAS_ORIGIN="https://localhost:$port" CAS_EDGE_ENDPOINT="$root/sockets/web.sock" \
     CAS_INBOX_ENDPOINT="$root/sockets/inbox.sock"
+if [[ "${CAS_TEST_WALLET_BROWSER:-no}" == yes ]]; then
+    export CAS_WALLET_API_ORIGIN="https://localhost:$wallet_port" CAS_TEST_OTHER_ORIGIN="https://localhost:$other_port"
+fi
 "$binary" migrate
 psql -h "$root" -U cas_test -d postgres -v ON_ERROR_STOP=1 -f "$project/deploy/native/create-db.sql" >/dev/null
 psql -h "$root" -U cas_test -d postgres -f "$project/deploy/native/roles.sql" >/dev/null 2>&1
@@ -80,6 +86,15 @@ http {
         ssl_certificate $root/tls.crt;
         ssl_certificate_key $root/tls.key;
         location / { proxy_pass http://cas_fixture; proxy_next_upstream off; }
+    }
+    server {
+        listen 127.0.0.1:$wallet_port ssl;
+        listen 127.0.0.1:$other_port ssl;
+        server_name localhost;
+        ssl_certificate $root/tls.crt;
+        ssl_certificate_key $root/tls.key;
+        default_type text/html;
+        return 200 '<!doctype html><title>Disposable browser origin</title>';
     }
 }
 NGINX

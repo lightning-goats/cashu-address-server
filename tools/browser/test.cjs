@@ -27,6 +27,58 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         const pageErrors = [];
         page.on("pageerror", (error) => pageErrors.push(error.message));
 
+        const walletOrigin = process.env.CAS_WALLET_API_ORIGIN;
+        if (walletOrigin && process.env.CAS_TEST_OTHER_ORIGIN) {
+            const crossOrigin = await context.newPage();
+            const otherOrigin = process.env.CAS_TEST_OTHER_ORIGIN;
+            crossOrigin.on("requestfailed", (request) => {
+                const url = new URL(request.url());
+                if (request.method() !== "POST" || url.pathname === "/api/v1/account/challenge") {
+                    console.log("Fixture browser network result:", request.method(), url.pathname, request.failure().errorText);
+                }
+            });
+            const post = (path, body, authorization) => crossOrigin.evaluate(async ({url, body, authorization}) => {
+                const headers = {"Content-Type": "application/json"};
+                if (authorization) headers.Authorization = authorization;
+                const response = await fetch(url, {
+                    method: "POST",
+                    credentials: "omit",
+                    redirect: "error",
+                    headers,
+                    body: JSON.stringify(body),
+                });
+                return {status: response.status, data: await response.json()};
+            }, {url: origin + path, body, authorization});
+            await crossOrigin.goto(walletOrigin);
+            const preflight = await context.request.fetch(origin + "/api/v1/account/challenge", {
+                method: "OPTIONS",
+                headers: {"Origin": walletOrigin, "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization,content-type"},
+            });
+            assert.equal(preflight.status(), 200);
+            assert.equal(preflight.headers()["access-control-allow-origin"], walletOrigin);
+            const challenge = await post("/api/v1/account/challenge", {});
+            assert.equal(challenge.status, 200);
+            assert.equal(new URL(challenge.data.sign_url).origin, origin);
+            const inboxChallenge = await post("/api/v1/inbox/challenge", {action: "list"});
+            assert.equal(inboxChallenge.status, 200);
+            const inboxUrl = new URL(inboxChallenge.data.sign_url);
+            const unsigned = await post(inboxUrl.pathname + inboxUrl.search, {});
+            assert.equal(unsigned.status, 401);
+            const event = await crossOrigin.evaluate(async (tags) => window.nostr.signEvent({
+                kind: 27235, created_at: Math.floor(Date.now() / 1000), content: "", tags,
+            }), [["u", inboxUrl.href], ["method", "POST"], ["payload", createHash("sha256").update("{}").digest("hex")]]);
+            const authorization = "Nostr " + Buffer.from(JSON.stringify(event)).toString("base64");
+            const signed = await post(inboxUrl.pathname + inboxUrl.search, {}, authorization);
+            assert.equal(signed.status, 200);
+            assert.deepEqual(signed.data.payments, []);
+            assert.equal((await post(inboxUrl.pathname + inboxUrl.search, {}, authorization)).status, 401);
+            await assert.rejects(post("/api/v1/inbox/retry", {}), /Failed to fetch/);
+            await crossOrigin.goto(otherOrigin);
+            await assert.rejects(post("/api/v1/account/challenge", {}), /Failed to fetch/);
+            await crossOrigin.close();
+        }
+
         const initial = await page.goto(origin + "/cas/setup");
         assert.ok(initial.headers()["content-security-policy"].includes("form-action 'none'"));
         await page.getByRole("button", {name: "Load existing settings"}).click();
@@ -134,7 +186,12 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
 
         await page.getByRole("link", {name: "Open payment page"}).click();
         await page.getByRole("heading", {name, exact: true}).waitFor();
-        assert.equal(await page.locator("img").count(), 0);
+        assert.equal(await page.locator("#payment img").count(), 0);
+        if (process.env.CAS_SITE_BRAND === "lightning-goats") {
+            await page.locator("#brand-logo").waitFor();
+            await page.locator("#brand-logo").evaluate((image) => image.decode());
+            assert.equal(await page.locator("#brand-logo").getAttribute("src"), "/cas/assets/lightning-goats.png");
+        }
         assert.equal(await page.locator("#payment-address").textContent(), address);
         assert.ok(await page.locator("#lightning-qr").evaluate((node) => node.width > 150));
         assert.ok(await page.locator("#cashu-qr").evaluate((node) => node.width > 150));
@@ -146,7 +203,7 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
 
         await page.goto(origin + "/cas/inbox");
         await page.getByRole("button", {name: "Sign to view payments"}).click();
-        await page.getByRole("status").filter({hasText: "No incoming payments."}).waitFor();
+        await page.getByRole("heading", {name: "No incoming payments yet"}).waitFor();
 
         const operation = "00000000-0000-4000-8000-000000000123";
         const recoveryToken = "cashuA" + Buffer.from(JSON.stringify({token: [{mint: "https://mint.example.com", proofs: [

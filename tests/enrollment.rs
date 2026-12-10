@@ -281,6 +281,200 @@ async fn requires_exact_signed_action_and_consumes_the_challenge(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(pool: PgPool) {
+    roles::apply_role_grants(&pool);
+    let web = roles::role_pool(&pool, "cas_web").await;
+    let key = signer(27);
+    let owner = key.x_only_public_key().0.to_string();
+    let service = service(web).with_fixed_free(&owner, "sat".into()).unwrap();
+
+    let left = service.start_challenge().await.unwrap();
+    let right = service.start_challenge().await.unwrap();
+    let left_token = challenge(&left);
+    let right_token = challenge(&right);
+    let body = form(0, false);
+    let time = now();
+    let auth = authorization(&key, &left, "POST", &body, time, false);
+    let other = authorization(&signer(28), &left, "POST", &body, time, false);
+    assert!(matches!(
+        service.apply_route(&left_token, &other, &body, time).await,
+        Err(EnrollmentError::Authorization)
+    ));
+    assert!(matches!(
+        service.apply_route(&left_token, &auth, &form(0, true), time).await,
+        Err(EnrollmentError::Authorization)
+    ));
+    let right_auth = authorization(&key, &right, "POST", &body, time, false);
+    let (one, two) = tokio::join!(
+        service.apply_route(&left_token, &auth, &body, time),
+        service.apply_route(&right_token, &right_auth, &body, time)
+    );
+    let (success, failure) = if one.is_ok() { (one, two) } else { (two, one) };
+    let registered = success.unwrap();
+    assert_eq!(registered.name, "sat");
+    assert_eq!(registered.domain, "addresses.example.com");
+    assert_eq!(registered.route_version, 1);
+    assert!(matches!(failure, Err(EnrollmentError::StaleVersion)));
+
+    let settings = service.settings_challenge().await.unwrap();
+    let auth = authorization(&key, &settings, "POST", b"{}", time, false);
+    let current = service
+        .current_settings(&challenge(&settings), &auth, b"{}", time)
+        .await
+        .unwrap();
+    assert_eq!(current.address.as_deref(), Some("sat@addresses.example.com"));
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT a.name, a.kind, encode(p.owner, 'hex') FROM address a
+         JOIN payable_address p USING (domain, name)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, vec![("sat".into(), "free".into(), owner)]);
+    for table in ["account", "address", "wallet_route"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1, "{table}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fixed_free_enrollment_rolls_back_on_reserved_or_occupied_name(pool: PgPool) {
+    roles::apply_role_grants(&pool);
+    let web = roles::role_pool(&pool, "cas_web").await;
+    let key = signer(27);
+    let owner = key.x_only_public_key().0.to_string();
+    sqlx::raw_sql(
+        "INSERT INTO address (domain, name, kind)
+             VALUES ('addresses.example.com', 'sat', 'reserved');
+         INSERT INTO account (pubkey) VALUES (decode(repeat('01', 32), 'hex'));
+         INSERT INTO address (domain, name, owner, kind)
+             VALUES ('addresses.example.com', 'occupied', decode(repeat('01', 32), 'hex'), 'free');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for name in ["sat", "occupied"] {
+        let service = service(web.clone()).with_fixed_free(&owner, name.into()).unwrap();
+        let url = service.start_challenge().await.unwrap();
+        let body = form(0, false);
+        let time = now();
+        let auth = authorization(&key, &url, "POST", &body, time, false);
+        assert!(matches!(
+            service.apply_route(&challenge(&url), &auth, &body, time).await,
+            Err(EnrollmentError::AddressUnavailable)
+        ));
+    }
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM account), (SELECT count(*) FROM address),
+                (SELECT count(*) FROM wallet_route),
+                (SELECT count(*) FROM enrollment_challenge WHERE consumed_at IS NOT NULL)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 2, 0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn fixed_inbox_rejects_other_signers_before_consuming_challenge(pool: PgPool) {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use cashu_address_server::{
+        inbox::Inbox,
+        proof_state::PublicMintStatus,
+        publication::{PublicationKey, PublicationKind},
+    };
+    use tower::ServiceExt;
+
+    async fn issue(router: &Router, action: &str) -> Url {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/inbox/challenge")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"action": action}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        data["sign_url"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn call(router: &Router, url: &Url, auth: &str, body: &str) -> StatusCode {
+        let target = format!("{}?{}", url.path(), url.query().unwrap());
+        router
+            .clone()
+            .oneshot(
+                Request::post(target)
+                    .header("authorization", auth)
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    roles::apply_role_grants(&pool);
+    let inbox = roles::role_pool(&pool, "cas_inbox").await;
+    let owner = signer(29);
+    let other = signer(30);
+    let router = |fixed_owner| {
+        Inbox::router_with_owner(
+            inbox.clone(),
+            "https://addresses.example.com".parse().unwrap(),
+            PublicationKey::new(PublicationKind::Delivery, &[42; 32]).unwrap(),
+            PublicMintStatus::new("https://mint.example.com".parse().unwrap()).unwrap(),
+            Vec::new(),
+            fixed_owner,
+        )
+        .unwrap()
+    };
+    let restricted = router(Some(owner.x_only_public_key().0));
+    for (action, body, expected) in [
+        ("list", "{}", StatusCode::OK),
+        (
+            "export",
+            r#"{"operation":"00000000-0000-0000-0000-000000000001"}"#,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let url = issue(&restricted, action).await;
+        let time = now();
+        let wrong = authorization(&other, &url, "POST", body.as_bytes(), time, false);
+        let correct = authorization(&owner, &url, "POST", body.as_bytes(), time, false);
+        assert_eq!(
+            call(&restricted, &url, &wrong, body).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&restricted, &url, &correct, &format!("{body} ")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // The same challenge still works for the allowed signer and exact body.
+        assert_eq!(call(&restricted, &url, &correct, body).await, expected);
+        assert_eq!(
+            call(&restricted, &url, &correct, body).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let default = router(None);
+    let url = issue(&default, "list").await;
+    let signed = authorization(&other, &url, "POST", b"{}", now(), false);
+    assert_eq!(call(&default, &url, &signed, "{}").await, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn concurrent_rotations_preserve_the_old_route_and_address_owner(pool: PgPool) {
     let service = service(pool.clone());
     let key = signer(18);

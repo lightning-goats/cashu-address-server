@@ -14,6 +14,8 @@ use cashu_address_server::{
     quote::{QuoteService, recover_record},
     recovery,
     relay::DirectRelay,
+    site,
+    wallet_browser::WalletBrowser,
     web, webhook,
 };
 use sqlx::{
@@ -224,9 +226,18 @@ async fn serve() -> Result<(), &'static str> {
     let enrollment = database
         .as_ref()
         .filter(|_| enrollment_enabled)
-        .map(|pool| enrollment(pool.clone()).map(Arc::new))
+        .map(|pool| web_enrollment(pool.clone()).map(Arc::new))
         .transpose()?;
-    let mut router = web::router(enrollment.clone());
+    let wallet_browser = match env::var("CAS_WALLET_API_ORIGIN") {
+        Ok(origin) => Some(WalletBrowser::new(&origin)?),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_WALLET_API_ORIGIN"),
+    };
+    let mut router = web::router_with_wallet(enrollment.clone(), wallet_browser.as_ref());
+    router = router.merge(site::appearance_router(
+        env::var("CAS_SITE_BRAND").ok().as_deref(),
+        env::var("CAS_BROWSER_WALLET_ORIGIN").ok().as_deref(),
+    )?);
     if let Some(path) = env::var_os("CAS_PROFILE_RELAY_UPSTREAM") {
         router = router.merge(profile_relay::edge_router(
             std::path::Path::new(&path),
@@ -239,7 +250,10 @@ async fn serve() -> Result<(), &'static str> {
         router = router.merge(routes);
     }
     if let Some(path) = env::var_os("CAS_INBOX_UPSTREAM") {
-        router = router.merge(inbox::edge_router(std::path::Path::new(&path))?);
+        router = router.merge(inbox::edge_router_with_wallet(
+            std::path::Path::new(&path),
+            wallet_browser.as_ref(),
+        )?);
     }
     if let Some(path) = env::var_os("CAS_MEMBERSHIP_UPSTREAM") {
         router = router.merge(membership::http::edge_router(std::path::Path::new(&path))?);
@@ -825,6 +839,15 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
 }
 
 async fn inbox_service() -> Result<(), &'static str> {
+    let fixed_owner = match env::var("CAS_FIXED_FREE_OWNER") {
+        Ok(owner) => Some(
+            owner
+                .parse()
+                .map_err(|_| "invalid CAS_FIXED_FREE_OWNER for inbox")?,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_FIXED_FREE_OWNER for inbox"),
+    };
     let status = PublicMintStatus::new(url("CAS_MINT_URL")?)
         .map_err(|_| "invalid proof-status mint origin")?;
     let recovery_relays = match env::var("CAS_INBOX_RETARGET_ENABLED").as_deref() {
@@ -832,12 +855,13 @@ async fn inbox_service() -> Result<(), &'static str> {
         Ok("no") | Err(env::VarError::NotPresent) => Vec::new(),
         _ => return Err("CAS_INBOX_RETARGET_ENABLED must be yes or no"),
     };
-    let router = inbox::Inbox::router_with_retarget(
+    let router = inbox::Inbox::router_with_owner(
         database().await?,
         url("CAS_ORIGIN")?,
         publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
         status,
         recovery_relays,
+        fixed_owner,
     )?;
     axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
         .await
@@ -904,6 +928,20 @@ fn integer(name: &'static str) -> Result<u64, &'static str> {
         .ok()
         .and_then(|value| value.parse().ok())
         .ok_or(name)
+}
+
+fn web_enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {
+    let enrollment = enrollment(db)?;
+    match (
+        env::var("CAS_FIXED_FREE_OWNER"),
+        env::var("CAS_FIXED_FREE_ALIAS"),
+    ) {
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => Ok(enrollment),
+        (Ok(owner), Ok(name)) => enrollment
+            .with_fixed_free(&owner, name)
+            .map_err(|_| "invalid fixed Free enrollment configuration"),
+        _ => Err("CAS_FIXED_FREE_OWNER and CAS_FIXED_FREE_ALIAS must be set together"),
+    }
 }
 
 fn enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {

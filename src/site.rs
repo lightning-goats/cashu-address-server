@@ -52,6 +52,52 @@ pub fn router() -> Router {
         .route("/cas/assets/recovery.mjs", get(recovery_file))
         .route("/cas/assets/qrcode.js", get(encoder))
         .route("/cas/assets/jsQR.js", get(scanner))
+        .route("/cas/assets/lightning-goats.png", get(goats_logo))
+}
+
+async fn goats_logo() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_bytes!("../web/lightning-goats.png").as_slice(),
+    )
+        .into_response()
+}
+
+pub fn appearance_router(
+    brand: Option<&str>,
+    wallet: Option<&str>,
+) -> Result<Router, &'static str> {
+    let lightning_goats = match brand {
+        None | Some("default") => false,
+        Some("lightning-goats") => true,
+        Some(_) => return Err("invalid CAS_SITE_BRAND"),
+    };
+    let wallet = wallet
+        .map(|value| {
+            crate::wallet_browser::https_origin(value)
+                .ok_or("CAS_BROWSER_WALLET_ORIGIN must be an HTTPS origin")
+        })
+        .transpose()?;
+    let appearance = serde_json::json!({
+        "lightning_goats": lightning_goats,
+        "wallet_url": wallet.map(|url| url.to_string()),
+    });
+    Ok(Router::new().route(
+        "/cas/assets/appearance.json",
+        get(move || async move {
+            (
+                [
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                axum::Json(appearance),
+            )
+        }),
+    ))
 }
 
 async fn document() -> Response {
@@ -97,4 +143,27 @@ fn page(html: &'static str) -> Response {
         HeaderValue::from_static("noindex, nofollow"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::appearance_router;
+
+    #[test]
+    fn browser_appearance_accepts_an_optional_https_wallet_origin() {
+        assert!(appearance_router(None, None).is_ok());
+        assert!(
+            appearance_router(Some("lightning-goats"), Some("https://wallet.example.com")).is_ok()
+        );
+        assert!(appearance_router(Some("unknown"), None).is_err());
+        for invalid in [
+            "http://wallet.example.com",
+            "https://user@wallet.example.com",
+            "https://wallet.example.com/path",
+            "https://wallet.example.com/?next=http://example.com",
+            "https://wallet.example.com/#login",
+        ] {
+            assert!(appearance_router(None, Some(invalid)).is_err(), "{invalid}");
+        }
+    }
 }

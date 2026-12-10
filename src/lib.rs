@@ -32,4 +32,5 @@ pub mod organization;
 pub mod profile;
 pub mod profile_relay;
 pub mod site;
+pub mod wallet_browser;
 pub mod webhook;

@@ -457,7 +457,7 @@ async function showInbox(before) {
     list.replaceChildren();
     nextBefore = data.next_before;
     byId("next-page").hidden = !nextBefore;
-    if (!data.payments.length) notice("No incoming payments.");
+    byId("inbox-empty").hidden = data.payments.length !== 0;
     for (const payment of data.payments) {
         const item = document.createElement("li");
         const amount = document.createElement("strong");
@@ -1038,6 +1038,29 @@ async function showPayment(name) {
 }
 
 const path = window.location.pathname;
+async function applyAppearance() {
+    const response = await fetch("/cas/assets/appearance.json", {cache: "no-store"});
+    if (!response.ok) return;
+    const appearance = await response.json();
+    if (appearance.lightning_goats === true) {
+        document.documentElement.classList.add("lightning-goats");
+        document.title = "Cashu Address · Lightning Goats";
+        byId("brand-name").textContent = "Lightning Goats Cashu";
+        const logo = byId("brand-logo");
+        logo.src = "/cas/assets/lightning-goats.png";
+        logo.hidden = false;
+    }
+    if (appearance.wallet_url) {
+        const wallet = new URL(appearance.wallet_url);
+        if (wallet.protocol !== "https:" || wallet.username || wallet.password) return;
+        for (const link of document.querySelectorAll(".wallet-link")) {
+            link.href = wallet.href;
+            link.hidden = false;
+        }
+    }
+}
+
+applyAppearance().catch(() => {});
 if (path === "/cas/overlay") {
     renderOverlay();
 } else if (path === "/cas/recovery") {

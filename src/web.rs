@@ -16,27 +16,45 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::enrollment::{Enrollment, EnrollmentError, RegisteredAddress};
+use crate::{
+    enrollment::{Enrollment, EnrollmentError, RegisteredAddress},
+    wallet_browser::WalletBrowser,
+};
 
 pub fn router(enrollment: Option<Arc<Enrollment>>) -> Router {
+    router_with_wallet(enrollment, None)
+}
+
+pub fn router_with_wallet(
+    enrollment: Option<Arc<Enrollment>>,
+    wallet: Option<&WalletBrowser>,
+) -> Router {
     let root = crate::site::router().route("/healthz", get(|| async { StatusCode::NO_CONTENT }));
     if let Some(enrollment) = enrollment {
-        let routes = Router::new()
+        let wallet_routes = Router::new()
             .route("/api/v1/account/challenge", post(start))
             .route("/api/v1/account/route", post(apply))
             .route("/api/v1/account/preview", post(preview))
-            .route("/api/v1/account/profile-suggestion", post(suggest))
-            .route("/api/v1/account/profile-proposal", post(profile_proposal))
             .route(
                 "/api/v1/account/settings/challenge",
                 post(settings_challenge),
             )
             .route(crate::enrollment::SETTINGS_PATH, post(settings))
+            .with_state(enrollment.clone());
+        let wallet_routes = match wallet {
+            Some(wallet) => wallet.allow(wallet_routes),
+            None => wallet_routes,
+        };
+        let other_routes = Router::new()
+            .route("/api/v1/account/profile-suggestion", post(suggest))
+            .route("/api/v1/account/profile-proposal", post(profile_proposal))
             .route(crate::nutzap::CHALLENGE, post(nutzap_challenge))
             .route(crate::nutzap::PATH, post(nutzap))
-            .layer(DefaultBodyLimit::max(16_384))
-            .layer(middleware::map_response(private))
             .with_state(enrollment);
+        let routes = wallet_routes
+            .merge(other_routes)
+            .layer(DefaultBodyLimit::max(16_384))
+            .layer(middleware::map_response(private));
         root.merge(routes)
     } else {
         root

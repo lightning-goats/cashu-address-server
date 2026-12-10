@@ -12,27 +12,44 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
-    <a class="brand" href="/cas">Cashu Address</a>
+    <a class="brand" href="/cas">
+      <img id="brand-logo" alt="" width="34" height="34" hidden>
+      <span id="brand-name">Cashu Address</span>
+    </a>
     <nav aria-label="Main">
       <a href="/cas/setup">Set up</a>
       <a href="/cas/inbox">Inbox</a>
+      <a class="wallet-link" hidden>Wallet</a>
       <a id="member-nav" href="/cas/member" hidden>Membership</a>
       <a id="organization-nav" href="/cas/organization" hidden>Organization</a>
     </nav>
   </header>
   <main id="main" tabindex="-1">
     <section id="home" hidden>
-      <h1>One address for incoming payments</h1>
-      <p class="lead">Share a Lightning address and receive locked ecash in your Cashu wallet, even when your phone is offline.</p>
-      <div class="actions"><a class="button primary" href="/cas/setup">Set up my address</a><a class="button" href="/cas/inbox">Open inbox</a></div>
+      <div class="hero">
+        <h1>Receive sats at your Lightning address</h1>
+        <p class="lead">Share one address for repeat payments. Your wallet uses its own spending key to claim the ecash, even if it was offline when the payment arrived.</p>
+        <div class="actions"><a class="button primary" href="/cas/setup">Set up my address</a><a class="button" href="/cas/inbox">Open payment inbox</a></div>
+      </div>
+      <section class="callout">
+        <h2>What you’ll need</h2>
+        <ul class="steps">
+          <li>A wallet that can receive locked Cashu.</li>
+          <li>A Nostr signer to authorize your address and open its inbox.</li>
+        </ul>
+        <p><a class="wallet-link" hidden>Open the web wallet on its own site</a></p>
+      </section>
     </section>
 
     <section id="setup" hidden>
       <h1>Set up your address</h1>
-      <p class="lead">Add the payment mint in Cashu Wallet and enable automatic receipt. In <strong>Settings → Locked Ecash → Receive Locked Ecash</strong>, create an amountless request.</p>
+      <p class="lead">Link a receiving wallet, review what you want to share, then sign with the Nostr account that will own the address.</p>
       <form id="route-form">
-        <label for="wallet-request">Locked wallet request</label>
-        <textarea id="wallet-request" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off" placeholder="creqA…"></textarea>
+        <h2>Receiving wallet</h2>
+        <p id="wallet-request-help" class="muted">Create a reusable locked Cashu request in your wallet. In Cashu Wallet, open <strong>Settings → Locked Ecash → Receive Locked Ecash</strong> and leave the amount blank.</p>
+        <p><a class="wallet-link" hidden>Open the web wallet on its own site</a></p>
+        <label for="wallet-request">Reusable locked Cashu request</label>
+        <textarea id="wallet-request" aria-describedby="wallet-request-help" rows="3" required maxlength="8192" spellcheck="false" autocomplete="off" placeholder="creqA…"></textarea>
         <div class="actions">
           <label class="button file" for="qr-file">Scan or open QR image</label>
           <input id="qr-file" class="file-input" type="file" accept="image/*" capture="environment">
@@ -45,7 +62,8 @@
         </section>
 
         <fieldset>
-          <legend>Public profile</legend>
+          <legend>Public sharing</legend>
+          <p class="muted">Choose what others can look up. A shared Lightning address can receive payments even with these options off.</p>
           <label class="checkbox"><input type="checkbox" id="show-page"> Publish a payment page</label>
           <label class="checkbox"><input type="checkbox" id="direct-request"> Include my direct Cashu request and its receiving details</label>
           <label class="checkbox"><input type="checkbox" id="publish-nip05"> Publish a Nostr address lookup</label>
@@ -65,6 +83,7 @@
           </details>
         </fieldset>
         <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
+        <p class="muted">Your Nostr signer authorizes the address settings. The wallet keeps the spending key.</p>
       </form>
       <details>
         <summary>Nutzap receiving details</summary>
@@ -105,6 +124,10 @@
       <h1>Payment inbox</h1>
       <p class="lead">Sign in with the Nostr key you used to set up the address. Exported ecash requires the original wallet spending key.</p>
       <div class="actions"><button id="load-inbox" class="primary" type="button">Sign to view payments</button><button id="next-page" type="button" hidden>Next page</button></div>
+      <div id="inbox-empty" class="callout" role="status" hidden>
+        <h2>No incoming payments yet</h2>
+        <p>Payments to your Lightning address will appear here after you sign in.</p>
+      </div>
       <ul id="payment-list" aria-label="Incoming payments"></ul>
       <form id="recovery-transport-form" class="callout" hidden>
         <h2>Send unspent ecash to a new inbox</h2>
@@ -122,7 +145,7 @@
         <h2>Wallet recovery token</h2>
         <p>Only proofs confirmed unspent at export are included. Import with the original wallet key.</p>
         <textarea id="export-token" aria-label="Cashu recovery token" readonly rows="4" spellcheck="false"></textarea>
-        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="download-recovery-file" type="button">Download encrypted file</button><button id="hide-token" type="button">Clear token</button></div>
+        <div class="actions"><button id="copy-token" type="button">Copy token</button><button id="show-token-qr" type="button">Show QR</button><button id="download-recovery-file" type="button">Download encrypted file</button><button id="hide-token" type="button">Clear token</button><a class="button wallet-link" hidden>Open web wallet</a></div>
         <canvas id="token-qr" role="img" aria-label="Cashu recovery token QR" hidden></canvas>
         <div id="export-recovery-code" hidden>
           <p>Save this code separately from the file. You’ll need both to open the backup and the original wallet spending key to redeem it.</p>
@@ -325,6 +348,7 @@
       <p id="payment-about" class="lead"></p>
       <a id="payment-website" rel="noopener noreferrer" hidden>Recipient website</a>
       <div id="payment-options" hidden>
+        <p class="muted">These payment options send sats to this recipient.</p>
         <section class="callout">
           <h2>Lightning</h2>
           <p id="payment-address" class="code"></p>

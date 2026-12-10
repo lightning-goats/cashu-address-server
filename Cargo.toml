@@ -28,6 +28,7 @@ subtle = "=2.6.1"
 sqlx = { version = "=0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "uuid"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "time", "net", "sync"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "original-uri", "query", "tokio"] }
+tower-http = { version = "=0.6.11", default-features = false, features = ["cors"] }
 
 [dev-dependencies]
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
