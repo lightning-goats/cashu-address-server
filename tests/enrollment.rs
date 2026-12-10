@@ -379,6 +379,102 @@ async fn fixed_free_enrollment_rolls_back_on_reserved_or_occupied_name(pool: PgP
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn fixed_inbox_rejects_other_signers_before_consuming_challenge(pool: PgPool) {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use cashu_address_server::{
+        inbox::Inbox,
+        proof_state::PublicMintStatus,
+        publication::{PublicationKey, PublicationKind},
+    };
+    use tower::ServiceExt;
+
+    async fn issue(router: &Router, action: &str) -> Url {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/inbox/challenge")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"action": action}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        data["sign_url"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn call(router: &Router, url: &Url, auth: &str, body: &str) -> StatusCode {
+        let target = format!("{}?{}", url.path(), url.query().unwrap());
+        router
+            .clone()
+            .oneshot(
+                Request::post(target)
+                    .header("authorization", auth)
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    roles::apply_role_grants(&pool);
+    let inbox = roles::role_pool(&pool, "cas_inbox").await;
+    let owner = signer(29);
+    let other = signer(30);
+    let router = |fixed_owner| {
+        Inbox::router_with_owner(
+            inbox.clone(),
+            "https://addresses.example.com".parse().unwrap(),
+            PublicationKey::new(PublicationKind::Delivery, &[42; 32]).unwrap(),
+            PublicMintStatus::new("https://mint.example.com".parse().unwrap()).unwrap(),
+            Vec::new(),
+            fixed_owner,
+        )
+        .unwrap()
+    };
+    let restricted = router(Some(owner.x_only_public_key().0));
+    for (action, body, expected) in [
+        ("list", "{}", StatusCode::OK),
+        (
+            "export",
+            r#"{"operation":"00000000-0000-0000-0000-000000000001"}"#,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let url = issue(&restricted, action).await;
+        let time = now();
+        let wrong = authorization(&other, &url, "POST", body.as_bytes(), time, false);
+        let correct = authorization(&owner, &url, "POST", body.as_bytes(), time, false);
+        assert_eq!(
+            call(&restricted, &url, &wrong, body).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&restricted, &url, &correct, &format!("{body} ")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // The same challenge still works for the allowed signer and exact body.
+        assert_eq!(call(&restricted, &url, &correct, body).await, expected);
+        assert_eq!(
+            call(&restricted, &url, &correct, body).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    let default = router(None);
+    let url = issue(&default, "list").await;
+    let signed = authorization(&other, &url, "POST", b"{}", now(), false);
+    assert_eq!(call(&default, &url, &signed, "{}").await, StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn concurrent_rotations_preserve_the_old_route_and_address_owner(pool: PgPool) {
     let service = service(pool.clone());
     let key = signer(18);

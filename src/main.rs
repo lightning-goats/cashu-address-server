@@ -825,6 +825,15 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
 }
 
 async fn inbox_service() -> Result<(), &'static str> {
+    let fixed_owner = match env::var("CAS_FIXED_FREE_OWNER") {
+        Ok(owner) => Some(
+            owner
+                .parse()
+                .map_err(|_| "invalid CAS_FIXED_FREE_OWNER for inbox")?,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_FIXED_FREE_OWNER for inbox"),
+    };
     let status = PublicMintStatus::new(url("CAS_MINT_URL")?)
         .map_err(|_| "invalid proof-status mint origin")?;
     let recovery_relays = match env::var("CAS_INBOX_RETARGET_ENABLED").as_deref() {
@@ -832,12 +841,13 @@ async fn inbox_service() -> Result<(), &'static str> {
         Ok("no") | Err(env::VarError::NotPresent) => Vec::new(),
         _ => return Err("CAS_INBOX_RETARGET_ENABLED must be yes or no"),
     };
-    let router = inbox::Inbox::router_with_retarget(
+    let router = inbox::Inbox::router_with_owner(
         database().await?,
         url("CAS_ORIGIN")?,
         publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
         status,
         recovery_relays,
+        fixed_owner,
     )?;
     axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
         .await

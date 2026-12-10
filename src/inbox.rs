@@ -18,6 +18,7 @@ use base64::{
     Engine,
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
 };
+use secp256k1::XOnlyPublicKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -46,6 +47,7 @@ pub struct Inbox<S> {
     proof_status: S,
     export_slots: tokio::sync::Semaphore,
     recovery_relays: Vec<Url>,
+    fixed_owner: Option<XOnlyPublicKey>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,6 +142,18 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         proof_status: S,
         recovery_relays: Vec<Url>,
     ) -> Result<Router, &'static str> {
+        Self::router_with_owner(db, origin, key, proof_status, recovery_relays, None)
+    }
+
+    /// Optionally restrict signed inbox operations to one enrolled owner.
+    pub fn router_with_owner(
+        db: PgPool,
+        origin: Url,
+        key: PublicationKey,
+        proof_status: S,
+        recovery_relays: Vec<Url>,
+        fixed_owner: Option<XOnlyPublicKey>,
+    ) -> Result<Router, &'static str> {
         let domain = origin.domain().ok_or("invalid inbox origin")?.to_owned();
         if origin.scheme() != "https"
             || origin.path() != "/"
@@ -177,6 +191,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             proof_status,
             export_slots: tokio::sync::Semaphore::new(8),
             recovery_relays,
+            fixed_owner,
         });
         Ok(router
             .layer(middleware::map_response(private))
@@ -245,9 +260,10 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| InboxError::Unavailable)?
             .as_secs();
-        let key = authorize(header, url.as_str(), body, now)
-            .ok_or(InboxError::Auth)?
-            .serialize();
+        let key = authorize(header, url.as_str(), body, now).ok_or(InboxError::Auth)?;
+        if self.fixed_owner.is_some_and(|owner| owner != key) {
+            return Err(InboxError::Auth);
+        }
         let updated = sqlx::query(
             "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
              WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()"
@@ -256,7 +272,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         if updated.rows_affected() != 1 {
             return Err(InboxError::Auth);
         }
-        Ok(key)
+        Ok(key.serialize())
     }
 
     async fn list(&self, owner: [u8; 32], page: Page) -> Result<serde_json::Value, InboxError> {
