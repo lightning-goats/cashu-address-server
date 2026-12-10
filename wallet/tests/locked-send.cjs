@@ -46,20 +46,30 @@ async function run() {
         const bLock = await call(b,"recipient");
         const aLock = await call(a,"recipient");
         assert.notEqual(aLock.spendingKey,bLock.spendingKey);
+        const destination = await call(b,"direct","recipient@example.com","fixture-request");
+        assert.equal(destination.spendingKey,bLock.spendingKey);
         const before = await call(a,"snapshot");
         await assert.rejects(call(a,"review",2,{...bLock,mint:"https://wrong.example.com"}),/configured mint/);
         await assert.rejects(call(a,"review",2,{...bLock,spendingKey:"02"+"ff".repeat(32)}),/invalid/);
         assert.deepEqual(await call(a,"snapshot"),before);
         assert.deepEqual(await call(a,"review",2,bLock),{amount:2,fee:1});
+        await assert.rejects(call(a,"review",2,{...destination,transportKey:"ff".repeat(32)}),/transport key/);
+        assert.deepEqual(await call(a,"review",2,destination,true),{amount:2,fee:1});
         assert.equal(swaps,0);
 
         assert.deepEqual(await call(a,"confirm"),{kind:"pending"});
         assert.equal(dropped,1);
         assert.equal((await call(a,"snapshot")).pending,"send");
+        assert.deepEqual(await call(a,"savedDirect"),destination);
         await a.reload();
         await call(a,"open",aOwner,aPassphrase,false);
+        assert.deepEqual(await call(a,"savedDirect"),destination);
         const recovered = await call(a,"recover");
-        assert.equal(recovered.kind,"ready");
+        assert.deepEqual(recovered,{kind:"ready",id:recovered.id,handoff:{id:recovered.id,amount:2,direct:destination}});
+        assert.deepEqual(await call(a,"savedDirect",recovered.id),destination);
+        await a.reload();
+        await call(a,"open",aOwner,aPassphrase,false);
+        assert.deepEqual(await call(a,"savedDirect",recovered.id),destination);
         assert.equal(swaps,1);
         assert.equal((await call(a,"snapshot")).balance,5);
 
@@ -94,7 +104,8 @@ async function run() {
 
         assert.deepEqual(await call(a,"review",2),{amount:2,fee:1});
         const bearerSend = await call(a,"confirm");
-        assert.equal(bearerSend.kind,"ready");
+        assert.deepEqual(bearerSend,{kind:"ready",id:bearerSend.id});
+        assert.equal(await call(a,"savedDirect",bearerSend.id),undefined);
         const bearer = await call(a,"handoff",bearerSend.id);
         const bare = await call(a,"inspect",bearer);
         assert.equal(bare.face,2);
@@ -103,7 +114,8 @@ async function run() {
         assert.equal(accepted,4);
         console.log(JSON.stringify({isolated_vaults:2,locked_face_sat:2,sender_change_sat:5,recipient_net_sat:1,
             replay_credit_sat:0,wrong_recipient_rejected_by_wallet_and_mint:true,
-            lost_response_recovered_after_reload:true,duplicate_send_submissions:0,bearer_regression_passed:true}));
+            lost_response_recovered_after_reload:true,duplicate_send_submissions:0,bearer_regression_passed:true,
+            destination_immutable_and_restored:true,ready_result_excludes_proofs:true}));
     } finally {
         await browser.close();
     }

@@ -24,9 +24,23 @@ globalThis.fixtureWallet = {
         const {state} = await session.read();
         return {mint:config.mint, spendingKey:hex.encode(secp256k1.getPublicKey(hex.decode(state.spending), true))};
     },
-    async review(amount, recipient) {
+    async direct(address, requestId) {
+        const {state} = await session.read();
+        return {address, requestId, spendingKey:hex.encode(secp256k1.getPublicKey(hex.decode(state.spending), true)),
+            transportKey:hex.encode(secp256k1.getPublicKey(hex.decode(state.transport), true)).slice(2)};
+    },
+    async review(amount, recipient, mutate = false) {
         review = await reviewCashuSend(session, config, amount, recipient);
+        if (mutate) {
+            recipient.address = "changed@example.com";
+            recipient.requestId = "changed";
+            recipient.transportKey = "00".repeat(32);
+        }
         return {amount:review.pending.amount, fee:review.pending.fees};
+    },
+    async savedDirect(id) {
+        const {state} = await session.read();
+        return id === undefined ? state.pending?.direct : state.outbox?.find(item => item.id === id)?.direct;
     },
     confirm: () => confirmCashuSend(session, config, review),
     recover: () => recoverCashuSend(session, config),
