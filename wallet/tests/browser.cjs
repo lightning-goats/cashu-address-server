@@ -952,9 +952,25 @@ async function directInBrowser(browser, relay, sender) {
             await wallet.getByText(alias + "@" + new URL(casOrigin).hostname,{exact:true}).waitFor();
         } else {
             await cas.goto(casOrigin+"/cas/setup");
+            await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
+            await cas.locator("#wallet-request-error").waitFor();
+            assert.equal(await cas.locator("#wallet-request").getAttribute("aria-invalid"),"true");
             await cas.locator("#wallet-request").fill(request);
             await cas.getByRole("button",{name:"Preview wallet",exact:true}).click();
             await cas.locator("#fingerprint").waitFor();
+            assert.equal(await cas.locator("#review-account").textContent(),process.env.CAS_WALLET_TEST_OWNER);
+            assert.equal(await cas.locator("#review-address").textContent(),"Assigned when you sign");
+            assert.equal(await cas.locator("#review-sharing").textContent(),"Sharing off");
+            await cas.getByLabel("Publish a payment page").check();
+            await cas.getByLabel("Include my direct Cashu request",{exact:false}).check();
+            assert.equal(await cas.locator("#review-sharing").textContent(),"Payment page, Direct Cashu request");
+            await cas.getByLabel("Publish a payment page").uncheck();
+            assert.equal(await cas.locator("#review-sharing").textContent(),"Sharing off");
+            assert(await cas.locator("#direct-request").isDisabled());
+            await cas.evaluate(() => window.fixtureSelectOwner(Array(32).fill(28)));
+            await cas.getByRole("button",{name:"Confirm and sign"}).click();
+            await cas.getByText("Your signer changed accounts.",{exact:false}).waitFor();
+            await cas.evaluate(bytes => window.fixtureSelectOwner(bytes),ownerSecret);
             await cas.getByRole("button",{name:"Confirm and sign"}).click();
             await cas.getByRole("status").filter({hasText:"Address saved."}).waitFor();
             alias = (await cas.locator("#saved-address").textContent()).split("@")[0];

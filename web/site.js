@@ -3,6 +3,9 @@ import {decryptToken, encryptToken, MAX_RECOVERY_FILE_BYTES} from "/cas/assets/r
 const byId = (id) => document.getElementById(id);
 let routeVersion = 0;
 let routePreview = "";
+let reviewedOwner;
+let settingsOwner;
+let settingsAddress;
 let nextBefore = null;
 let pendingSigner = null;
 let busy = false;
@@ -50,7 +53,7 @@ function nostrAuthorization(event) {
     return "Nostr " + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(event))));
 }
 
-async function sign(path, challengePath, challengeInput, payload, verifyTransport = false) {
+async function sign(path, challengePath, challengeInput, payload, verifyTransport = false, expectedOwner) {
     const {sign_url: challenge} = await post(challengePath, JSON.stringify(challengeInput));
     const url = new URL(challenge);
     if (url.origin !== window.location.origin || url.pathname !== path || !url.searchParams.has("challenge")) {
@@ -65,6 +68,9 @@ async function sign(path, challengePath, challengeInput, payload, verifyTranspor
     };
     const signed = window.nostr?.signEvent
         ? await window.nostr.signEvent(unsigned) : await mobileSign(unsigned);
+    if (expectedOwner && signed?.pubkey !== expectedOwner) {
+        throw new Error("Your signer changed accounts. Select the reviewed account or load settings again.");
+    }
     const headers = {"Content-Type": "application/json", "Authorization": nostrAuthorization(signed)};
     if (verifyTransport) {
         await confirmRecoveryTransport();
@@ -131,12 +137,24 @@ function showAddress(address, visible) {
     byId("open-payment").hidden = !visible;
 }
 
+async function routeOwner() {
+    if (typeof window.nostr?.getPublicKey !== "function") return undefined;
+    const key = await window.nostr.getPublicKey();
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("Select a valid account in your Nostr signer.");
+    return key;
+}
+
 byId("read-settings").addEventListener("click", () => run(async () => {
-    const saved = await sign("/api/v1/account/settings", "/api/v1/account/settings/challenge", {}, {});
+    const owner = await routeOwner();
+    const saved = await sign("/api/v1/account/settings", "/api/v1/account/settings/challenge", {}, {}, false, owner);
+    invalidatePreview();
+    settingsOwner = owner;
+    settingsAddress = saved.address;
     routeVersion = saved.route_version;
     byId("show-page").checked = saved.profile.visible;
     byId("direct-request").checked = saved.disclose_direct_request;
     byId("publish-nip05").checked = saved.profile.publish_nip05;
+    reviewSharing();
     byId("display-name").value = saved.profile.display_name;
     byId("about").value = saved.profile.about;
     byId("website").value = saved.profile.website;
@@ -146,8 +164,30 @@ byId("read-settings").addEventListener("click", () => run(async () => {
 
 function invalidatePreview() {
     routePreview = "";
+    reviewedOwner = undefined;
     byId("fingerprint").hidden = true;
     byId("save-route").disabled = true;
+    walletRequestError("");
+}
+
+function walletRequestError(message) {
+    byId("wallet-request-error").textContent = message;
+    byId("wallet-request-error").hidden = !message;
+    byId("wallet-request").setAttribute("aria-invalid", String(Boolean(message)));
+}
+
+function reviewSharing() {
+    const page = byId("show-page").checked;
+    byId("direct-request").disabled = !page;
+    const sharing = [];
+    if (page) sharing.push("Payment page");
+    if (page && byId("direct-request").checked) sharing.push("Direct Cashu request");
+    if (byId("publish-nip05").checked) sharing.push("Nostr address lookup");
+    byId("review-sharing").textContent = sharing.join(", ") || "Sharing off";
+}
+
+for (const id of ["show-page", "direct-request", "publish-nip05"]) {
+    byId(id).addEventListener("change", reviewSharing);
 }
 
 let nutzapRevision = 0;
@@ -201,14 +241,30 @@ byId("qr-file").addEventListener("change", () => run(async () => {
 }));
 
 byId("preview-route").addEventListener("click", () => run(async () => {
+    invalidatePreview();
     const request = byId("wallet-request").value.trim();
-    if (!/^(creqA|creqb)/i.test(request)) throw new Error("Paste an amountless Receive Locked Ecash request.");
-    const preview = await post("/api/v1/account/preview", JSON.stringify({wallet_request: request}));
+    let preview;
+    try {
+        if (!/^(creqA|creqb)/i.test(request)) throw new Error("Paste an amountless Receive Locked Ecash request.");
+        preview = await post("/api/v1/account/preview", JSON.stringify({wallet_request: request}));
+    } catch (error) {
+        if (request !== byId("wallet-request").value.trim()) return;
+        walletRequestError(error.message || "The wallet request could not be verified.");
+        byId("wallet-request").focus();
+        return;
+    }
+    const owner = await routeOwner();
+    if (settingsOwner && owner !== settingsOwner) throw new Error("Your signer changed accounts. Load settings for the selected account before continuing.");
     if (request !== byId("wallet-request").value.trim()) return;
     routePreview = request;
+    reviewedOwner = owner;
+    byId("review-account").textContent = owner ?? "Confirm in your signer";
+    byId("review-address").textContent = settingsAddress ?? "Assigned when you sign";
     byId("fingerprint-value").textContent = preview.fingerprint;
+    reviewSharing();
     byId("fingerprint").hidden = false;
     byId("save-route").disabled = false;
+    byId("route-review-heading").focus();
 }));
 
 function applyProfileSuggestion(suggestion) {
@@ -314,8 +370,10 @@ byId("route-form").addEventListener("submit", (event) => {
                 website: byId("website").value,
             },
         };
-        const saved = await sign("/api/v1/account/route", "/api/v1/account/challenge", {}, data);
+        const saved = await sign("/api/v1/account/route", "/api/v1/account/challenge", {}, data, false, reviewedOwner);
         routeVersion = saved.route_version;
+        settingsOwner = reviewedOwner;
+        settingsAddress = saved.address;
         showAddress(saved.address, visible);
         invalidatePreview();
         byId("wallet-request").value = "";
