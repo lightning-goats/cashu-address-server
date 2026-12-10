@@ -977,7 +977,8 @@ async function directInBrowser(browser, relay, sender) {
                 if (productionAssets) await wallet.getByText("Automatic claiming is connected.").waitFor();
                 fallbackToken = token;
             } else if (cameraPayments) {
-                await scanPayment(wallet, token);
+                const {getDecodedToken, getEncodedTokenV4} = await import("@cashu/cashu-ts");
+                await scanPayment(wallet, getEncodedTokenV4(getDecodedToken(token)));
                 await wallet.getByRole("button", {name:"Import token",exact:true}).click();
                 console.log("Camera detected an ecash token and opened the Cashu import.");
             } else {
