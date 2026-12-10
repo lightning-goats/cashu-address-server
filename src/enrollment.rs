@@ -103,7 +103,7 @@ impl Enrollment {
         self
     }
 
-    /// Restrict this web enrollment instance to one initial Free registration.
+    /// Restrict this web enrollment instance to one owner and Free address.
     pub fn with_fixed_free(
         mut self,
         owner: &str,
@@ -352,9 +352,6 @@ impl Enrollment {
             .checked_add(1)
             .filter(|_| form.expected_version >= 0)
             .ok_or(EnrollmentError::Request)?;
-        if self.fixed_free.is_some() && version != 1 {
-            return Err(EnrollmentError::StaleVersion);
-        }
         let request = LockedRequest::parse(&form.wallet_request, &self.mint, &self.relays)
             .map_err(|_| EnrollmentError::Request)?;
         let generated = generated_name(owner)?;
@@ -433,6 +430,21 @@ impl Enrollment {
         .map_err(|_| EnrollmentError::Storage)?;
         if current != form.expected_version {
             return Err(EnrollmentError::StaleVersion);
+        }
+        if self.fixed_free.is_some() && version > 1 {
+            let owns_fixed_address: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM address
+                 WHERE domain = $1 AND name = $2 AND owner = $3 AND kind = 'free')",
+            )
+            .bind(domain)
+            .bind(&name)
+            .bind(owner.as_slice())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
+            if !owns_fixed_address {
+                return Err(EnrollmentError::AddressUnavailable);
+            }
         }
         if version == 1 && (self.fixed_free.is_some() || name == generated) {
             let inserted = sqlx::query(

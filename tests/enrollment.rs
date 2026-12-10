@@ -286,6 +286,9 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
     let web = roles::role_pool(&pool, "cas_web").await;
     let key = signer(27);
     let owner = key.x_only_public_key().0.to_string();
+    let stale_configuration = service(web.clone())
+        .with_fixed_free(&owner, "missing".into())
+        .unwrap();
     let service = service(web).with_fixed_free(&owner, "sat".into()).unwrap();
 
     let left = service.start_challenge().await.unwrap();
@@ -338,6 +341,39 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
             .unwrap();
         assert_eq!(count, 1, "{table}");
     }
+
+    let update = service.start_challenge().await.unwrap();
+    let update_body = form(1, false);
+    let other = authorization(&signer(28), &update, "POST", &update_body, time, false);
+    assert!(matches!(
+        service
+            .apply_route(&challenge(&update), &other, &update_body, time)
+            .await,
+        Err(EnrollmentError::Authorization)
+    ));
+    let approved = authorization(&key, &update, "POST", &update_body, time, false);
+    let updated = service
+        .apply_route(&challenge(&update), &approved, &update_body, time)
+        .await
+        .unwrap();
+    assert_eq!(updated.name, "sat");
+    assert_eq!(updated.route_version, 2);
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM wallet_route ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(versions, [1, 2]);
+
+    let update = stale_configuration.start_challenge().await.unwrap();
+    let update_body = form(2, false);
+    let approved = authorization(&key, &update, "POST", &update_body, time, false);
+    assert!(matches!(
+        stale_configuration
+            .apply_route(&challenge(&update), &approved, &update_body, time)
+            .await,
+        Err(EnrollmentError::AddressUnavailable)
+    ));
 }
 
 #[sqlx::test(migrations = "./migrations")]

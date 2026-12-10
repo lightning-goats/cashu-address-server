@@ -27,8 +27,9 @@ settings.
 4. Sign the exact route body for `POST /api/v1/account/route`. Show the
    returned Lightning address and require a fresh settings read after a
    conflict or an ambiguous save. For the existing pilot, retain its assigned
-   alias. The pilot's initial-only route policy requires separate review
-   before supporting subsequent fixed-alias settings changes.
+   alias. Use signed CAS setup to update existing settings. The updated
+   fixed-alias policy verifies that the signer still owns the configured Free
+   address before inserting a new route version.
 
 ## Wallet inbox
 
