@@ -43,7 +43,7 @@ impl ProofStatus for FixtureStatus {
         ids: &[String],
     ) -> Result<BTreeMap<String, SpendState>, ObservingError> {
         let expected: BTreeSet<_> = ids.iter().cloned().collect();
-        if mint.as_str() != "https://mint.example.com/"
+        if !matches!(mint.as_str(), "https://mint.example.com/" | "https://mint.lightning-goats.com/")
             || ids.is_empty()
             || ids.len() > 64
             || expected.len() != ids.len()
