@@ -1,12 +1,15 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
-import {balance, importToken, newWallet, receiveRequest, recoverPending} from "./wallet.js";
+import {balance, importToken, newWallet, receiveRequest, reconcileRestored, recoverPending} from "./wallet.js";
 import {confirmSpend, recoverSpend, reviewSpend, SpendError} from "./spend.js";
+import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} from "./cashu-send.js";
+import {resolveLightningAddress} from "./lightning-address.js";
 
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button")];
 let session;
 let spendReview;
+let sendReview;
 let busy = false;
 const notice = value => { node("status").textContent = value; };
 
@@ -64,27 +67,45 @@ async function render() {
         node("request").value = "";
         node("token").value = "";
         node("passphrase").value = "";
-        node("invoice").value = "";
+        for (const id of ["invoice", "address", "address-amount", "send-amount", "handoff-token"]) node(id).value = "";
         spendReview = undefined;
+        sendReview = undefined;
         return;
     }
     const {state} = await session.read();
     const melt = state.pending?.kind === "melt";
-    const reserved = melt ? state.pending.payload.inputs.reduce((total, proof) => total + proof.amount, 0) : 0;
-    node("balance").textContent = (balance(state) - reserved).toString();
+    const send = state.pending?.kind === "send";
+    const inputs = melt ? state.pending.payload.inputs : send ? state.pending.inputs : [];
+    const reserved = inputs.reduce((total, proof) => total + proof.amount, 0);
+    const blocked = Boolean(state.pending || state.restoreCheck);
+    node("balance").textContent = state.restoreCheck ? "0" : (balance(state) - reserved).toString();
     node("request").value = receiveRequest(state, config);
-    node("claim").hidden = Boolean(state.pending);
-    node("pending").hidden = !state.pending || melt;
-    node("spend-form").hidden = Boolean(state.pending);
+    node("claim").hidden = blocked;
+    node("pending").hidden = !state.pending || melt || send;
+    node("spend-form").hidden = blocked;
     node("spend-pending").hidden = !melt;
     node("spend-retry").hidden = true;
-    if (melt) {
+    node("restore-proof-check").hidden = !state.restoreCheck;
+    node("check-restored-proofs").hidden = Boolean(state.pending);
+    node("cashu-send-form").hidden = blocked;
+    node("send-pending").hidden = !send;
+    node("send-retry").hidden = true;
+    if (blocked) {
         spendReview = undefined;
+        sendReview = undefined;
+    }
+    if (melt) {
         node("pending-spend-amount").textContent = state.pending.quote.amount;
         node("pending-spend-maximum").textContent =
             state.pending.quote.amount + state.pending.quote.fee_reserve + state.pending.inputFee;
     }
+    node("handoff-list").replaceChildren(...(state.outbox ?? []).map((item,index) =>
+        new Option(`Send ${index+1} · ${item.amount} sats`,item.id)));
+    node("cashu-handoffs").hidden = Boolean(state.restoreCheck || !state.outbox?.length);
+    node("handoff-token").value = "";
+    node("handoff-result").hidden = true;
     showSpendReview();
+    showSendReview();
     node("access").hidden = true;
     node("wallet").hidden = false;
 }
@@ -145,7 +166,7 @@ node("restore-button").onclick = () => action(async () => {
     try { session = await restoreVault(config, passphrase, file); }
     catch { throw new PublicError("Backup could not be restored. Use the correct owner, passphrase and an empty wallet profile."); }
     await render();
-    notice("Backup restored. Check the balance and resolve any pending operation.");
+    notice("Backup restored. Resolve any pending operation and check the restored proofs.");
 });
 
 node("lock").onclick = () => action(async () => {
@@ -189,7 +210,12 @@ function showSpendReview() {
     node("spend-review").hidden = !spendReview;
     node("invoice").readOnly = Boolean(spendReview);
     node("review-payment").hidden = Boolean(spendReview);
+    node("address-form").hidden = Boolean(spendReview || node("spend-form").hidden);
+    node("spend-address-review").hidden = !spendReview?.address;
     if (!spendReview) return;
+    if (spendReview.address) {
+        node("spend-address-review").textContent = spendReview.address + " · " + spendReview.description;
+    }
     node("spend-amount").textContent = spendReview.quote.amount;
     node("spend-reserve").textContent = spendReview.quote.fee_reserve;
     node("spend-input-fee").textContent = spendReview.inputFee;
@@ -206,7 +232,21 @@ node("spend-form").onsubmit = event => {
     });
 };
 
+node("address-form").onsubmit = event => {
+    event.preventDefault();
+    if (spendReview) return;
+    action(async () => {
+        const payee = await resolveLightningAddress(node("address").value, node("address-amount").valueAsNumber);
+        spendReview = {...await reviewSpend(session, config, payee.invoice),
+            address:payee.address, description:payee.description};
+        node("invoice").value = payee.invoice;
+        showSpendReview();
+        notice("Review the Lightning Address, amount and fees before paying.");
+    });
+};
+
 node("cancel-payment").onclick = () => {
+    if (spendReview?.address) node("invoice").value = "";
     spendReview = undefined;
     showSpendReview();
 };
@@ -243,6 +283,100 @@ for (const [button, retry] of [["spend-check", false], ["spend-retry", true]]) {
         showSpendResult(result);
     });
 }
+
+node("check-restored-proofs").onclick = () => action(async () => {
+    const result = await reconcileRestored(session, config);
+    await render();
+    if (result.kind === "pending-proofs") notice("Some restored proofs are still pending. Check again once their state is known.");
+    else if (result.kind === "pending-operation") notice("Resolve the saved operation before checking the restored proofs.");
+    else notice(`Restored proofs checked. Removed ${result.spent} spent proof(s).`);
+});
+
+function showSendReview() {
+    node("send-review").hidden = !sendReview;
+    node("send-amount").readOnly = Boolean(sendReview);
+    node("review-send").hidden = Boolean(sendReview);
+    if (!sendReview) return;
+    node("send-review-amount").textContent = sendReview.pending.amount;
+    node("send-review-fee").textContent = sendReview.pending.fees;
+}
+
+function showSendResult(result) {
+    if (result.kind === "ready") {
+        node("handoff-list").value = result.id;
+        notice("Bearer token saved. Show it when you are ready to share it.");
+    } else if (result.kind === "retry") {
+        node("send-retry").hidden = false;
+        notice("The mint reports the original send inputs unspent. You can retry the saved send.");
+    } else if (result.kind === "empty") {
+        notice("No pending Cashu send.");
+    } else {
+        notice("Cashu send pending. Check the saved send before starting another.");
+    }
+}
+
+node("cashu-send-form").onsubmit = event => {
+    event.preventDefault();
+    if (sendReview) return;
+    action(async () => {
+        sendReview = await reviewCashuSend(session,config,node("send-amount").valueAsNumber);
+        showSendReview();
+        notice("Review the bearer token amount and mint fee before creating it.");
+    });
+};
+
+node("cancel-send").onclick = () => {
+    sendReview = undefined;
+    showSendReview();
+};
+
+node("confirm-send").onclick = () => {
+    if (!sendReview) return;
+    action(async () => {
+        const reviewed = sendReview;
+        sendReview = undefined;
+        showSendReview();
+        const result = await confirmCashuSend(session,config,reviewed);
+        node("send-amount").value = "";
+        await render();
+        showSendResult(result);
+    });
+};
+
+for (const [button,retry] of [["send-check",false],["send-retry",true]]) {
+    node(button).onclick = () => action(async () => {
+        const result = await recoverCashuSend(session,config,retry);
+        await render();
+        showSendResult(result);
+    });
+}
+
+node("handoff-list").onchange = () => {
+    node("handoff-token").value = "";
+    node("handoff-result").hidden = true;
+};
+
+node("show-token").onclick = () => action(async () => {
+    node("handoff-result").hidden = true;
+    node("handoff-token").value = "";
+    try {
+        node("handoff-token").value = await readCashuHandoff(session,config,node("handoff-list").value);
+    } catch {
+        throw new PublicError("The saved token could not be confirmed unspent.");
+    }
+    node("handoff-result").hidden = false;
+});
+
+node("copy-token").onclick = () => action(async () => {
+    let token;
+    try { token = await readCashuHandoff(session,config,node("handoff-list").value); }
+    catch {
+        node("handoff-list").onchange();
+        throw new PublicError("The saved token could not be confirmed unspent.");
+    }
+    await navigator.clipboard.writeText(token);
+    notice("Token copied. Anyone with it can spend it.");
+});
 
 node("download").onclick = () => action(async () => {
     const {box} = await session.read();

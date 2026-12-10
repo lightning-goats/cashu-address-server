@@ -33,6 +33,11 @@
                 <div><span>Available balance</span><p><output id="balance">0</output> sats</p></div>
                 <button id="lock" type="button" class="secondary">Lock</button>
             </div>
+            <section id="restore-proof-check" class="panel" hidden>
+                <h2>Check restored proofs</h2>
+                <p>Close any other copy of this wallet. The mint can check proofs present in this backup.</p>
+                <button id="check-restored-proofs" type="button">Check restored proofs</button>
+            </section>
             <section class="panel">
                 <h2>Set up receiving</h2>
                 <label for="request">Reusable locked receive request</label>
@@ -66,6 +71,7 @@
                         <button id="review-payment" type="submit">Review payment</button>
                     </div>
                     <div id="spend-review" hidden>
+                        <p id="spend-address-review" hidden></p>
                         <dl>
                             <dt>Invoice amount</dt><dd><output id="spend-amount"></output> sats</dd>
                             <dt>Maximum Lightning fee</dt><dd><output id="spend-reserve"></output> sats</dd>
@@ -78,12 +84,55 @@
                         </div>
                     </div>
                 </form>
+                <form id="address-form">
+                    <label for="address">Lightning Address</label>
+                    <input id="address" placeholder="name@example.com" required maxlength="254" autocomplete="off" spellcheck="false">
+                    <label for="address-amount">Lightning Address amount (sats)</label>
+                    <input id="address-amount" type="number" min="1" step="1" required>
+                    <button type="submit">Look up address and review</button>
+                </form>
                 <div id="spend-pending" hidden>
                     <p>Pending payment of <output id="pending-spend-amount"></output> sats.
                         Maximum total <output id="pending-spend-maximum"></output> sats.</p>
                     <div class="actions">
                         <button id="spend-check" type="button">Check pending payment</button>
                         <button id="spend-retry" type="button" class="secondary" hidden>Retry saved payment</button>
+                    </div>
+                </div>
+            </section>
+            <section class="panel">
+                <h2>Send Cashu</h2>
+                <form id="cashu-send-form">
+                    <label for="send-amount">Cashu token amount (sats)</label>
+                    <input id="send-amount" type="number" min="1" step="1" required>
+                    <button id="review-send" type="submit">Review token</button>
+                    <div id="send-review" hidden>
+                        <dl>
+                            <dt>Token amount</dt><dd><output id="send-review-amount"></output> sats</dd>
+                            <dt>Mint input fee</dt><dd><output id="send-review-fee"></output> sats</dd>
+                        </dl>
+                        <div class="actions">
+                            <button id="confirm-send" type="button">Create bearer token</button>
+                            <button id="cancel-send" class="secondary" type="button">Cancel token review</button>
+                        </div>
+                    </div>
+                </form>
+                <div id="send-pending" hidden>
+                    <p>The wallet is recovering a pending Cashu send.</p>
+                    <div class="actions">
+                        <button id="send-check" type="button">Check pending send</button>
+                        <button id="send-retry" class="secondary" type="button" hidden>Retry saved send</button>
+                    </div>
+                </div>
+                <div id="cashu-handoffs" hidden>
+                    <label for="handoff-list">Saved bearer tokens</label>
+                    <select id="handoff-list"></select>
+                    <button id="show-token" class="secondary" type="button">Show saved token</button>
+                    <div id="handoff-result" hidden>
+                        <p>Anyone with this token can spend it.</p>
+                        <label for="handoff-token">Bearer Cashu token</label>
+                        <textarea id="handoff-token" rows="3" readonly spellcheck="false"></textarea>
+                        <button id="copy-token" type="button">Copy bearer token</button>
                     </div>
                 </div>
             </section>

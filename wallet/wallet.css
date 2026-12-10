@@ -11,7 +11,7 @@ h2 { font-size: 1.15rem; margin: 0 0 .8rem; }
 .balance { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .balance p { font-size: 2rem; font-weight: 660; margin: .15em 0 0; }
 label { display: block; font-weight: 590; margin: .45rem 0; }
-input, textarea { width: 100%; font: inherit; color: inherit; padding: .6rem; border: 1px solid #a9b9ab; border-radius: .4rem; margin-bottom: .6rem; }
+input, textarea, select { width: 100%; font: inherit; color: inherit; padding: .6rem; border: 1px solid #a9b9ab; border-radius: .4rem; margin-bottom: .6rem; }
 textarea { resize: vertical; }
 button { padding: .55rem .85rem; border-radius: .4rem; font: inherit; cursor: pointer; background: #215243; color: white; border: 1px solid #215243; }
 button.secondary { background: #fff; color: #215243; }
@@ -25,3 +25,7 @@ a { color: #215243; text-underline-offset: .18em; }
 #spend-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; margin: 1rem 0; }
 #spend-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
 #spend-review :is(dt, dd):nth-last-child(-n+2) { font-weight: 650; }
+
+#address-form, #cashu-handoffs { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid #cbd6cb; }
+#send-review dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem 1rem; }
+#send-review dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
