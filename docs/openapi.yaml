@@ -256,6 +256,28 @@ paths:
       responses:
         "200":
           description: The current owner settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address, route_version, profile, disclose_direct_request]
+                properties:
+                  address:
+                    type: [string, "null"]
+                    description: Registered address, or null before initial registration
+                  proposed_address:
+                    type: string
+                    description: >-
+                      Candidate for an initial binding when available. This does
+                      not reserve the address. Include the reviewed value in
+                      expected_address when signing the registration.
+                  route_version:
+                    type: integer
+                    minimum: 0
+                  profile:
+                    type: object
+                  disclose_direct_request:
+                    type: boolean
         "401":
           description: Invalid or consumed authorization
   /api/v1/account/challenge:
@@ -301,6 +323,11 @@ paths:
                 wallet_request:
                   type: string
                   maxLength: 8192
+                expected_address:
+                  type: string
+                  description: >-
+                    Exact address reviewed by the owner. A mismatch rejects the
+                    binding with HTTP 409. Reload settings and review again.
                 expected_version:
                   type: integer
                   minimum: 0
@@ -344,7 +371,7 @@ paths:
         "404":
           description: Enrollment disabled
         "409":
-          description: Route version conflict or reserved address
+          description: Route version conflict, address mismatch or reserved address
         "413":
           description: Body exceeds the request budget
         "422":
