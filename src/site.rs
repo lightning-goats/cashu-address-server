@@ -1,7 +1,7 @@
 //! Same-origin, dependency-pinned browser pages.
 
 use axum::{
-    Router,
+    Extension, Router,
     http::{HeaderValue, header},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -107,8 +107,16 @@ pub fn appearance_router(
     ))
 }
 
-async fn document() -> Response {
-    page(include_str!("../web/site.html"))
+#[derive(Clone)]
+pub struct PrivatePilotUi;
+
+async fn document(private_pilot: Option<Extension<PrivatePilotUi>>) -> Response {
+    let html = include_str!("../web/site.html");
+    if private_pilot.is_some() {
+        page(html.replacen("<body>", "<body data-private-pilot>", 1))
+    } else {
+        page(html)
+    }
 }
 
 pub async fn payment_document() -> Response {
@@ -127,7 +135,7 @@ pub(crate) async fn organization_document() -> Response {
     page(include_str!("../web/site.html"))
 }
 
-fn page(html: &'static str) -> Response {
+fn page(html: impl IntoResponse) -> Response {
     let mut response = Html(html).into_response();
     let headers = response.headers_mut();
     headers.insert(

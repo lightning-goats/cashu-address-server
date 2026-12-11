@@ -17,7 +17,7 @@
       <span id="brand-name">Cashu Address</span>
     </a>
     <nav aria-label="Main">
-      <a href="/cas/setup" class="address-service-link">Set up</a>
+      <a href="/cas/setup" class="address-service-link" data-general-setup>Set up</a>
       <a href="/cas/inbox" class="address-service-link">Inbox</a>
       <a class="wallet-link" hidden>Wallet</a>
       <a id="member-nav" href="/cas/member" hidden>Membership</a>
@@ -29,7 +29,7 @@
       <div class="hero">
         <h1>Receive sats at your Lightning address</h1>
         <p class="lead">Share one address for repeat payments. Your wallet uses its own spending key to claim the ecash, even if it was offline when the payment arrived.</p>
-        <div class="actions"><a class="button primary address-service-link" href="/cas/setup">Set up my address</a><a class="button address-service-link" href="/cas/inbox">Open payment inbox</a></div>
+        <div class="actions"><a class="button primary address-service-link" href="/cas/setup" data-general-setup>Set up my address</a><a class="button address-service-link" href="/cas/inbox">Open payment inbox</a></div>
         <p id="address-site-note" class="muted" hidden></p>
       </div>
       <section class="callout">
@@ -43,9 +43,14 @@
     </section>
 
     <section id="setup" hidden>
-      <h1>Set up your address</h1>
-      <p class="lead">Link a receiving wallet, review what you want to share, then sign with the Nostr account that will own the address.</p>
-      <form id="route-form">
+      <div id="private-pilot-setup">
+        <h1>Address setup is closed for this pilot</h1>
+        <p>Use the signed inbox to view payments for your existing address.</p>
+        <p><a class="button address-service-link" href="/cas/inbox">Open payment inbox</a></p>
+      </div>
+      <h1 data-general-setup>Set up your address</h1>
+      <p class="lead" data-general-setup>Link a receiving wallet, review what you want to share, then sign with the Nostr account that will own the address.</p>
+      <form id="route-form" data-general-setup>
         <h2>Choose your receiving wallet</h2>
         <p id="wallet-request-help" class="muted">Create a reusable locked Cashu request in your wallet. In Cashu Wallet, open <strong>Settings → Locked Ecash → Receive Locked Ecash</strong> and leave the amount blank.</p>
         <p><a class="wallet-link" hidden>Open the web wallet on its own site</a></p>
@@ -92,7 +97,7 @@
         <button id="save-route" class="primary" type="submit" disabled>Confirm and sign</button>
         <p class="muted">Your Nostr signer authorizes the address settings. The wallet keeps the spending key.</p>
       </form>
-      <details>
+      <details data-general-setup>
         <summary>Nutzap receiving details</summary>
         <p>Import a signed kind 10019 event from your NIP-61 wallet to show its receiving details on your public payment page.</p>
         <button id="nutzap-read" type="button">Sign to view sharing settings</button>
@@ -103,7 +108,7 @@
           <button id="nutzap-hide" type="button" hidden>Sign to hide receiving details</button>
         </form>
       </details>
-      <section id="route-result" class="callout" hidden>
+      <section id="route-result" class="callout" data-general-setup hidden>
         <h2>Your Lightning address</h2>
         <p id="saved-address" class="code"></p>
         <div class="actions"><button id="copy-address" type="button">Copy address</button><a id="open-payment" class="button" hidden>Open payment page</a></div>
@@ -128,7 +133,7 @@
     </section>
 
     <section id="inbox" hidden>
-      <h1>Payment inbox</h1>
+      <h1 id="inbox-heading" tabindex="-1">Payment inbox</h1>
       <p class="lead">Sign in with the Nostr key you used to set up the address. Exported ecash requires the original wallet spending key.</p>
       <div class="actions"><button id="load-inbox" class="primary" type="button">Sign to view payments</button><button id="next-page" type="button" hidden>Next page</button></div>
       <div id="inbox-empty" class="callout" role="status" hidden>
