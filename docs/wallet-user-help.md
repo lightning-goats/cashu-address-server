@@ -9,11 +9,18 @@ different browser.
 
 ## Start, lock, or restore
 
-Create a wallet only when you intend to start a new vault. If you already use
-this wallet in a different browser profile or device, choose **Restore backup**
-with that wallet's encrypted file and passphrase. Keep the file and passphrase
-in separate places. Download a fresh backup after your balance or pending
-activity changes. Lock the wallet when you leave a shared computer.
+Create a wallet when you intend to start a new vault. From an existing wallet,
+select **Download encrypted checkpoint** and save its matching **Recovery code**
+separately. Download a fresh checkpoint after your balance or pending activity
+changes. Lock the wallet when you leave a shared computer.
+
+To verify a backup or move the wallet to another profile, lock the original
+wallet and close its tabs. Open [Backup & Restore](https://wallet.lightning-goats.com/?view=restore)
+in a fresh browser profile with the same Nostr signer. Choose the encrypted
+file, enter the wallet passphrase and matching recovery code, then select
+**Restore encrypted wallet**. Choose **Check restored proofs** and compare the
+available balance and Activity with your original wallet. Lock the restored
+copy before reopening the original.
 
 If your signer opens the wrong Nostr account, cancel and select the correct
 identity in the signer before continuing. If it rejects a request, check the
@@ -45,17 +52,17 @@ The wallet can then redeem it with the matching spending key. The net credit
 may be smaller than the Lightning payment after mint fees.
 
 For new ordinary Lightning payments in the pilot, keep the wallet unlocked.
-In **Receive → Incoming payments**, look for **Signed inbox sync is active**
-and check **Activity** for the credit. For a missed payment, older receipt, or
-zap, use **Load Lightning payments** and **Claim payment** on an issued entry.
+Look for **Signed inbox sync is active** and check **Activity** for the credit.
+For a missed payment, older receipt, or zap, use **Find issued receipts** under
+**Incoming Lightning payments**, then select **Claim issued receipt**.
 The signed [CAS inbox](https://lightning-goats.com/cas/inbox) also lets you
-export unspent ecash for recovery. In **Receive → Import a Cashu token**, paste
-the export and select **Import token**. Keep the export private. Repeating an
+export unspent ecash for recovery. In **Receive**, paste the export into
+**Cashu token** and select **Import Cashu token**. Keep the export private. Repeating an
 already redeemed export adds zero sats.
 
 If a payment is waiting for settlement or issuance, keep the sending wallet's
 confirmation private and check the same inbox entry again. If an import is
-pending, open the original wallet and use **Recover pending import**. Its
+pending, open the original wallet and use **Recover pending Cashu import**. Its
 encrypted local state records the mint operation needed for recovery.
 
 ## Send and follow up
