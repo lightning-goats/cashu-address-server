@@ -11,8 +11,8 @@
 - [x] Public organization repository, default branch main, Issues enabled and a dedicated sibling checkout. [Deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1)
 - [x] Lightning Goats main pinned to `4c49683ca6365410a7d060e4f54a809577d525c3`. This matches the earlier review. HOME's older dirty checkout was inspected separately. Its HEAD is not a deployment pin.
 - [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. The stock Android APK in an emulator generated the reusable locked request. CAS enrolled it and issued two same-amount payments while the emulator was stopped. Automatic wallet receipt and balance credit remain open. [Protocol test evidence](protocol-tests.md)
-- [x] Reference HOME build script pins Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` with a separate Lightning Goats patch. Live release parity awaits the HOME mint owner.
-- [ ] lg1 owner acknowledgment, target information and baseline.
+- [x] Reference HOME build script pins Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` with a separate Lightning Goats patch. Use the [current release pins](native-staging.md#current-lightning-goats-pilot) for the live issuer.
+- [x] LG1 acknowledged the native deployment and verified rollback, route parity and service health. [Production handoff](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7636843951)
 - [x] Direct issuance, delivery and redemption harness with disposable Nutshell and reserve fixture. [Protocol test evidence](protocol-tests.md)
 - [x] Two signed native enrollments through local Nginx, two ordinary invoices and two distinct concurrent signed zaps, durable journal, locked issuance and redemption through disposable Nutshell. A concurrent copy of one zap reuses its original invoice. [Native CAS protocol evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
 - [x] Disposable private mint interruption and inverse CAS outage with signed inbox access, reconciliation of reserve settlement after signed invoice expiry, and independent redemption. [Outage evidence](protocol-tests.md#native-cas-payments-against-disposable-nutshell)
@@ -25,7 +25,8 @@
 - [x] Encrypted wallet publication and settled-zap receipt workers with durable same-event retries verified in the disposable payment fixture. [Publication](publication.md)
 - [x] NUT-07 observation and aged gift refresh verified with partial, pending, spent and outage fixtures.
 - [x] CAS replaces an evicted acknowledged gift after the fixture advances its refresh schedule eight days. Disposable Nutshell accepts one redemption. The independent transport fixture exercises the seven-day wallet subscription filter using signed timestamps. [Protocol test evidence](protocol-tests.md)
-- [ ] CAS-specific HOME adapter agreement, independent recovery storage restore drill, and staging. [Proposed contract](mint-interface.md)
+- [x] HOME scoped mint integration and off-host restore of the paired CAS and mint checkpoint. [Recovery evidence](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7634271680)
+- [ ] Reconcile subsequent obligations before any production restore. Obtain independent backup freshness and route observations for automated monitoring.
 - [x] PostgreSQL wallet binding and signed action tests cover replay, address ownership and concurrent route rotation. [Enrollment evidence](enrollment.md)
 - [x] Enrollment HTTP contract and native Unix-socket smoke test in disposable PostgreSQL.
 - [x] Payment journal, route freezing, late settlement, issuance leases and encrypted proof outbox verified against disposable PostgreSQL. [Payment state](payment-state.md)
@@ -49,8 +50,13 @@
 - [x] Lost-host replay reproduced the original unspent proofs and zap receipt ID against a disposable PostgreSQL restore and simulated providers. [Disaster recovery runbook](disaster-recovery.md)
 - [x] Disposable PostgreSQL 16 point-in-time recovery from a verified base backup and WAL to a paused, read-only target before issuance. [Disaster recovery runbook](disaster-recovery.md#postgresql-base-backups-and-wal)
 - [x] Combined physical replay and encrypted journal reconciliation restored one payment, its original proof set and zap receipt on the fenced disposable instance. [Disaster recovery runbook](disaster-recovery.md#evidence-and-limits)
-- [ ] Android signer, live metadata import, stock device interoperability, load, backup and restore.
-- [ ] Native release bundle, isolated staging and operator-authorized pilot.
+- [x] Signed native single-owner deployment and browser pilot. Private staged Android acceptance was waived for this pilot only. [Scope and pins](native-staging.md#current-lightning-goats-pilot)
+- [x] Desktop and narrow Chromium tests on the deployed wallet files with simulated funds. Fresh and stale backup, receipt replay, automatic settlement, QR routing, keyboard and contrast passed. [Evidence and substitutions](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7637264456)
+- [ ] Test the packaged inbox worker under positive export load with its production TLS requirements. [Earlier capacity evidence](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7634146774)
+- [ ] Verify the physical Android signer, live metadata import, repeated offline address receipt and recovery independently. Browser and direct token transfers do not establish this.
+- [ ] Observe first-time use on desktop and mobile and verify personal fresh-profile recovery when the operator resumes those checks.
+- [ ] Verify one additional invitation on the selected signed release. [Isolated tests](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7635362788) cover two accounts. Keep production limited to one owner.
+- [ ] Reconcile same-mint Lightning Address payments across interruptions before proposing activation. The existing Direct Cashu alternative requires separate recipient consent.
 - [x] Free and Member application paths cover fixed-sat merchant orders, renewal, grace and owned aliases. Disposable fixtures cover both rails and Chromium covers the checkout view. [Membership guide](membership.md)
 - [x] Opt-in signed renewal notices and the Creator preview cover separate prepaid terms, campaign aliases, scoped aggregates and CSV, and revocable OBS goal links. [Creator preview](creator.md)
 - [x] Scoped signed settlement webhooks with durable retries, key rotation and revocation are available in the disabled-by-default Creator configuration. [Webhook contract](webhooks.md)

@@ -6,7 +6,7 @@ Cashu Address Server (CAS) gives a compatible [Cashu](https://github.com/cashubt
 
 The project grew out of [Lightning Goats](https://github.com/lightning-goats/lightning-goats), where people send sats to feed goats and the project distributes operator payouts as locked ecash. CAS generalizes that payout mechanism so other communities, creators and mint operators can offer addresses on their own domains.
 
-> **Development status.** Signed enrollment, Lightning and zap payment flows, locked issuance, private delivery, and recovery have passed disposable integration tests. Stock-device acceptance, the HOME mint adapter agreement, and lg1 staging are still open. Use disposable test funds. [Implementation checklist](docs/progress.md) · [Protocol test results](docs/protocol-tests.md)
+> **Pilot status.** One enrolled account is live in an unannounced browser pilot. Public registration and paid plans remain closed. The operator verified repeated Lightning payments, a zap, automatic receipt and spending. Stock Android automatic address receipt and independent first-time use remain open. [Pilot evidence](docs/native-staging.md#current-lightning-goats-pilot) · [Implementation checklist](docs/progress.md) · [Wallet help](docs/wallet-user-help.md)
 
 ## How a payment works
 
@@ -76,7 +76,7 @@ The [disposable integration harness](docs/protocol-tests.md) exercises the follo
 - Enroll two independent accounts through local Nginx, settle two ordinary invoices and a signed zap in the simulated reserve, and redeem each payment with the intended spending key.
 - Reproduce original proofs after a disposable PostgreSQL point-in-time restore and reopen an encrypted recovery file offline.
 
-These tests use local fixtures. Live relay delivery, physical-device behavior and production deployment still need separate verification.
+The tests above use local fixtures. The [deployment record](docs/deployment-coordination.md) separates them from live browser and device observations.
 
 ## Development
 
@@ -104,11 +104,11 @@ PATH="/usr/lib/postgresql/16/bin:$PATH" tools/postgres/test.sh /usr/lib/postgres
 
 ## Roadmap
 
-- Rehearse [Lightning addresses](https://github.com/lnurl/luds/blob/luds/16.md), [NIP-05 identifiers](https://github.com/nostr-protocol/nips/blob/master/05.md), and [NIP-57 zaps](https://github.com/nostr-protocol/nips/blob/master/57.md) with the approved HOME mint interface and lg1 ingress.
+- Verify enrollment, automatic receipt, account switching and recovery together on the same multi-account candidate. Preserve existing Lightning addresses, NIP-05 lookups and zap behavior during rollback.
 - Verify repeated offline receipt, automatic redelivery, and portable recovery on the stock wallet. Check direct Cashu and [NIP-61 nutzaps](https://github.com/nostr-protocol/nips/blob/master/61.md) with their respective compatible wallets.
 - Rehearse the optional aliases, memberships, creator payment pages, stream overlays, webhooks, and custom domains with isolated staging credentials.
 
-Lightning Goats is the first intended deployment. The aim is to keep the server independently deployable with configurable branding, domains and compatible mint integrations.
+Lightning Goats runs the first limited deployment. The aim is to keep the server independently deployable with configurable branding, domains and compatible mint integrations.
 
 ## Contributing
 
