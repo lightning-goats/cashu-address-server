@@ -42,6 +42,14 @@ If your signer opens the wrong Nostr account, cancel and select the correct
 identity in the signer before continuing. If it rejects a request, check the
 site and account shown in the prompt, then start the action again.
 
+## Activity
+
+**Activity** appears below **Send** and **Receive** when you unlock the
+wallet. Select a payment to see its amount, fees and status. If a
+Lightning payment is pending, use **Filter pending** to focus on it.
+**Show all** returns to the full list. The full list also returns when the
+last pending payment resolves.
+
 ## Receive
 
 For a one-time payment, choose **Receive → Lightning invoice**, enter the
@@ -99,11 +107,12 @@ Confirm once to send. If the relay cannot confirm delivery, reopen the saved
 Direct Cashu transfer and choose **Deliver saved transfer**. This retries the
 saved delivery.
 
-For a pending Lightning payment, reopen the same vault and choose **Check
-pending payment**. The wallet checks the original quote and any change. Use a
-retry only if the wallet offers one for that saved payment. Creating another
-invoice can pay twice. For a pending Cashu send, use **Check pending send** or
-retry delivery of the saved transfer if offered.
+For a pending Lightning payment, reopen the same vault and choose the refresh
+icon labelled **Check pending Lightning payment** in Activity. The wallet checks
+the original quote and any change. Retry only if the wallet offers that
+option for the saved payment. Creating another invoice can pay twice. For a
+pending Cashu send, use **Check pending Cashu send** or retry delivery of the
+saved transfer if offered.
 
 ## Recover on another device
 

@@ -10,15 +10,15 @@ Android acceptance test was waived for this pilot. Android compatibility has
 its own evidence requirements. The examples below still describe an isolated
 rehearsal and remain available for validating upgrades and recovery.
 
-The current production pins are CAS web `b77cf04e5f59`, four CAS workers at
-`a7c76143a2d4`, wallet `60b6c779c28e`, HOME issuer `7994dcdda0d4` and CAS
+The current production pins are CAS web `1eed59dd060f`, four CAS workers at
+`a7c76143a2d4`, wallet `e34d05e72ad7`, HOME issuer `7994dcdda0d4` and CAS
 schema 28. The automatic inbox routes and wallet runtime settings are scoped
 to the existing pilot owner and address. Broader enrollment, paid plans and
 the announcement remain gated by the owner.
 
-The [CAS activation record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7626602292)
+The [CAS activation record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633301951)
 identifies the deployed CAS artifact and ingress checks. The
-[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7632663962)
+[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633180530)
 identifies the exact current wallet artifact and its predecessor. The
 [paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630126438)
 restored off-host with matching migration and journal fingerprints, scoped
