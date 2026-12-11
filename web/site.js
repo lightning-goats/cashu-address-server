@@ -7,6 +7,7 @@ let reviewedOwner;
 let settingsOwner;
 let settingsAddress;
 let nextBefore = null;
+let exportTrigger = null;
 let pendingSigner = null;
 let busy = false;
 
@@ -399,6 +400,7 @@ function qr(canvas, text) {
     }
 }
 function clearExport() {
+    exportTrigger = null;
     byId("export-result").hidden = true;
     byId("export-token").value = "";
     byId("export-recovery-code").hidden = true;
@@ -407,7 +409,11 @@ function clearExport() {
     canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
     canvas.hidden = true;
 }
-byId("hide-token").addEventListener("click", clearExport);
+byId("hide-token").addEventListener("click", () => {
+    const trigger = exportTrigger;
+    clearExport();
+    (trigger?.isConnected ? trigger : byId("load-inbox")).focus();
+});
 window.addEventListener("pagehide", clearExport);
 byId("download-recovery-file").onclick = () => run(async () => {
     const token = byId("export-token").value;
@@ -536,6 +542,7 @@ async function showInbox(before) {
             recover.onclick = () => run(async () => {
                 clearExport();
                 const data = await inboxRequest("export", {operation: payment.operation});
+                exportTrigger = recover;
                 byId("export-token").value = data.token;
                 byId("export-result").hidden = false;
                 byId("export-token").focus();
@@ -565,8 +572,12 @@ async function showInbox(before) {
         list.append(item);
     }
 }
-byId("load-inbox").onclick = () => run(() => showInbox(null));
-byId("next-page").onclick = () => run(() => showInbox(nextBefore));
+async function loadInboxPage(before) {
+    await showInbox(before);
+    byId("inbox-heading").focus();
+}
+byId("load-inbox").onclick = () => run(() => loadInboxPage(null));
+byId("next-page").onclick = () => run(() => loadInboxPage(nextBefore));
 
 function copy(id, text) {
     byId(id).onclick = () => run(async () => {
