@@ -10,20 +10,21 @@ Android acceptance test was waived for this pilot. Android compatibility has
 its own evidence requirements. The examples below still describe an isolated
 rehearsal and remain available for validating upgrades and recovery.
 
-The current production pins are CAS web and inbox `9718889cef11`, wallet
-`94d1b78aa91e`, HOME issuer `7994dcdda0d4`, and additive CAS schema 28. Claimant
-and relay delivery retain the separately verified existing pins. The four
+The current production pins are CAS `a7c76143a2d4` across all five native
+units, wallet `94d1b78aa91e`, HOME issuer `7994dcdda0d4`, and CAS schema 28. The four
 automatic inbox routes and the wallet runtime setting are scoped to the
 existing pilot owner and address. Broader enrollment, paid plans and the
 announcement remain gated by the owner.
 
-Use the [live deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7602532573)
-for artifact digests, rollback and exact ingress checks, and the
+Use the [live deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7605597246)
+for the current native artifact, schema-28 rollback and exact ingress checks, and the
 [attended payment and wallet release record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7602889879)
-for settlement, proof consumption and the latest wallet artifact. The encrypted
-schema-28 CAS checkpoint restored off-host and retained the scoped inbox grants.
-The remaining live acceptance covers an outgoing payment, Cashu transfer and
-fresh-profile wallet restore. Only the operator initiates live payments.
+for settlement, proof consumption and the latest wallet artifact. The
+[paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7603534763)
+restored off-host and retained the scoped inbox grants and nine journal
+records. The live outgoing Lightning payment settled and matched the reserve.
+The remaining live acceptance includes Cashu transfer, a fresh-profile wallet
+restore, and a physical camera check. Only the operator initiates live payments.
 
 ## Read-only operator report
 
