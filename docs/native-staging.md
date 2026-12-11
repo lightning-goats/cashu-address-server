@@ -11,19 +11,27 @@ its own evidence requirements. The examples below still describe an isolated
 rehearsal and remain available for validating upgrades and recovery.
 
 The current production pins are CAS web `1eed59dd060f`, four CAS workers at
-`a7c76143a2d4`, wallet `e34d05e72ad7`, HOME issuer `7994dcdda0d4` and CAS
+`a7c76143a2d4`, wallet `4d4bf54395fc`, HOME issuer `7994dcdda0d4` and CAS
 schema 28. The automatic inbox routes and wallet runtime settings are scoped
 to the existing pilot owner and address. Broader enrollment, paid plans and
 the announcement remain gated by the owner.
 
 The [CAS activation record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633301951)
 identifies the deployed CAS artifact and ingress checks. The
-[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633180530)
-identifies the exact current wallet artifact and its predecessor. The
+[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7636843951)
+identifies the current artifact and its rollback target, `e34d05e72ad7`.
+After a wallet-only switch, reopen the existing profile online and verify
+signed inbox sync, balance and Activity. If the wallet must be rolled back,
+keep both sets of assets available to installed clients during the transition.
+Leave the issuer, reserve and CAS database in place.
+
+The
 [paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7634271680)
 restored off-host with matching migration and journal fingerprints, scoped
 inbox and monitor grants, and 14 individually matched journal commitments.
 This checkpoint covers the attended browser-to-Android Cashu transfer.
+Reconcile later issuer and reserve activity before any restore, even when
+the CAS journal has not changed.
 The operator also verified that a spent receipt returned no export.
 [Transfer, spent receipt and ingress checks](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633978169)
 

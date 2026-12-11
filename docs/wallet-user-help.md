@@ -9,6 +9,10 @@ different browser.
 
 ## Start, lock, or restore
 
+Open the wallet while online. If you see **Encrypted wallet unavailable**
+after starting offline, reconnect and reload the same browser profile. Keep
+your site data intact. Clearing it can erase the wallet stored on this device.
+
 The pilot is limited to its enrolled account. Expand **Wallet Nostr account**
 to see the public key this wallet expects. Choose the matching account in
 your signer.
@@ -91,6 +95,10 @@ may be smaller than the Lightning payment after mint fees.
 
 For new ordinary Lightning payments in the pilot, keep the wallet unlocked.
 Look for **Signed inbox sync is active** and check **Activity** for the credit.
+When you return after several payments, leave the wallet open while it checks
+receipts one at a time. A temporarily unavailable receipt may take a minute
+or more to reappear. If the sender has paid, avoid requesting a second payment.
+
 For a missed payment, older receipt, or zap, open **Settings** using the gear
 at the top of the wallet. Under **Incoming Lightning payments**, choose
 **Find issued receipts**, then **Claim issued receipt**.
@@ -136,19 +144,24 @@ Confirm once to send. If the relay cannot confirm delivery, reopen the saved
 Direct Cashu transfer and choose **Deliver saved transfer**. This retries the
 saved delivery.
 
-For a pending Lightning payment, reopen the same vault and choose the refresh
-icon labelled **Check pending Lightning payment** in Activity. The wallet checks
-the original quote and any change. Retry only if the wallet offers that
-option for the saved payment. Creating another invoice can pay twice. For a
-pending Cashu send, use **Check pending Cashu send** or retry delivery of the
-saved transfer if offered.
+If a Lightning payment stays pending, leave the wallet unlocked and online.
+It checks the original payment automatically and recovers any change. If you
+locked or closed the wallet, reopen the same profile and unlock it to resume
+checks. The wallet holds the funds while the outcome is uncertain.
+
+You can also select **Check pending Lightning payment** in Activity.
+Retry only if the wallet offers that option for the saved payment. Paying
+a replacement invoice can pay the recipient twice.
+
+For a pending Cashu send, use **Check pending Cashu send** or retry delivery
+of the saved transfer if offered.
 
 ## Recover on another device
 
 Lock the original wallet and close its other tabs. Open the wallet in a fresh
 browser profile with the original Nostr account. Restore the encrypted backup
-and enter its passphrase. Resolve any saved pending operation, then use **Check
-restored proofs** before spending. A backup can omit payments or change that
+and enter its passphrase and matching recovery code. Resolve any saved pending
+operation, then use **Check restored proofs** before spending. A backup can omit payments or change that
 arrived after it was created. Keep the original browser data if you need to
 return to the more recent vault. Use only one active copy when spending.
 
