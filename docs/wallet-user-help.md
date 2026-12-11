@@ -9,8 +9,16 @@ different browser.
 
 ## Start, lock, or restore
 
-Expand **Wallet Nostr account** to see the public key this wallet expects.
-Choose the matching account in your signer.
+The pilot is limited to its enrolled account. Expand **Wallet Nostr account**
+to see the public key this wallet expects. Choose the matching account in
+your signer.
+
+If an invitation build offers **Connect browser signer**, select the account in
+your extension first. For a new wallet, enter a passphrase of at least 16
+characters twice and choose **Create wallet**. If you
+already have funds in another browser, restore your checkpoint instead.
+**Switch Nostr account** opens a separate wallet for the selected account.
+Switch back to see your original balance and Activity.
 
 - **Browser extension** — Enter your wallet passphrase, choose **Unlock
   wallet**, and approve the request in your extension.
@@ -64,10 +72,16 @@ Cashu token in the same drawer.
 
 ### Reusable Lightning address
 
-Open **Receive → Load Lightning address**. If you are setting up a new
-address, review the wallet fingerprint and sharing choices, then select
-**Confirm and sign**. Copy the address or show its Lightning QR. The web
-wallet can link its own receive request during setup.
+In the pilot, share the address you already enrolled. New registration
+is closed. For a one-time Lightning QR use **Receive → Lightning invoice**.
+**Receive request QR** is for Cashu.
+
+When registration is enabled, choose **Receive → Load or set up address**.
+Review the proposed address and receiving wallet fingerprint. Select
+**Confirm and sign address** to bind this wallet’s reusable request.
+The public payment page and Nostr lookup stay off. Wait for **Linked to
+this wallet** before using **Copy Lightning Address**. If the address
+belongs to a different wallet, check the original wallet before sharing.
 
 Your Lightning address can receive repeat payments while the browser is
 closed. The sender pays a Lightning invoice. The mint issues locked ecash
