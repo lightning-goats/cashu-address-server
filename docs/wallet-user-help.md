@@ -100,6 +100,21 @@ import screen. Review the destination, amount, and fee or fee reserve before
 confirming. Share bearer tokens privately. Anyone holding a bearer token can
 redeem it. Copy the token if it exceeds the size of one QR code.
 
+### Send a Cashu token
+
+Choose **Send → Ecash**. Leave **Direct Cashu** off, enter the amount,
+and choose **Review Cashu send**. Check the amount and mint fee. Choose
+**Create Cashu token** once. Show **Token QR** to the recipient privately or
+use **Copy Cashu token** to share it through a private channel.
+
+**Token prepared** in Activity means the amount has left your available
+balance. Ask the recipient to confirm they received it. If you closed the
+screen before sharing, go back to **Send → Ecash**, choose the original
+entry under **Saved Cashu tokens** and select **Open saved token**.
+Creating another token spends more sats.
+
+### Direct Cashu and pending payments
+
 If the mint refuses a Lightning payment to another address on the same mint
 and that recipient has opted in to Direct Cashu, the wallet offers **Use Direct
 Cashu**. Choose it to review the same address and amount as a Cashu transfer.
