@@ -10,21 +10,29 @@ Android acceptance test was waived for this pilot. Android compatibility has
 its own evidence requirements. The examples below still describe an isolated
 rehearsal and remain available for validating upgrades and recovery.
 
-The current production pins are CAS `a7c76143a2d4` across all five native
-units, wallet `94d1b78aa91e`, HOME issuer `7994dcdda0d4`, and CAS schema 28. The four
-automatic inbox routes and the wallet runtime setting are scoped to the
-existing pilot owner and address. Broader enrollment, paid plans and the
-announcement remain gated by the owner.
+The current production pins are CAS web `b77cf04e5f59`, four CAS workers at
+`a7c76143a2d4`, wallet `614ee75ca823`, HOME issuer `7994dcdda0d4` and CAS
+schema 28. The automatic inbox routes and wallet runtime settings are scoped
+to the existing pilot owner and address. Broader enrollment, paid plans and
+the announcement remain gated by the owner.
 
-Use the [live deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7605597246)
-for the current native artifact, schema-28 rollback and exact ingress checks, and the
-[attended payment and wallet release record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7602889879)
-for settlement, proof consumption and the latest wallet artifact. The
-[paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7603534763)
-restored off-host and retained the scoped inbox grants and nine journal
-records. The live outgoing Lightning payment settled and matched the reserve.
-The remaining live acceptance includes Cashu transfer, a fresh-profile wallet
-restore, and a physical camera check. Only the operator initiates live payments.
+The [CAS activation record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7626602292)
+identifies the deployed CAS artifact and ingress checks. The
+[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630851536)
+identifies the exact current wallet artifact and its predecessor. The
+[paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630126438)
+restored off-host with matching migration and journal fingerprints, scoped
+inbox grants and 13 journal capsules.
+
+The operator reported live outgoing Lightning settlement, a Cashu receipt from
+stock Android and automatic credit from a wallet-created Lightning invoice.
+The open attended gate is a fresh-profile restore of the operator’s wallet
+followed by proof reconciliation. First-use fixture results and their scope are
+tracked in issue #1. Only the operator initiates live payments.
+[Outgoing check](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7603534763) ·
+[Android receipt](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7629576162) ·
+[Invoice receipt](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630678131) ·
+[First-use evidence](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630971021)
 
 ## Read-only operator report
 
