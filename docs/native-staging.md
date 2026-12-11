@@ -302,6 +302,19 @@ fall through to the herd.
 
 ## Private pilot monitoring
 
+The current Lightning Goats pilot has read-only CAS readiness and queue
+reports. Scheduled CAS alert collection and delivery remain a release gate.
+The offline evaluator fired and cleared dependency and queue failures
+without alerting on an intentional admission pause or the parked historical
+jobs. This check used a local sink. It did not verify receipt at the operator
+mailbox. [Pilot monitoring audit](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7631339201)
+
+LG1 owns availability, capacity and route-parity checks. HOME owns mint,
+reserve and journal readiness. Use the operator’s latest verified off-host
+receipt to assess paired recovery age. Use an unknown value when the receipt
+is missing. An alert calls for investigation and the established approval
+process. It does not automatically change admission or restart services.
+
 On lg1, apply `deploy/native/sysusers.conf` and `deploy/native/tmpfiles.conf` before enabling `CAS_CLAIMANT_OPS_ENDPOINT=/run/cas-claimant-ops/http.sock` for the claimant. The setgid runtime directory gives the operations socket to `cas-claimant-ops`. The `cas_metrics` account can read it. Keep the socket out of Nginx and keep the `cas_web` account outside the operations group. During staging, verify the socket mode is `0660` and verify access using both identities.
 
 ```sh
