@@ -20,9 +20,25 @@ The [CAS activation record](https://github.com/lightning-goats/cashu-address-ser
 identifies the deployed CAS artifact and ingress checks. The
 [wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633180530)
 identifies the exact current wallet artifact and its predecessor. The
-[paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630126438)
+[paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7634271680)
 restored off-host with matching migration and journal fingerprints, scoped
-inbox grants and 13 journal capsules.
+inbox and monitor grants, and 14 individually matched journal commitments.
+This checkpoint covers the attended browser-to-Android Cashu transfer.
+The operator also verified that a spent receipt returned no export.
+[Transfer, spent receipt and ingress checks](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633978169)
+
+The [address review and export tests](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7634146774)
+used an inactive wallet and a newer CAS source revision. The deployed pilot
+cannot register a second account. Before inviting anyone, verify both owners
+can receive automatically, each can read only their own receipts, and an
+uninvited account cannot register. Repeat the test against the selected
+signed builds and retain a way to drain accepted invoices during rollback.
+
+[Local monitoring](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633605800)
+covers the pilot queue and service health. A quiet journal does not establish
+backup freshness or legacy route parity. Check the latest restored pair and
+compare feeder, unrelated Lightning Address and NIP-05 behavior with the
+approved baseline before and after a change.
 
 The operator reported live outgoing Lightning settlement, a Cashu receipt from
 stock Android and automatic credit from a wallet-created Lightning invoice.
