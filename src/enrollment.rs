@@ -37,6 +37,7 @@ pub enum EnrollmentError {
 struct RouteForm {
     wallet_request: String,
     expected_version: i64,
+    expected_address: Option<String>,
     disclose_direct_request: bool,
     profile: Option<Preferences>,
 }
@@ -62,6 +63,8 @@ pub struct RegisteredAddress {
 #[derive(serde::Serialize)]
 pub struct CurrentSettings {
     pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_address: Option<String>,
     pub route_version: i64,
     pub profile: Preferences,
     pub disclose_direct_request: bool,
@@ -233,7 +236,18 @@ impl Enrollment {
         } else {
             self.recipient_name(&self.db, &owner, &generated).await?
         };
+        let proposed_address = if version == 0 {
+            match &self.fixed_free {
+                Some((allowed, name)) if allowed.serialize() == owner => Some(name.clone()),
+                Some(_) => None,
+                None => name.clone(),
+            }
+            .map(|name| format!("{name}@{}", self.domain()))
+        } else {
+            None
+        };
         Ok(CurrentSettings {
+            proposed_address,
             address: name
                 .filter(|_| version > 0)
                 .map(|name| format!("{name}@{}", self.domain())),
@@ -425,7 +439,12 @@ impl Enrollment {
         .fetch_one(&mut *tx)
         .await
         .map_err(|_| EnrollmentError::Storage)?;
-        if current != form.expected_version {
+        if current != form.expected_version
+            || form
+                .expected_address
+                .as_deref()
+                .is_some_and(|expected| expected != format!("{name}@{domain}"))
+        {
             return Err(EnrollmentError::StaleVersion);
         }
         if self.fixed_free.is_some() && version > 1 {

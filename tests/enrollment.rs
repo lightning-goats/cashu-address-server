@@ -290,12 +290,48 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
         .with_fixed_free(&owner, "missing".into())
         .unwrap();
     let service = service(web).with_fixed_free(&owner, "sat".into()).unwrap();
+    for (account, expected) in [
+        (&key, Some("sat@addresses.example.com")),
+        (&signer(28), None),
+    ] {
+        let settings = service.settings_challenge().await.unwrap();
+        let time = now();
+        let auth = authorization(account, &settings, "POST", b"{}", time, false);
+        let settings = service
+            .current_settings(&challenge(&settings), &auth, b"{}", time)
+            .await
+            .unwrap();
+        assert!(settings.address.is_none());
+        assert_eq!(settings.proposed_address.as_deref(), expected);
+    }
+    let denied = service.start_challenge().await.unwrap();
+    let wrong = serde_json::to_vec(&json!({
+        "wallet_request": LOCKED,
+        "expected_version": 0,
+        "expected_address": "different@addresses.example.com",
+        "disclose_direct_request": false,
+    }))
+    .unwrap();
+    let time = now();
+    let auth = authorization(&key, &denied, "POST", &wrong, time, false);
+    assert!(matches!(
+        service
+            .apply_route(&challenge(&denied), &auth, &wrong, time)
+            .await,
+        Err(EnrollmentError::StaleVersion)
+    ));
 
     let left = service.start_challenge().await.unwrap();
     let right = service.start_challenge().await.unwrap();
     let left_token = challenge(&left);
     let right_token = challenge(&right);
-    let body = form(0, false);
+    let body = serde_json::to_vec(&json!({
+        "wallet_request": LOCKED,
+        "expected_version": 0,
+        "expected_address": "sat@addresses.example.com",
+        "disclose_direct_request": false,
+    }))
+    .unwrap();
     let time = now();
     let auth = authorization(&key, &left, "POST", &body, time, false);
     let other = authorization(&signer(28), &left, "POST", &body, time, false);
@@ -331,6 +367,7 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
         current.address.as_deref(),
         Some("sat@addresses.example.com")
     );
+    assert!(current.proposed_address.is_none());
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT a.name, a.kind, encode(p.owner, 'hex') FROM address a
          JOIN payable_address p USING (domain, name)",
