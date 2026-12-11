@@ -9,6 +9,13 @@ different browser.
 
 ## Start, lock, or restore
 
+Open the wallet in a browser with your Nostr signing extension. Select the
+account linked to your wallet in the extension. Enter your wallet passphrase,
+choose **Unlock wallet**, and approve the request in your signer. Expand
+**Wallet Nostr account** to compare the expected public key. The signer
+identifies your account. The passphrase opens the encrypted wallet in
+this browser.
+
 Create a wallet when you intend to start a new vault. From an existing wallet,
 select **Download encrypted checkpoint** and save its matching **Recovery code**
 separately. Download a fresh checkpoint after your balance or pending activity
