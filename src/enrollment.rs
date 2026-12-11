@@ -105,11 +105,7 @@ impl Enrollment {
     }
 
     /// Restrict this web enrollment instance to one owner and Free address.
-    pub fn with_fixed_free(
-        mut self,
-        owner: &str,
-        name: String,
-    ) -> Result<Self, EnrollmentError> {
+    pub fn with_fixed_free(mut self, owner: &str, name: String) -> Result<Self, EnrollmentError> {
         if self.organization_only || !crate::lnurl::valid_name(&name) {
             return Err(EnrollmentError::Configuration);
         }
@@ -537,7 +533,11 @@ impl Enrollment {
         }
         let owner = owner.serialize();
         let domain = self.domain();
-        let mut tx = self.db.begin().await.map_err(|_| EnrollmentError::Storage)?;
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|_| EnrollmentError::Storage)?;
         // The same account lock is taken when the owner rotates the route.
         let suspended = sqlx::query_scalar::<_, bool>(
             "SELECT suspended_at IS NOT NULL FROM account WHERE pubkey = $1 FOR UPDATE",
@@ -620,7 +620,10 @@ impl Enrollment {
         .await
         .map_err(|_| EnrollmentError::Storage)?;
         selected
-            .map(|row| self.open_route(row).map(|r| r.request.direct_request().to_owned()))
+            .map(|row| {
+                self.open_route(row)
+                    .map(|r| r.request.direct_request().to_owned())
+            })
             .transpose()
     }
 

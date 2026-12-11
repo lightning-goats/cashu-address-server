@@ -43,8 +43,10 @@ impl ProofStatus for FixtureStatus {
         ids: &[String],
     ) -> Result<BTreeMap<String, SpendState>, ObservingError> {
         let expected: BTreeSet<_> = ids.iter().cloned().collect();
-        if !matches!(mint.as_str(), "https://mint.example.com/" | "https://mint.lightning-goats.com/")
-            || ids.is_empty()
+        if !matches!(
+            mint.as_str(),
+            "https://mint.example.com/" | "https://mint.lightning-goats.com/"
+        ) || ids.is_empty()
             || ids.len() > 64
             || expected.len() != ids.len()
         {
@@ -177,9 +179,21 @@ async fn main() {
     }
     let inbox = if env::var("CAS_INBOX_AUTOMATIC_ENABLED").as_deref() == Ok("yes") {
         let owner = env::var("CAS_FIXED_FREE_OWNER").unwrap().parse().unwrap();
-        let cutoff = env::var("CAS_DELIVERY_NEW_SINCE_UNIX").unwrap().parse().unwrap();
-        let automatic = AutomaticInbox::new(env::var("CAS_FIXED_FREE_ALIAS").unwrap(), cutoff).unwrap();
-        Inbox::router_with_automatic(pg, origin, key, status, Vec::new(), Some(owner), Some(automatic))
+        let cutoff = env::var("CAS_DELIVERY_NEW_SINCE_UNIX")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let automatic =
+            AutomaticInbox::new(env::var("CAS_FIXED_FREE_ALIAS").unwrap(), cutoff).unwrap();
+        Inbox::router_with_automatic(
+            pg,
+            origin,
+            key,
+            status,
+            Vec::new(),
+            Some(owner),
+            Some(automatic),
+        )
     } else {
         Inbox::router(pg, origin, key, status)
     }

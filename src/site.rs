@@ -169,9 +169,12 @@ mod tests {
         assert!(appearance_router(None, None, None, None).is_ok());
         assert!(
             appearance_router(
-                Some("lightning-goats"), Some("https://wallet.example.com"),
-                Some("https://cashu.example.com"), Some("https://example.com"),
-            ).is_ok()
+                Some("lightning-goats"),
+                Some("https://wallet.example.com"),
+                Some("https://cashu.example.com"),
+                Some("https://example.com"),
+            )
+            .is_ok()
         );
         assert!(appearance_router(Some("unknown"), None, None, None).is_err());
         assert!(appearance_router(None, None, Some("https://cashu.example.com"), None).is_err());
@@ -182,7 +185,10 @@ mod tests {
             "https://wallet.example.com/?next=http://example.com",
             "https://wallet.example.com/#login",
         ] {
-            assert!(appearance_router(None, Some(invalid), None, None).is_err(), "{invalid}");
+            assert!(
+                appearance_router(None, Some(invalid), None, None).is_err(),
+                "{invalid}"
+            );
         }
     }
 }

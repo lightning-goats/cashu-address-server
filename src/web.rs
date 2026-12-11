@@ -104,9 +104,14 @@ async fn resolve_direct_cashu(
 }
 
 async fn direct_cashu_challenge(State(enrollment): State<Arc<Enrollment>>) -> Response {
-    result_response(enrollment.direct_cashu_challenge().await.map(|url| Challenge {
-        sign_url: url.into(),
-    }))
+    result_response(
+        enrollment
+            .direct_cashu_challenge()
+            .await
+            .map(|url| Challenge {
+                sign_url: url.into(),
+            }),
+    )
 }
 
 async fn direct_cashu_consent(

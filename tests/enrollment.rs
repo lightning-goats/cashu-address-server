@@ -304,7 +304,9 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
         Err(EnrollmentError::Authorization)
     ));
     assert!(matches!(
-        service.apply_route(&left_token, &auth, &form(0, true), time).await,
+        service
+            .apply_route(&left_token, &auth, &form(0, true), time)
+            .await,
         Err(EnrollmentError::Authorization)
     ));
     let right_auth = authorization(&key, &right, "POST", &body, time, false);
@@ -325,7 +327,10 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
         .current_settings(&challenge(&settings), &auth, b"{}", time)
         .await
         .unwrap();
-    assert_eq!(current.address.as_deref(), Some("sat@addresses.example.com"));
+    assert_eq!(
+        current.address.as_deref(),
+        Some("sat@addresses.example.com")
+    );
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT a.name, a.kind, encode(p.owner, 'hex') FROM address a
          JOIN payable_address p USING (domain, name)",
@@ -393,13 +398,17 @@ async fn fixed_free_enrollment_rolls_back_on_reserved_or_occupied_name(pool: PgP
     .await
     .unwrap();
     for name in ["sat", "occupied"] {
-        let service = service(web.clone()).with_fixed_free(&owner, name.into()).unwrap();
+        let service = service(web.clone())
+            .with_fixed_free(&owner, name.into())
+            .unwrap();
         let url = service.start_challenge().await.unwrap();
         let body = form(0, false);
         let time = now();
         let auth = authorization(&key, &url, "POST", &body, time, false);
         assert!(matches!(
-            service.apply_route(&challenge(&url), &auth, &body, time).await,
+            service
+                .apply_route(&challenge(&url), &auth, &body, time)
+                .await,
             Err(EnrollmentError::AddressUnavailable)
         ));
     }
@@ -3752,14 +3761,21 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
         let reply: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
         let url: Url = reply["sign_url"].as_str().unwrap().parse().unwrap();
-        assert_eq!(url.origin().ascii_serialization(), "https://lightning-goats.com");
+        assert_eq!(
+            url.origin().ascii_serialization(),
+            "https://lightning-goats.com"
+        );
         assert_eq!(url.path(), "/api/v1/account/direct-cashu");
         let body = serde_json::to_vec(
             &json!({"alias": alias, "route_version": version, "enabled": enabled}),
         )
         .unwrap();
         let auth = authorization(key, &url, "POST", &body, now(), false);
-        (format!("{}?{}", url.path(), url.query().unwrap()), auth, body)
+        (
+            format!("{}?{}", url.path(), url.query().unwrap()),
+            auth,
+            body,
+        )
     }
 
     async fn submit(router: &Router, signed: &(String, String, Vec<u8>)) -> StatusCode {
@@ -3839,11 +3855,20 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
     write_route(0).await;
     let router = cashu_address_server::web::direct_cashu_router(enrollment.clone()).unwrap();
     let disabled = cashu_address_server::web::router(None);
-    assert_eq!(lookup(&disabled, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        lookup(&disabled, RESOLVE, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lookup(&router, RESOLVE, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
 
     let wrong_owner = signed(&router, &other, "fixture-free", 1, true).await;
-    assert_eq!(submit(&router, &wrong_owner).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        submit(&router, &wrong_owner).await,
+        StatusCode::UNAUTHORIZED
+    );
     let wrong_alias = signed(&router, &owner, "other-free", 1, true).await;
     assert_eq!(submit(&router, &wrong_alias).await, StatusCode::CONFLICT);
     let opted_in = signed(&router, &owner, "fixture-free", 1, true).await;
@@ -3856,8 +3881,15 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
     let response = lookup(&router, RESOLVE, WALLET).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], WALLET);
-    assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        WALLET
+    );
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+    );
     let reply: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 10_240).await.unwrap()).unwrap();
     let locked = cashu_address_server::request::LockedRequest::parse(
@@ -3866,34 +3898,56 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
         &["wss://relay.example.com".parse().unwrap()],
     )
     .unwrap();
-    assert_eq!(reply, json!({
-        "address": "fixture-free@lightning-goats.com",
-        "direct_request": locked.direct_request(),
-    }));
+    assert_eq!(
+        reply,
+        json!({
+            "address": "fixture-free@lightning-goats.com",
+            "direct_request": locked.direct_request(),
+        })
+    );
     let foreign = lookup(&router, RESOLVE, "https://cashu.lightning-goats.com").await;
     assert_ne!(
         foreign.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
-        Some(&header::HeaderValue::from_static("https://cashu.lightning-goats.com")),
+        Some(&header::HeaderValue::from_static(
+            "https://cashu.lightning-goats.com"
+        )),
     );
-    for path in ["/api/v1/direct-cashu/other-free", "/api/v1/direct-cashu/%66ixture-free",
-        "/api/v1/direct-cashu/fixture-free?x=1", "/api/v1/address/fixture-free",
-        "/@fixture-free", "/.well-known/nostr.json"] {
-        assert_eq!(lookup(&router, path, WALLET).await.status(), StatusCode::NOT_FOUND);
+    for path in [
+        "/api/v1/direct-cashu/other-free",
+        "/api/v1/direct-cashu/%66ixture-free",
+        "/api/v1/direct-cashu/fixture-free?x=1",
+        "/api/v1/address/fixture-free",
+        "/@fixture-free",
+        "/.well-known/nostr.json",
+    ] {
+        assert_eq!(
+            lookup(&router, path, WALLET).await.status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     let revoked = signed(&router, &owner, "fixture-free", 1, false).await;
     assert_eq!(submit(&router, &revoked).await, StatusCode::NO_CONTENT);
-    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        lookup(&router, RESOLVE, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
     let opted_in = signed(&router, &owner, "fixture-free", 1, true).await;
     assert_eq!(submit(&router, &opted_in).await, StatusCode::NO_CONTENT);
 
     let stale = signed(&router, &owner, "fixture-free", 1, true).await;
     write_route(1).await;
-    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        lookup(&router, RESOLVE, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(submit(&router, &stale).await, StatusCode::CONFLICT);
     let renewed = signed(&router, &owner, "fixture-free", 2, true).await;
     assert_eq!(submit(&router, &renewed).await, StatusCode::NO_CONTENT);
-    assert_eq!(lookup(&router, RESOLVE, WALLET).await.status(), StatusCode::OK);
+    assert_eq!(
+        lookup(&router, RESOLVE, WALLET).await.status(),
+        StatusCode::OK
+    );
 
     sqlx::query("UPDATE address SET active = false WHERE name = 'fixture-free'")
         .execute(&pool)
@@ -3902,5 +3956,10 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
     let inactive = lookup(&router, RESOLVE, WALLET).await;
     assert_eq!(inactive.status(), StatusCode::NOT_FOUND);
     assert_eq!(inactive.headers()[header::CACHE_CONTROL], "no-store");
-    assert!(to_bytes(inactive.into_body(), 1024).await.unwrap().is_empty());
+    assert!(
+        to_bytes(inactive.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
