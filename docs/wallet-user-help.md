@@ -9,12 +9,21 @@ different browser.
 
 ## Start, lock, or restore
 
-Open the wallet in a browser with your Nostr signing extension. Select the
-account linked to your wallet in the extension. Enter your wallet passphrase,
-choose **Unlock wallet**, and approve the request in your signer. Expand
-**Wallet Nostr account** to compare the expected public key. The signer
-identifies your account. The passphrase opens the encrypted wallet in
-this browser.
+Expand **Wallet Nostr account** to see the public key this wallet expects.
+Choose the matching account in your signer.
+
+- **Browser extension** — Enter your wallet passphrase, choose **Unlock
+  wallet**, and approve the request in your extension.
+- **Phone signer** — Open the wallet on a separate screen. Choose **Connect
+  a phone signer** and scan the private QR with a Nostr Connect (NIP-46)
+  signer on your phone within two minutes. Approve the connection. After
+  **Phone connected** appears, enter your wallet passphrase in the wallet
+  and choose **Unlock wallet**. Approve the wallet and inbox requests on
+  your phone. Keep the pairing QR private.
+
+Locking or reloading ends the phone connection. Pair again with a fresh QR
+to reopen the wallet. If the wrong account was selected, choose the matching
+account on your phone and scan a new code.
 
 Create a wallet when you intend to start a new vault. From an existing wallet,
 select **Download encrypted checkpoint** and save its matching **Recovery code**
@@ -60,8 +69,9 @@ may be smaller than the Lightning payment after mint fees.
 
 For new ordinary Lightning payments in the pilot, keep the wallet unlocked.
 Look for **Signed inbox sync is active** and check **Activity** for the credit.
-For a missed payment, older receipt, or zap, use **Find issued receipts** under
-**Incoming Lightning payments**, then select **Claim issued receipt**.
+For a missed payment, older receipt, or zap, open **Settings** using the gear
+at the top of the wallet. Under **Incoming Lightning payments**, choose
+**Find issued receipts**, then **Claim issued receipt**.
 The signed [CAS inbox](https://lightning-goats.com/cas/inbox) also lets you
 export unspent ecash for recovery. In **Receive**, paste the export into
 **Cashu token** and select **Import Cashu token**. Keep the export private. Repeating an

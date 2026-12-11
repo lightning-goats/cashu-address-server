@@ -11,14 +11,14 @@ its own evidence requirements. The examples below still describe an isolated
 rehearsal and remain available for validating upgrades and recovery.
 
 The current production pins are CAS web `b77cf04e5f59`, four CAS workers at
-`a7c76143a2d4`, wallet `c0e4a0f2dd7f`, HOME issuer `7994dcdda0d4` and CAS
+`a7c76143a2d4`, wallet `60b6c779c28e`, HOME issuer `7994dcdda0d4` and CAS
 schema 28. The automatic inbox routes and wallet runtime settings are scoped
 to the existing pilot owner and address. Broader enrollment, paid plans and
 the announcement remain gated by the owner.
 
 The [CAS activation record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7626602292)
 identifies the deployed CAS artifact and ingress checks. The
-[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7632218818)
+[wallet activation and rollback record](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7632663962)
 identifies the exact current wallet artifact and its predecessor. The
 [paired HOME and CAS checkpoint](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630126438)
 restored off-host with matching migration and journal fingerprints, scoped
@@ -26,9 +26,10 @@ inbox grants and 13 journal capsules.
 
 The operator reported live outgoing Lightning settlement, a Cashu receipt from
 stock Android and automatic credit from a wallet-created Lightning invoice.
-The open attended gate is a fresh-profile restore of the operator’s wallet
-followed by proof reconciliation. First-use fixture results and their scope are
-tracked in issue #1. Only the operator initiates live payments.
+The operator deferred the attended fresh-profile restore. Disposable browser
+tests cover funded restore and stale-proof reconciliation. The operator also
+deferred the first-time participant observation on desktop and mobile. Only the operator
+initiates live payments.
 [Outgoing check](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7603534763) ·
 [Android receipt](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7629576162) ·
 [Invoice receipt](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7630678131) ·
@@ -302,12 +303,28 @@ fall through to the herd.
 
 ## Private pilot monitoring
 
-The current Lightning Goats pilot has read-only CAS readiness and queue
-reports. Scheduled CAS alert collection and delivery remain a release gate.
-The offline evaluator fired and cleared dependency and queue failures
-without alerting on an intentional admission pause or the parked historical
-jobs. This check used a local sink. It did not verify receipt at the operator
-mailbox. [Pilot monitoring audit](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7631339201)
+LG1 collects a read-only pilot aggregate every 60 seconds and evaluates it
+every 30 seconds. The metrics login reads the scoped aggregate and existing
+reports. The collector excludes parked historical jobs from actionable
+delivery counts. Two successive evaluations of the same observation count
+as one sample. The evaluator records transitions in the local journal.
+[Monitor installation and verification](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7632592438)
+
+Check both timers, their last exit status and the local incident journal.
+
+```sh
+systemctl list-timers --all cas-pilot-producer.timer cas-pilot-monitor.timer
+systemctl show cas-pilot-producer.service cas-pilot-monitor.service -p Id -p Result -p ExecMainStatus
+journalctl -u cas-pilot-monitor.service --since '15 minutes ago' --no-pager
+```
+
+If the feed is stale or disagrees with the manual report, check the producer
+first. Compare published and parked deliveries with the same eligible cohort.
+LG1 retains a protected rollback for the monitor units and scoped grants.
+Keep the existing v4 reports available during rollback. Legacy-route parity
+and paired checkpoint ages show unknown until their independent inputs are
+available. Continue manual route checks and off-host receipt verification.
+External alert delivery still requires a separate release decision.
 
 LG1 owns availability, capacity and route-parity checks. HOME owns mint,
 reserve and journal readiness. Use the operator’s latest verified off-host
