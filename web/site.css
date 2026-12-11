@@ -85,6 +85,7 @@ button:disabled { opacity: .55; cursor: default; }
 .file:has(+ .file-input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
 summary { margin-top: .8rem; cursor: pointer; }
 .code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+#nostr-update-addresses { overflow-wrap: anywhere; }
 .field-error { color: var(--error); }
 .route-review { display: grid; gap: .5rem 1rem; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .route-review dt { font-weight: 650; }

@@ -148,6 +148,9 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         await page.getByLabel("Replace my existing Nostr Lightning address if present").check();
         await page.getByRole("button", {name: "Review profile update"}).click();
         await page.getByText("old@example.com → " + address, {exact: true}).waitFor();
+        assert(await page.evaluate(() =>
+            document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+            "Long Lightning addresses must fit in Nostr profile review.");
         await page.evaluate(() => {
             window.fixtureOriginalSigner = window.nostr.signEvent;
             window.nostr.signEvent = (event) => {
