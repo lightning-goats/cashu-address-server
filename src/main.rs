@@ -312,6 +312,11 @@ async fn serve() -> Result<(), &'static str> {
                 .map_err(|_| "invalid public profile configuration")?,
         );
     }
+    match env::var("CAS_BROWSER_PRIVATE_PILOT").as_deref() {
+        Ok("yes") => router = router.layer(axum::Extension(site::PrivatePilotUi)),
+        Ok("no") | Err(env::VarError::NotPresent) => {}
+        _ => return Err("CAS_BROWSER_PRIVATE_PILOT must be yes or no"),
+    }
     axum::serve(bind("CAS_EDGE_ENDPOINT")?, router)
         .await
         .map_err(|_| "edge HTTP listener failed")

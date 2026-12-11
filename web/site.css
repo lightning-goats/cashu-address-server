@@ -34,6 +34,8 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+#private-pilot-setup, body[data-private-pilot] [data-general-setup] { display: none; }
+body[data-private-pilot] #private-pilot-setup { display: block; }
 body { margin: 0; }
 a { color: var(--accent); }
 .top {

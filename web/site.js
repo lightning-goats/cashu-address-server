@@ -1,6 +1,7 @@
 import {decryptToken, encryptToken, MAX_RECOVERY_FILE_BYTES} from "/cas/assets/recovery.mjs";
 
 const byId = (id) => document.getElementById(id);
+const privatePilot = document.body.hasAttribute("data-private-pilot");
 let routeVersion = 0;
 let routePreview = "";
 let reviewedOwner;
@@ -547,14 +548,17 @@ async function showInbox(before) {
                 byId("export-result").hidden = false;
                 byId("export-token").focus();
             });
-            const retry = document.createElement("button");
-            retry.textContent = "Retry wallet delivery";
-            retry.onclick = () => run(async () => {
-                const data = await inboxRequest("retry", {operation: payment.operation});
-                notice(data.refresh_scheduled ? "Delivery retry scheduled." : "No additional retry was scheduled.");
-            });
-            actions.append(recover, retry);
-            if (data.retarget_enabled && payment.proof_state !== "spent") {
+            actions.append(recover);
+            if (!privatePilot) {
+                const retry = document.createElement("button");
+                retry.textContent = "Retry wallet delivery";
+                retry.onclick = () => run(async () => {
+                    const data = await inboxRequest("retry", {operation: payment.operation});
+                    notice(data.refresh_scheduled ? "Delivery retry scheduled." : "No additional retry was scheduled.");
+                });
+                actions.append(retry);
+            }
+            if (!privatePilot && data.retarget_enabled && payment.proof_state !== "spent") {
                 const retarget = document.createElement("button");
                 retarget.textContent = "Send to a new inbox";
                 retarget.onclick = () => {
