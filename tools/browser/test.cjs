@@ -203,6 +203,8 @@ const request = fs.readFileSync(process.argv[2], "utf8").trim();
         assert.equal(await page.locator("#payment img").count(), 0);
         if (process.env.CAS_SITE_BRAND === "lightning-goats") {
             await page.locator("#brand-logo").waitFor();
+            assert.equal(await page.locator("#lightning-link").evaluate(node =>
+                getComputedStyle(node).backgroundColor), "rgb(247, 147, 26)");
             await page.locator("#brand-logo").evaluate((image) => image.decode());
             assert.equal(await page.locator("#brand-logo").getAttribute("src"), "/cas/assets/lightning-goats.png");
         }

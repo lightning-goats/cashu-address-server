@@ -20,7 +20,7 @@
   color-scheme: dark;
   color: #f7f7f8;
   background: #0b0b0d;
-  --accent: #ffda54;
+  --accent: #f7931a;
   --line: #39393d;
   --surface: #19191c;
   --field: #111114;
@@ -28,7 +28,7 @@
   --edge: #76767c;
   --muted: #bdbdc3;
   --on-action: #191304;
-  --focus: #ffda54;
+  --focus: var(--accent);
   --error: #ffb6a9;
   --error-bg: #301c1b;
 }
@@ -77,6 +77,10 @@ button, .button {
 }
 button:disabled { opacity: .55; cursor: default; }
 .primary { background: var(--accent); color: var(--on-action); border-color: var(--accent); }
+.lightning-goats .primary {
+  background-image: linear-gradient(#ffdc7852, transparent 48%, #c4580021);
+  box-shadow: inset 0 1px #ffebaa73, inset 0 -2px #782d0040;
+}
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin: .85rem 0; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .skip { position: absolute; left: .5rem; top: -5rem; background: var(--surface); padding: .5rem; }
