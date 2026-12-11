@@ -21,6 +21,18 @@ site and account shown in the prompt, then start the action again.
 
 ## Receive
 
+For a one-time payment, choose **Receive → Lightning invoice**, enter the
+amount in sats, and select **Create invoice**. The sender can scan the QR or
+use **Copy invoice**. Keep the wallet unlocked to see the payment credit
+automatically. If you close the page, unlock the same wallet to resume
+checking the saved invoice. Check **Activity** for the credit.
+
+To receive Cashu from a compatible wallet, choose **Receive request QR** in
+the Receive drawer or use **Copy receive request**. You can also import a
+Cashu token in the same drawer.
+
+### Reusable Lightning address
+
 Open **Receive → Load Lightning address**. If you are setting up a new
 address, review the wallet fingerprint and sharing choices, then select
 **Confirm and sign**. Copy the address or show its Lightning QR. The web
