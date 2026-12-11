@@ -75,6 +75,13 @@ import screen. Review the destination, amount, and fee or fee reserve before
 confirming. Share bearer tokens privately. Anyone holding a bearer token can
 redeem it. Copy the token if it exceeds the size of one QR code.
 
+If the mint refuses a Lightning payment to another address on the same mint
+and that recipient has opted in to Direct Cashu, the wallet offers **Use Direct
+Cashu**. Choose it to review the same address and amount as a Cashu transfer.
+Confirm once to send. If the relay cannot confirm delivery, reopen the saved
+Direct Cashu transfer and choose **Deliver saved transfer**. This retries the
+saved delivery.
+
 For a pending Lightning payment, reopen the same vault and choose **Check
 pending payment**. The wallet checks the original quote and any change. Use a
 retry only if the wallet offers one for that saved payment. Creating another
