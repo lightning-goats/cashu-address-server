@@ -57,3 +57,30 @@ The model assumes a remote payer can send arbitrary public requests, an enrolled
 | High | Malicious or stale outbound service data reaches a privileged destination or causes incorrect publication. The worker may expose identifiers, consume capacity, or misstate settlement. | Keep egress limited, bind responses to their expected targets, and check invoice and zap commitments before signing. Exercise actual staging egress policy and verify recipient-observed settlement and relay behavior. [Zap signer](../src/publication.rs#L220) · [TLS fixture](../tools/webhook-tls/test.sh) |
 
 Severity depends on the required authority and the real blast radius. Loss of the ability to reconcile accepted funds, wrong-recipient issuance and unauthorized mint capability carry the highest consequences. Disclosure of a public profile field with recorded consent has a different impact from disclosure of private payment or proof records. A relay acceptance, proof-state observation and stock-device receipt are separate observations. Use the [implementation checklist](progress.md) and [deployment issue](https://github.com/lightning-goats/cashu-address-server/issues/1) to record current evidence and operator acceptance.
+
+## Private invitation review supplement
+
+The baseline above predates the two-owner rehearsal. Treat every item below
+as a release check for that candidate. The public source and a one-owner
+installation do not establish two-owner support.
+
+- **Assignment substitution.** Bind each signer to exactly one approved name.
+  Reject duplicate names, swapped owners, third identities and stale route
+  versions at the server. Require the exact address reviewed before signing.
+  Test two sessions sharing one browser. A wallet-side owner hash is a UI
+  filter, never authority to read, enroll or spend. Do not recycle a slot
+  after registration, even when the visible queue is empty.
+- **Session theft.** A stolen automatic inbox bearer can expose operations
+  and locked proofs within its scope. Keep it in unlocked memory and out of
+  logs, persistent storage and service worker caches. Verify idle and absolute
+  timeouts, lock, account change, process restart and removal of authorization
+  using the [session contract](inbox.md#fixed-pilot-automatic-fallback).
+  Clearing the browser does not invalidate a stolen copy. When revoking access,
+  fence session creation and invalidate existing sessions on every replica.
+  Check the old bearer is refused before reopening.
+- **Lost or misdirected recovery.** Test a checkpoint older than an unclaimed
+  guest payment and a zap. Require authenticated evidence of the original
+  recipient, name, route and admission boundary before manual recovery.
+  Reject cross-owner access, stale cursors and claims outside the approved
+  interval. Never turn restored history into fresh automatic deliveries.
+  A balanced journal alone cannot prove that the wallet can collect.

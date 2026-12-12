@@ -100,6 +100,18 @@ Perform this check inside a disposable rehearsal or an approved recovery window.
    `recovery-mint-token` through the credential directory. HOME must deny
    quote creation and claim requests with this identity.
 
+## Preserve delivery eligibility
+
+Retain the approved signer, alias and original cutoff for each owner alongside
+the historical route versions. Compare them with the recovered database,
+worker configuration and monitor scopes before restart. A reconstructed
+payment must never receive a new automatic admission timestamp. In particular,
+schema 28 omits zaps and rows without original delivery admission from the
+automatic inbox view. Require separate evidence for authorized manual recovery.
+If an eligible owner cannot list and collect an unclaimed receipt, keep new
+admissions closed, preserve the journal and obtain the missing authenticated
+history. Do not move cutoffs or broaden inbox permissions to force a match.
+
 ## Reconcile and verify
 
 Run the following for each protected export file using the agreement for the

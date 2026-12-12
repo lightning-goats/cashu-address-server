@@ -112,3 +112,32 @@ journal, issuer and reserve before reopening. Test recovery independently
 of the deployment host. If reverting code would orphan a bound owner or an
 outstanding payment, keep compatible workers and recovery available with
 new admissions stopped. Never rewind the financial database to undo an upgrade.
+
+## Private invitation variant under test
+
+The following checks apply only to a candidate that implements the invitation
+contract. The general ingress examples cover more features than a private
+pilot. Keep enrollment closed on builds that lack the reviewed binding.
+
+- Compare both complete triples across web, claimant, inbox and delivery.
+  The incumbent uses `CAS_FIXED_FREE_OWNER`, `CAS_FIXED_FREE_ALIAS` and
+  `CAS_DELIVERY_NEW_SINCE_UNIX`. The guest uses `CAS_INVITED_FREE_OWNER`,
+  `CAS_INVITED_FREE_ALIAS` and `CAS_INVITED_NEW_SINCE_UNIX`. Reject missing
+  values, reused owners or aliases, invalid epochs and mismatched monitors.
+  Retain the original cutoffs through restart and recovery.
+- For the matching invitation wallet, check the incumbent public key and the
+  SHA-256 of the lowercase guest public key hex text against the private
+  configuration. Verify both account slots in monitoring. Switch the wallet
+  runtime settings and shell together. Keep previous hashed assets reachable.
+- Under `/api/v1/account/` allow only the onboarding POST paths
+  `settings/challenge`, `settings`, `preview`, `challenge` and `route`.
+  Preserve the canonical CAS origin, raw signed challenge query and request
+  bytes. Reject redirects. Check same-origin setup without a web wallet
+  and allow cross-origin preflight only for the approved wallet origin.
+  Keep account limits shared. Exercise the separate inbox policy independently.
+  Disable publication, public discovery of guest details and paid features.
+- Before reverting to a singleton, prove no guest binding or obligation exists.
+  After binding, stop enrollment changes and new invoices while retaining both
+  wallets, versioned routes, accepted callbacks, processing, inbox, journal
+  and recovery. Test the hold through restart. Require a compatible two-owner
+  rollback or stay on the held release.
