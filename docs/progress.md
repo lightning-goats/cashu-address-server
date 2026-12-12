@@ -8,6 +8,8 @@
 
 ## Evidence
 
+For independent installations, start with the [self-hosting guide](self-hosting.md).
+
 - [x] Public organization repository, default branch main, Issues enabled and a dedicated sibling checkout. [Deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1)
 - [x] Lightning Goats main pinned to `4c49683ca6365410a7d060e4f54a809577d525c3`. This matches the earlier review. HOME's older dirty checkout was inspected separately. Its HEAD is not a deployment pin.
 - [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. The stock Android APK in an emulator generated the reusable locked request. CAS enrolled it and issued two same-amount payments while the emulator was stopped. Automatic wallet receipt and balance credit remain open. [Protocol test evidence](protocol-tests.md)

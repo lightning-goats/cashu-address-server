@@ -110,6 +110,8 @@ PATH="/usr/lib/postgresql/16/bin:$PATH" tools/postgres/test.sh /usr/lib/postgres
 
 Lightning Goats runs the first limited deployment. The aim is to keep the server independently deployable with configurable branding, domains and compatible mint integrations.
 
+See the [self-hosting guide](docs/self-hosting.md) for configuration, namespace protection and recovery checks.
+
 ## Contributing
 
 Wallet interoperability reports, recovery tests and protocol reviews are especially welcome. Browse the [open issues](https://github.com/lightning-goats/cashu-address-server/issues) or submit a focused pull request with reproducible tests.
