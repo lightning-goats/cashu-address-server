@@ -61,11 +61,41 @@ An out-of-scope export returns 404. An in-scope
 export with zero confirmed unspent proofs returns 409.
 
 Polling and export are limited to original, paid, issued ordinary Lightning
-admissions at or after the inclusive cutoff. Older and reconstructed
-admissions and zaps still use the signed manual inbox. Export checks the
+admissions at or after the inclusive cutoff. For the existing single-owner pilot, use the
+signed manual inbox for older payments, reconstructed admissions and zaps.
+The invitation rehearsal has a stricter guest policy described below. Export checks the
 original proofs at the pinned mint and returns only confirmed unspent
 proofs. Relay and fallback delivery may overlap. The wallet reconciles both
 against the same proof set.
+
+## Guest recovery gate for an invitation build
+
+These are required outcomes for a paid, issued payment with the original
+wallet route. They describe the guest account only. Keep the incumbent's
+signed historical recovery policy intact. Automatic access also requires a
+valid session. Every manual read requires a fresh authorized signature.
+
+| Guest receipt | Signed manual list and export | Automatic |
+| --- | --- | --- |
+| Original ordinary payment at or after cutoff | Eligible | Eligible |
+| Original zap at or after cutoff | Eligible | Denied |
+| Reconstructed payment with independently authenticated original admission at or after cutoff | Eligible | Denied |
+| Missing, contradictory or pre-cutoff evidence, or a different owner or route | Denied | Denied |
+
+The schema 28 invitation rehearsal failed the second and third manual cases.
+Keep the invitation closed until a tested release proves both. An eligible
+row still requires proof-state checks before export. Do not infer eligibility
+from the existence of an invoice, settlement time, restore time, operation
+identifier, the restore-only flag or the matching account alone.
+
+A release must specify its authenticated admission record and verifier.
+Bind the original operation, domain, owner, alias, route version and original
+admission time to the journaled payment. Protect the record and verification
+material for the full recovery lifetime of the obligation. During isolated
+reconciliation verify provenance, route and cutoff against the historical
+assignment, reject tampering and conflicting imports, and prove duplicate
+import is idempotent. Keep unsupported evidence on hold for reconciliation.
+See [recovery eligibility](disaster-recovery.md#preserve-delivery-eligibility).
 
 ## Portable encrypted backup
 

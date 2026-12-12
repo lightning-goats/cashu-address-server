@@ -127,7 +127,10 @@ pilot. Keep enrollment closed on builds that lack the reviewed binding.
   Retain the original cutoffs through restart and recovery.
 - For the matching invitation wallet, check the incumbent public key and the
   SHA-256 of the lowercase guest public key hex text against the private
-  configuration. Verify both account slots in monitoring. Switch the wallet
+  configuration. The disposable fixture sets `multipleAccounts`,
+  `addressEnrollment` and `automaticInbox` true and `directCashu` false.
+  The generic templates omit the invitation variables. Verify both account
+  slots in monitoring. Switch the wallet
   runtime settings and shell together. Keep previous hashed assets reachable.
 - Under `/api/v1/account/` allow only the onboarding POST paths
   `settings/challenge`, `settings`, `preview`, `challenge` and `route`.
@@ -135,7 +138,12 @@ pilot. Keep enrollment closed on builds that lack the reviewed binding.
   bytes. Reject redirects. Check same-origin setup without a web wallet
   and allow cross-origin preflight only for the approved wallet origin.
   Keep account limits shared. Exercise the separate inbox policy independently.
-  Disable publication, public discovery of guest details and paid features.
+  For a fresh binding, review the signed settings response's
+  `proposed_address` and include that exact value as `expected_address` in
+  the signed write. For a rotation review the assigned address and current
+  version. Reject a changed signer or stale preview. Verify assigned LNURL
+  lookup separately from optional profile, directory and payment-page
+  publication. Keep sharing and paid features disabled.
 - Before reverting to a singleton, prove no guest binding or obligation exists.
   After binding, stop enrollment changes and new invoices while retaining both
   wallets, versioned routes, accepted callbacks, processing, inbox, journal

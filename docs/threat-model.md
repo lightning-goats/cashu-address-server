@@ -70,6 +70,12 @@ installation do not establish two-owner support.
   Test two sessions sharing one browser. A wallet-side owner hash is a UI
   filter, never authority to read, enroll or spend. Do not recycle a slot
   after registration, even when the visible queue is empty.
+- **Browser supply chain.** The wallet host can serve changed scripts on a
+  later visit. A compromised worker or device can read unlocked proofs,
+  alter a destination or retain cached assets. Encryption at rest cannot
+  protect an unlocked wallet from code executing in its origin. Check
+  release hashes, cache contents and update behavior. Exclude payment data,
+  runtime settings and inbox responses from offline caches.
 - **Session theft.** A stolen automatic inbox bearer can expose operations
   and locked proofs within its scope. Keep it in unlocked memory and out of
   logs, persistent storage and service worker caches. Verify idle and absolute

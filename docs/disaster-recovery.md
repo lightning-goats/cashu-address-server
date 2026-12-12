@@ -130,7 +130,8 @@ the historical route versions. Compare them with the recovered database,
 worker configuration and monitor scopes before restart. A reconstructed
 payment must never receive a new automatic admission timestamp. In particular,
 schema 28 omits zaps and rows without original delivery admission from the
-automatic inbox view. Require separate evidence for authorized manual recovery.
+automatic inbox view. Use the [guest recovery matrix](inbox.md#guest-recovery-gate-for-an-invitation-build)
+to verify authorized manual recovery separately.
 If an eligible owner cannot list and collect an unclaimed receipt, keep new
 admissions closed, preserve the journal and obtain the missing authenticated
 history. Do not move cutoffs or broaden inbox permissions to force a match.
