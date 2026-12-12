@@ -78,6 +78,29 @@ Perform this check inside a disposable rehearsal or an approved recovery window.
    both previously issued and outstanding receipts, retry deduplication and
    signer availability before deciding whether to reopen.
 
+## Make the isolated recovery copy writable
+
+Keep the checkpoint and WAL immutable. While replay is paused, record the
+restore target, timeline, replay position and observed obligations. Verify
+the original writer fence, ownership and route history and availability of
+the independent journal and read-only mint comparison. Stop on a mismatch.
+The read-only instance cannot run migrations or import journal rows.
+
+For a disposable point-in-time rehearsal, use the recovery owner on the
+isolated socket only. Follow the transition in
+[the journal rehearsal](../tools/postgres/journal-pitr-step.sh).
+At the confirmed named target, call `SELECT pg_wal_replay_resume();` on the
+isolated copy. Wait for `SELECT pg_is_in_recovery();` to return false.
+In a new session verify `SHOW transaction_read_only;` reports off and
+recheck the target data and isolation before allowing a migration or import.
+If recovery does not finish, stop and investigate the target and timeline.
+A logical dump restored into a fresh writable database needs the same
+isolation and data checks but has no paused WAL replay to resume.
+
+This creates a writable recovery workspace. Production failover requires
+separate authorization, reconciliation and a controlled return to service.
+Keep the original writers fenced and public access closed throughout.
+
 ## Prepare the isolated database
 
 1. Use the signed application revision appropriate for the recovered schema.
