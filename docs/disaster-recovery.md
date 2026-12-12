@@ -57,6 +57,27 @@ psql -h /private/restore/socket -p 55432 -d cashu_address \
 
 Require `pg_is_in_recovery()` true and replay state `paused` before comparing the restored records. Their combination establishes that the configured recovery arrived at its target and remains read-only. The isolated configuration listens only on the provided Unix socket, uses the backup timeline, and disables archiving. If the requested target lies on a later timeline, identify the correct lineage and prepare a separately reviewed recovery. Do not connect live writers to this instance. Continue with the journal and mint checks below before any promotion or restart of production writers.
 
+## Verify the writer fence
+
+An admission pause lets existing obligations finish. A restore requires a
+separate check that the old deployment can no longer change financial state.
+Perform this check inside a disposable rehearsal or an approved recovery window.
+
+1. Inventory every enabled unit, scheduled job and replica using the original
+   database. Include the receipt signer, delivery, inbox, claimant and web
+   processes, the cleanup timer and any optional billing or publication workers.
+2. Stop the old writers and prevent automatic restart or failover. Check the
+   service manager, running processes and database sessions independently.
+   An idle worker can reconnect later. Test that the old identities cannot
+   write or contact the issuer to initiate a second claim.
+3. Keep the restored database isolated from public traffic and background jobs.
+   If the original host cannot be reached, require independent evidence of
+   isolation from the database and issuer operators. Stop on any uncertainty.
+4. Record the fence checks and checkpoint boundary privately. After reconciliation
+   start one compatible set of workers with new admissions still paused. Check
+   both previously issued and outstanding receipts, retry deduplication and
+   signer availability before deciding whether to reopen.
+
 ## Prepare the isolated database
 
 1. Use the signed application revision appropriate for the recovered schema.
