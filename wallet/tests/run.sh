@@ -8,7 +8,7 @@ nutshell=$(realpath "${2:?Pinned patched Nutshell checkout}")
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 project=$(realpath "$here/../..")
 reserve="$goats/deploy/breez-reserve"
-[[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
+[[ "$(git -C "$goats" rev-parse HEAD)" == 31fc04ef0462062fedd65c3d5b9c7cf8d01999f6 ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 git -C "$nutshell" apply --reverse --check "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
 export CARGO_BUILD_JOBS=3 CARGO_NET_OFFLINE=true
@@ -63,11 +63,13 @@ else
         WALLET_DIRECT_CASHU="${CAS_WALLET_TEST_DIRECT:-no}" WALLET_AUTOMATIC_INBOX="${CAS_WALLET_TEST_AUTOMATIC_INBOX:-no}" \
         WALLET_CAS_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" npm run build
 fi
-env -i PATH="$PATH" \
+env -i PATH="$PATH" CAS_TEST_PG_BIN="${CAS_TEST_PG_BIN:-/usr/lib/postgresql/18/bin}" \
     PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
     PYTHONPATH="$project/tools/protocol-harness:$support:$reserve/tests:$reserve/collector" \
     CAS_NOSTR_BUNDLE="$goats/web/vendor/nostr.bundle.js" CAS_PLAYWRIGHT_MODULE="$CAS_PLAYWRIGHT_MODULE" \
     CAS_WALLET_TEST_DIST="$dist" CAS_WALLET_TEST_RELEASE_DIST="$release_dist" \
+    CAS_WALLET_TEST_PREVIOUS_DIST="${CAS_WALLET_TEST_PREVIOUS_DIST:-}" \
+    CAS_WALLET_TEST_UPGRADE_AT="${CAS_WALLET_TEST_UPGRADE_AT:-}" \
     CAS_WALLET_TEST_DELIVERY_SIGNER="$delivery_signer" \
     CAS_WALLET_TEST_SWAP_FAULT="${CAS_WALLET_TEST_SWAP_FAULT:-after}" \
     CAS_WALLET_TEST_RECEIVE="${CAS_WALLET_TEST_RECEIVE:-no}" \

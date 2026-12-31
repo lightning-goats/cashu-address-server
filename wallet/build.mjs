@@ -67,6 +67,7 @@ await writeFile(`${out}/CONTENT-SECURITY-POLICY.txt`,
 for (const [path, name] of [
     ["@cashu/cashu-ts/LICENSE-MIT", "cashu-ts-MIT"],
     ["@cashu/cashu-ts/LICENSE-APACHE", "cashu-ts-Apache-2.0"],
+    ["@noble/ciphers/LICENSE", "noble-ciphers-MIT"],
     ["@noble/curves/LICENSE", "noble-curves-MIT"],
     ["@noble/hashes/LICENSE", "noble-hashes-MIT"],
     ["nostr-tools/LICENSE", "nostr-tools-Unlicense"],

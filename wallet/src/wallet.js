@@ -1,4 +1,5 @@
-import {getDecodedToken, hasValidDleq, Mint, OutputData, PaymentRequest, Wallet} from "@cashu/cashu-ts";
+import {forSdk, mintBody, sats, stored, sum} from "./amounts.js";
+import {Amount, JSONInt, getDecodedToken, hasValidDleq, Mint, OutputData, PaymentRequest, Wallet} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {nprofileEncode} from "nostr-tools/nip19";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
@@ -12,7 +13,7 @@ export function publicKey(key) {
 }
 const all = (states, expected, count) => states.length === count && states.every(({state}) => state === expected);
 export class SameMintLightningError extends Error {}
-export const balance = state => state.proofs.reduce((sum, proof) => sum + proof.amount, 0);
+export const balance = state => sum(state.proofs);
 
 // The SDK can retry NUT-19 cached endpoints. Submission and recovery are
 // controlled by the persisted plan instead, with no hidden network retries.
@@ -26,12 +27,7 @@ export async function openMint(origin) {
               method === "POST" && allowedPost.has(url.pathname))) {
             throw new Error("The wallet refused an unexpected mint request.");
         }
-        const body = requestBody === undefined ? undefined : JSON.stringify(requestBody, (_, value) => {
-            if (typeof value !== "bigint") return value;
-            const number = Number(value);
-            if (!Number.isSafeInteger(number)) throw new Error("Mint amount exceeds browser wallet range.");
-            return number;
-        });
+        const body = mintBody(requestBody);
         const response = await fetch(url, {
             method, body, headers: body === undefined ? {} : {"Content-Type": "application/json"},
             redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
@@ -48,7 +44,7 @@ export async function openMint(origin) {
             }
             throw new Error("The mint did not accept the wallet request.");
         }
-        return response.json();
+        return JSONInt.parse(await response.text());
     }});
     const wallet = new Wallet(mint);
     await wallet.loadMint();
@@ -114,7 +110,7 @@ function readToken(encoded, keysets, config, spending, requireLocked) {
     if (typeof encoded !== "string" || encoded.length > 128 * 1024) throw new Error("The token is too large.");
     let token;
     try {
-        token = getDecodedToken(encoded.trim(), keysets);
+        token = getDecodedToken(encoded.trim(), keysets.map(({id}) => id));
     } catch {
         throw new Error("This is not a supported Cashu token.");
     }
@@ -137,24 +133,24 @@ async function fingerprints(proofs) {
 
 function freeze(preview, ids) {
     if (!preview.keepOutputs?.length || preview.sendOutputs?.length || preview.unselectedProofs?.length ||
-        !Number.isSafeInteger(preview.amount) || preview.amount < 1) {
+        sats(preview.amount) < 1) {
         throw new Error("The mint could not prepare this import.");
     }
     return {
-        amount: preview.amount, fees: preview.fees, keysetId: preview.keysetId,
-        ids, inputs: preview.inputs,
+        amount: sats(preview.amount), fees: sats(preview.fees), keysetId: preview.keysetId,
+        ids, inputs: preview.inputs.map(stored),
         outputs: preview.keepOutputs.map(({blindedMessage, blindingFactor, secret}) => ({
-            blindedMessage, blindingFactor: blindingFactor.toString(16), secret: encode(secret),
+            blindedMessage: stored(blindedMessage), blindingFactor: blindingFactor.toString(16), secret: encode(secret),
         })),
     };
 }
 
 function thaw(pending) {
     return {
-        amount: pending.amount, fees: pending.fees, keysetId: pending.keysetId,
-        inputs: structuredClone(pending.inputs),
+        amount: Amount.from(pending.amount), fees: Amount.from(pending.fees), keysetId: pending.keysetId,
+        inputs: pending.inputs.map(forSdk),
         keepOutputs: pending.outputs.map(output => new OutputData(
-            output.blindedMessage, BigInt("0x" + output.blindingFactor), decode(output.secret),
+            forSdk(output.blindedMessage), BigInt("0x" + output.blindingFactor), decode(output.secret),
         )),
     };
 }
@@ -162,18 +158,18 @@ function thaw(pending) {
 async function verifiedOutputs(wallet, pending, proofs) {
     const expected = thaw(pending).keepOutputs;
     const keyset = await wallet.keyChain.ensureKeysetKeys(pending.keysetId);
-    const amounts = new Map(expected.map(output => [new TextDecoder().decode(output.secret), output.blindedMessage.amount]));
+    const amounts = new Map(expected.map(output => [new TextDecoder().decode(output.secret), sats(output.blindedMessage.amount)]));
     if (proofs.length !== amounts.size || proofs.length !== expected.length) {
         throw new Error("Mint output count differs from the pending swap.");
     }
     let total = 0;
     for (const proof of proofs) {
-        if (proof.id !== pending.keysetId || proof.amount !== amounts.get(proof.secret) ||
+        if (proof.id !== pending.keysetId || sats(proof.amount) !== amounts.get(proof.secret) ||
             !proof.dleq || !hasValidDleq(proof, keyset)) {
             throw new Error("The mint response could not be matched to the pending swap.");
         }
         amounts.delete(proof.secret);
-        total += proof.amount;
+        total = sats(total + sats(proof.amount));
     }
     if (total !== pending.amount) throw new Error("Mint output value differs from the pending swap.");
 }
@@ -190,7 +186,7 @@ async function commitOutputs(session, box, state, wallet, proofs) {
         at: Date.now(), amount: state.pending.amount, fee: state.pending.fees,
     };
     const next = {...state, pending: null, activity: [...(state.activity ?? []), entry],
-        proofs: [...state.proofs, ...proofs], imported: [...state.imported, ...state.pending.ids]};
+        proofs: [...state.proofs, ...proofs.map(stored)], imported: [...state.imported, ...state.pending.ids]};
     await session.commit(box, next);
     return {kind: "credited", sats: state.pending.amount};
 }
@@ -260,8 +256,8 @@ export function recoverPending(session, config, automaticSignal) {
             const output = expected.get(entry.B_);
             const signature = response.signatures[index];
             if (!output || !signature || entry.id !== output.blindedMessage.id ||
-                entry.amount !== output.blindedMessage.amount || signature.id !== entry.id ||
-                signature.amount !== entry.amount || !signature.dleq) return {kind: "pending"};
+                sats(entry.amount) !== sats(output.blindedMessage.amount) || signature.id !== entry.id ||
+                sats(signature.amount) !== sats(entry.amount) || !signature.dleq) return {kind: "pending"};
             proofs.push(output.toProof(signature, keyset));
             expected.delete(entry.B_);
         }

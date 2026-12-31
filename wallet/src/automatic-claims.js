@@ -1,4 +1,5 @@
-import {getEncodedTokenV3} from "@cashu/cashu-ts";
+import {forSdk} from "./amounts.js";
+import {getEncodedToken} from "@cashu/cashu-ts";
 import {unwrapEvent} from "nostr-tools/nip59";
 import {finalizeEvent, getEventHash, getPublicKey, verifyEvent} from "nostr-tools/pure";
 import {importToken, lockedProofsTo, publicKey, recoverPending} from "./wallet.js";
@@ -22,7 +23,7 @@ function toToken(wrap, receiver, config) {
             || payment.unit !== "sat" || !Array.isArray(payment.proofs)
             || payment.proofs.length === 0 || payment.proofs.length > 64
             || (!lightning && !lockedProofsTo(payment.proofs, receiver.spendingKey))) return;
-        return {id: wrap.id, token: getEncodedTokenV3(payment), lightning};
+        return {id: wrap.id, token: getEncodedToken({mint: payment.mint, unit: payment.unit, proofs: payment.proofs.map(forSdk)}), lightning};
     } catch {
         // Relay messages are untrusted and can contain encrypted payment data.
         return;

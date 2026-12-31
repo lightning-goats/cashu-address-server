@@ -1,20 +1,20 @@
-import {getEncodedTokenV4, hasValidDleq, OutputData} from "@cashu/cashu-ts";
+import {forSdk, sats, stored, sum} from "./amounts.js";
+import {Amount, getEncodedToken, hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 import {isLockedTo, openMint} from "./wallet.js";
 
-const sum = proofs => proofs.reduce((total, proof) => total + proof.amount, 0);
 const all = (states, expected, count) => states.length === count && states.every(({state}) => state === expected);
 const decoder = new TextDecoder();
 
 function freeze(outputs) {
     return outputs.map(({blindedMessage, blindingFactor, secret}) => ({
-        blindedMessage, blindingFactor: blindingFactor.toString(16), secret: encode(secret),
+        blindedMessage: stored(blindedMessage), blindingFactor: blindingFactor.toString(16), secret: encode(secret),
     }));
 }
 
 function thaw(outputs) {
-    return outputs.map(output => new OutputData(output.blindedMessage,
+    return outputs.map(output => new OutputData(forSdk(output.blindedMessage),
         BigInt("0x"+output.blindingFactor), decode(output.secret)));
 }
 
@@ -93,8 +93,8 @@ export async function reviewCashuSend(session, config, amount, destination) {
     const send = recipient ? {type:"p2pk",options:{pubkey:recipient.spendingKey}} : {type:"random"};
     const preview = await wallet.prepareSwapToSend(amount, state.proofs, {},
         {send,keep:{type:"random"}});
-    const pending = Object.freeze({kind:"send", id:crypto.randomUUID(), amount, fees:preview.fees,
-        keysetId:preview.keysetId, inputs:preview.inputs,
+    const pending = Object.freeze({kind:"send", id:crypto.randomUUID(), amount, fees:sats(preview.fees),
+        keysetId:preview.keysetId, inputs:preview.inputs.map(stored),
         send:freeze(preview.sendOutputs), keep:freeze(preview.keepOutputs),
         ...(recipient && {recipient:Object.freeze(recipient)}), ...(direct && {direct})});
     const combined = [...pending.send, ...pending.keep];
@@ -105,7 +105,7 @@ export async function reviewCashuSend(session, config, amount, destination) {
         throw new Error("The mint could not prepare an exact Cashu send.");
     }
     requireSendPlan(pending, box.mint);
-    const recipientFee = direct ? wallet.getFeesForKeyset(preview.sendOutputs.length, preview.keysetId) : undefined;
+    const recipientFee = direct ? sats(wallet.getFeesForKeyset(preview.sendOutputs.length, preview.keysetId)) : undefined;
     return {pending, vaultId:box.id, revision:box.revision, recipientFee};
 }
 
@@ -119,7 +119,7 @@ export function confirmCashuSend(session, config, review) {
         const pending = structuredClone(review.pending);
         requireSendPlan(pending, box.mint);
         const wallet = await openMint(box.mint);
-        if (wallet.getFeesForProofs(pending.inputs) !== pending.fees ||
+        if (sats(wallet.getFeesForProofs(pending.inputs)) !== pending.fees ||
             !all(await wallet.checkProofsStates(pending.inputs), "UNSPENT", pending.inputs.length)) {
             throw new Error("The selected proof states or fees changed.");
         }
@@ -131,8 +131,8 @@ export function confirmCashuSend(session, config, review) {
 
 function planFor(pending) {
     return {
-        amount:pending.amount, fees:pending.fees, keysetId:pending.keysetId,
-        inputs:structuredClone(pending.inputs), keepOutputs:thaw(pending.keep), sendOutputs:thaw(pending.send),
+        amount:Amount.from(pending.amount), fees:Amount.from(pending.fees), keysetId:pending.keysetId,
+        inputs:pending.inputs.map(forSdk), keepOutputs:thaw(pending.keep), sendOutputs:thaw(pending.send),
     };
 }
 
@@ -150,10 +150,10 @@ async function commitHandoff(session,box,state,wallet,keep,send) {
     const plan = planFor(pending);
     const keyset = await wallet.keyChain.ensureKeysetKeys(pending.keysetId);
     for (const [proofs, outputs] of [[keep,plan.keepOutputs],[send,plan.sendOutputs]]) {
-        const expected = new Map(outputs.map(output => [decoder.decode(output.secret),output.blindedMessage.amount]));
+        const expected = new Map(outputs.map(output => [decoder.decode(output.secret),sats(output.blindedMessage.amount)]));
         if (proofs.length !== outputs.length || expected.size !== proofs.length) throw new Error("Incomplete send outputs.");
         for (const proof of proofs) {
-            if (proof.id !== pending.keysetId || proof.amount !== expected.get(proof.secret) ||
+            if (proof.id !== pending.keysetId || sats(proof.amount) !== expected.get(proof.secret) ||
                 !proof.dleq || !hasValidDleq(proof,keyset)) throw new Error("Invalid send output.");
             expected.delete(proof.secret);
         }
@@ -168,10 +168,10 @@ async function commitHandoff(session,box,state,wallet,keep,send) {
         new Set([...remaining,...allProofs].map(proof => proof.secret)).size !== remaining.length + allProofs.length) {
         return {kind:"pending"};
     }
-    const handoff = {id:pending.id, amount:pending.amount, proofs:send,
+    const handoff = {id:pending.id, amount:pending.amount, proofs:send.map(stored),
         ...(pending.recipient && {recipient:pending.recipient}), ...(pending.direct && {direct:pending.direct})};
     const entry = {direction:"sent", type:"cashu", at:Date.now(), amount:pending.amount, fee:pending.fees};
-    await session.commit(box,{...state,pending:null,proofs:[...remaining,...keep],
+    await session.commit(box,{...state,pending:null,proofs:[...remaining,...keep.map(stored)],
         outbox:[...(state.outbox ?? []),handoff],activity:[...(state.activity ?? []),entry]});
     return {kind:"ready",id:handoff.id, ...(handoff.direct && {
         handoff:{id:handoff.id, amount:handoff.amount, direct:handoff.direct},
@@ -205,7 +205,7 @@ export function recoverCashuSend(session,config,retry = false) {
                 const [output,index] = expected.get(entry.B_) ?? [];
                 const sig = result.signatures[i];
                 if (!output || !sig?.dleq || entry.id !== output.blindedMessage.id || sig.id !== entry.id ||
-                    entry.amount !== output.blindedMessage.amount || sig.amount !== entry.amount) return {kind:"pending"};
+                    sats(entry.amount) !== sats(output.blindedMessage.amount) || sats(sig.amount) !== sats(entry.amount)) return {kind:"pending"};
                 recovered[index] = output.toProof(sig,keyset);
                 expected.delete(entry.B_);
             }
@@ -228,5 +228,5 @@ export async function readCashuHandoff(session,config,id) {
     if (!all(await wallet.checkProofsStates(handoff.proofs),"UNSPENT",handoff.proofs.length)) {
         throw new Error("The saved token has been used or has pending proofs.");
     }
-    return getEncodedTokenV4({mint:box.mint,unit:"sat",proofs:handoff.proofs});
+    return getEncodedToken({mint:box.mint,unit:"sat",proofs:handoff.proofs.map(forSdk)});
 }

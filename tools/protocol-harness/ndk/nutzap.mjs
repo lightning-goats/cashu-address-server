@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { CashuMint as LegacyMint, CashuWallet as LegacyWallet } from "@cashu/cashu-ts";
-import { Mint, Wallet, hasValidDleq } from "cashu-ts-current";
+import { Amount, JSONInt, Mint, Wallet, hasValidDleq } from "cashu-ts-current";
 import NDK, { NDKCashuMintList, NDKNutzap, NDKPrivateKeySigner, NDKRelaySet } from "@nostr-dev-kit/ndk";
 import { NDKCashuWallet, NDKNutzapMonitor } from "./node_modules/@nostr-dev-kit/ndk-wallet/src/index.ts";
+
+// NDK Wallet requires its own NDK 2 classes when tagging the history event.
+// Pass the signed wire event across that boundary, never a v3 class instance.
+const { NDKEvent: WalletEvent, NDKNutzap: WalletNutzap, NDKCashuWalletTx: WalletTx } =
+    await import(Bun.resolveSync("@nostr-dev-kit/ndk", import.meta.dir + "/node_modules/@nostr-dev-kit/ndk-wallet"));
 
 const { socket, funds } = await Bun.stdin.json();
 const mint = "https://mint.example.com";
 let swaps = 0;
+
+// The existing NDK wallet and NIP-61 event use numeric sats. Keep the SDK
+// amount objects in the v4 adapter, including on the recovery path.
+function numericProofs(proofs) {
+    return proofs.map((proof) => ({ ...proof, amount: proof.amount.toNumber() }));
+}
 
 // Send real mint requests to the disposable Unix socket. The client never resolves this origin.
 const mintRequest = async ({ endpoint, requestBody, method }) => {
@@ -18,9 +29,11 @@ const mintRequest = async ({ endpoint, requestBody, method }) => {
     const response = await fetch("http://localhost" + url.pathname, {
         unix: socket, method: method ?? (requestBody ? "POST" : "GET"),
         headers: { "Content-Type": "application/json" },
-        body: requestBody ? JSON.stringify(requestBody) : undefined,
+        body: requestBody ? JSON.stringify(requestBody, function (key, value) {
+            return this[key] instanceof Amount ? this[key].toNumber() : value;
+        }) : undefined,
     });
-    const data = await response.json();
+    const data = JSONInt.parse(await response.text());
     if (!response.ok) throw new Error("The fixture mint rejected a wallet request: " + data.detail);
     return data;
 };
@@ -28,6 +41,7 @@ const cashuMint = new Mint(mint, { customRequest: mintRequest });
 
 // The relay is an in-memory NIP-01 fixture bound to loopback. Each fetch is a fresh subscription.
 const events = new Map();
+const history = Promise.withResolvers();
 const relay = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(request, server) {
@@ -39,6 +53,7 @@ const relay = Bun.serve({
             if (action === "EVENT") {
                 events.set(first.id, first);
                 connection.send(JSON.stringify(["OK", first.id, true, ""]));
+                if (first.kind === 7376) history.resolve(first);
             } else if (action === "REQ") {
                 for (const event of events.values()) {
                     if (rest.some((filter) => Object.entries(filter).every(([key, values]) => {
@@ -96,7 +111,7 @@ try {
     outgoing.mint = receiving.mints[0];
     outgoing.recipientPubkey = recipientUser.pubkey;
     outgoing.unit = "sat";
-    outgoing.proofs = send;
+    outgoing.proofs = numericProofs(send);
     await outgoing.sign();
     assert.equal((await outgoing.publish(senderRelay)).size, 1);
 
@@ -108,6 +123,10 @@ try {
     assert.equal(incoming.rawP2pk, compressed);
     assert.equal(incoming.amount, 13);
     assert.equal(incoming.unit, "sat");
+    const walletEvent = new WalletNutzap(recipientNdk, wire.rawEvent());
+    assert.ok(walletEvent.verifySignature(true));
+    assert.equal(walletEvent.id, incoming.id);
+    assert.deepEqual(walletEvent.proofs, incoming.proofs);
 
     const wallet = new NDKCashuWallet(recipientNdk);
     wallet.relaySet = recipientRelay;
@@ -116,21 +135,34 @@ try {
     const monitor = new NDKNutzapMonitor(recipientNdk, recipientUser, { mintList: list });
     monitor.wallet = wallet;
     monitor.relaySet = recipientRelay;
-    // NDK supplies the mint and proofs to its v2 wallet API. The v3 fixture also requires the event unit.
+    // NDK supplies the mint and proofs to its v2 wallet API. The v4 fixture also requires the event unit.
     monitor.cashuWallets.set(mint, {
         receive: (token, options) => redeemWallet.receive(
             { ...token, unit: incoming.unit }, { ...options, requireDleq: true },
-        ),
+        ).then(numericProofs),
     });
-    await monitor.redeemNutzap(incoming);
+    await monitor.redeemNutzap(walletEvent);
     assert.equal(wallet.balance.amount, 0);
     assert.equal(swaps, 1, "recipient wallet must not swap before it has the lock key");
     await monitor.addPrivkey(spend);
-    const result = await monitor.redeemNutzap(incoming);
+    const result = await monitor.redeemNutzap(walletEvent);
     assert.equal(result.redeemedAmount, 13);
     assert.equal(wallet.balance.amount, 12);
     assert.equal(swaps, 2);
-    assert.equal(monitor.shouldTryRedeem(incoming), false);
+    assert.equal(monitor.shouldTryRedeem(walletEvent), false);
+    // The monitor can return before the asynchronous history write fails.
+    const record = await Promise.race([history.promise, Bun.sleep(3000)]);
+    assert.ok(record, "recipient wallet did not publish transaction history");
+    assert.equal(record.pubkey, recipientUser.pubkey);
+    const event = new WalletEvent(recipientNdk, record);
+    assert.ok(event.verifySignature(true));
+    const tx = await WalletTx.from(event);
+    assert.equal(tx?.direction, "in");
+    assert.equal(tx.amount, 12);
+    assert.equal(tx.fee, 1);
+    assert.equal(tx.mint, mint);
+    assert.ok(tx.tags.some(([kind, id, , marker]) => kind === "e" && id === incoming.id && marker === "redeemed"));
+    assert.equal([...events.values()].filter(e => e.kind === 7376).length, 1);
     const spent = await redeemWallet.checkProofsStates(incoming.proofs);
     assert.ok(spent.length > 0 && spent.every(({ state }) => state === "SPENT"));
     console.log("NDK signed, discovered and redeemed kind 9321 through the fixture relay and mint: 13 sats face, 12 sats net.");

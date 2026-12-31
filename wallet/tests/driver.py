@@ -15,7 +15,7 @@ from attended_mint import fixture, stop_process
 from mint_acceptance import invoice
 
 root, support, binary, inbox = map(Path, sys.argv[1:])
-pg = Path("/usr/lib/postgresql/18/bin")
+pg = Path(os.environ.get("CAS_TEST_PG_BIN", "/usr/lib/postgresql/18/bin"))
 melt_fault = os.environ.get("CAS_WALLET_TEST_MELT_FAULT")
 expiry_test = os.environ.get("CAS_WALLET_TEST_EXPIRY") == "yes"
 delivery_fence = os.environ.get("CAS_WALLET_TEST_DELIVERY_FENCE") == "yes"

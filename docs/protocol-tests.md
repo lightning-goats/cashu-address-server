@@ -188,9 +188,24 @@ with the patched lockfile.
 
 ## NIP-61 client run with a disposable relay and mint
 
-NDK 2.18.1 and NDK Wallet 0.7.1 signed, published, and independently retrieved a kind 10019 preference and a kind 9321 nutzap over a local WebSocket relay. The sender used cashu-ts 3.7.2 to swap 14 sats of existing Cashu into 13 sats locked to the separately advertised recipient key. The client verified the mint's DLEQ proofs. NDK Wallet's monitor skipped the swap before the key was present, then credited 12 sats after the mint fee and suppressed reprocessing. NUT-07 returned spent for the original proofs. The mint and reserve fixture observed no additional Lightning invoice or reserve payment.
+NDK 3.0.3 signed, published and retrieved a kind 10019 preference and a kind
+9321 nutzap over a local WebSocket relay. The sender used cashu-ts 4.15.0
+to swap 14 sats of existing Cashu into 13 sats locked to the advertised
+recipient key. The client verified the mint's DLEQ proofs. NDK Wallet 0.7.1
+skipped the swap until the lock key was available, credited 12 sats and
+suppressed replay. The fixture verifies a single signed, encrypted kind
+7376 history entry, its reference to the original event, the net credit
+and the 1-sat fee. NUT-07 returned spent for the original proofs. The
+fixture recorded no new Lightning invoice or reserve payment.
 
-NDK Wallet's default cashu-ts 2.9.0 rejected this fixture's fee-bearing `01` keyset at load time. The passing run uses a fixture adapter that passes the event unit into cashu-ts 3.7.2 and requires DLEQ at redemption. The mint responses and cryptographic checks are unchanged by the adapter. This evidence covers SDK interoperability on the disposable mint and relay. Stock Cashu Wallet, public relay behavior, and the live HOME mint still require their own acceptance runs.
+The fixture preserves NDK Wallet's required NDK 2.18.1 and cashu-ts 2.9.0
+dependencies. The latter rejects the fee-bearing `01` keyset, which is
+tested explicitly. The adapter passes the signed event to the wallet's
+NDK classes, supplies its unit to cashu-ts 4.15.0 and requires DLEQ at
+redemption. Passing a v3 object directly can credit the wallet while its
+asynchronous history write fails. The fixture waits for the history event
+before reporting success. Public relays, stock clients and the live mint
+require separate acceptance.
 
 ## Reproduce
 
@@ -232,14 +247,14 @@ tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell
 tools/protocol-harness/run.sh /path/to/lightning-goats /path/to/nutshell /path/to/postgresql/bin
 ```
 
-The harness needs permission to bind temporary Unix sockets and uses Node 24 to
+The harness needs permission to bind temporary Unix sockets and uses Node 26.15.1 to
 run the pinned wrapper. It runs with a clean environment and requires no wallets
 holding funds, open ports or production credentials.
 
 The native variant also needs Nginx and OpenSSL and binds disposable loopback
 listeners. It builds the native test before entering the clean environment.
 
-For the separate NIP-61 run, use Bun 1.3.11 on PATH. This adds a temporary loopback relay and keeps the wallet packages scoped to the fixture.
+For the separate NIP-61 run, use Bun 1.5.0 on PATH. This adds a temporary loopback relay and keeps the wallet packages scoped to the fixture.
 
 ```sh
 npm --prefix tools/protocol-harness/ndk ci --ignore-scripts --no-audit --no-fund

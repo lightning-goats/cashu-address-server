@@ -1,5 +1,6 @@
 import {verifyEvent} from "nostr-tools/pure";
 import {npubEncode} from "nostr-tools/nip19";
+import {sum} from "./amounts.js";
 import {startAutomaticClaims} from "./automatic-claims.js";
 import {startAutomaticInbox} from "./automatic-inbox.js";
 import {casClient, CasError} from "./cas.js";
@@ -213,7 +214,7 @@ async function render() {
     const melt = state.pending?.kind === "melt";
     const send = state.pending?.kind === "send";
     const inputs = melt ? state.pending.payload.inputs : send ? state.pending.inputs : [];
-    const reserved = inputs.reduce((total, proof) => total + proof.amount, 0);
+    const reserved = sum(inputs);
     const blocked = Boolean(state.pending || state.restoreCheck);
     node("balance").textContent = state.restoreCheck ? "0" : (balance(state) - reserved).toString();
     const pendingBalance = node("pending-balance");
