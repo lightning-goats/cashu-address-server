@@ -101,3 +101,40 @@ collection then adds one sat exactly once. Both sides reopen their mint
 ledgers with the test fabric retained in memory. A payment-hash set is
 only a model of downstream attribution. No CyberHerd service, reward,
 physical feeder or public Nostr relay participates.
+
+## Recovery is three separate checks
+
+```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node recovery.mjs "$PYTHON"
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node seed.mjs "$PYTHON"
+```
+
+Use a Node version with built-in SQLite. The invitation experiment uses
+the [schema 28 view](../../../migrations/0028_automatic_inbox.sql) in
+SQLite with only the view creation syntax adjusted. It first reproduces
+the failure of using that automatic criterion for guest manual access.
+The proposed **manual-only** test witness binds the original operation,
+domain, owner, alias, route version, recipient lock, journal projection and
+admission time. It signs before the test invoice and includes a commitment
+to the original blinded plan. Each list or export also needs a fresh
+synthetic owner signature and one-time challenge. Recovery never supplies an
+automatic timestamp. Conflicting authenticated accounts stay blocked.
+The issuer restores the original outputs and tests reject pending
+(injected), spent and duplicate credit. The test covers ordinary and zap
+receipts after route rotation.
+
+The test witness, journal projection, historical assignment, NIP-98 check
+and store are substitutes. No production witness, migration, grants or
+PostgreSQL handlers are implemented here. Existing history lacking that
+evidence stays ineligible. Keep invitations closed pending independent
+recovery with an actual authenticated source and both deployment roles.
+
+The seed test uses the wallet dependency tree's BIP39 implementation and
+Cashu SDK. A new worker gets 12 disposable words and the test origin, scans
+a bounded 96 positions per keyset including a gap, checks DLEQ and discards
+spent proofs. A restored coin from a retired test keyset must spend at full
+value. A stale encrypted wallet can recover its other unspent proofs. Only
+the backup including the pending operation can reconstruct its random
+handoff. A separately encrypted recipient key is needed to redeem it. This
+does not migrate a legacy vault, restore arbitrary imported keys from words,
+guarantee an unlimited search or add a seed UI to the reference wallet.

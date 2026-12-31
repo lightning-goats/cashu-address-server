@@ -16,6 +16,7 @@ from zero_fee_acceptance import (
 
 
 async def serve(send):
+    from cashu.core.base import Unit
     from cashu.mint import router
     from fastapi import FastAPI
 
@@ -42,6 +43,11 @@ async def serve(send):
                     assert not reserve.calls["unexpected"]
                     send(dict(outstanding=outstanding, fees=fees, backing=reserve.balance,
                               calls=dict(reserve.calls), swaps=swaps, restores=restores))
+                elif request["op"] == "rotate":
+                    old = ledger.keyset.id
+                    active = await ledger.activate_mnemonic_keyset(Unit.sat, input_fee_ppk=0)
+                    assert active.id != old and active.input_fee_ppk == 0
+                    send(True)
                 elif request["op"] == "reopen":
                     await close_ledger(ledger)
                     ledger = await open_ledger(reserve)

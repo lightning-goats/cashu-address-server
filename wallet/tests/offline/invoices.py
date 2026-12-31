@@ -141,6 +141,15 @@ class Incoming:
 
     def __init__(self):
         self.bills = {}
+        self.plans = {}
+
+    def plan(self, ledger, request):
+        op = request["id"]
+        assert op not in self.bills and op not in self.plans
+        plan = blind(ledger, request["sats"], request["recipient"])
+        self.plans[op] = (request, plan)
+        tuples = [[o.id, o.amount, o.B_] for o in plan[0]]
+        return hashlib.sha256(json.dumps(tuples, separators=(",", ":")).encode()).hexdigest()
 
     async def prepare(self, ledger, request):
         from cashu.core.models import PostMintQuoteRequest
@@ -158,7 +167,11 @@ class Incoming:
             project_id=f"goats-{uuid4()}", description_hash=digest,
         )
         assert quote.unpaid
-        outputs, material = blind(ledger, amount, request["recipient"])
+        if op in self.plans:
+            original, (outputs, material) = self.plans[op]
+            assert original == {**request, "op": "plan"}
+        else:
+            outputs, material = blind(ledger, amount, request["recipient"])
         auth = nut20.sign_mint_quote(quote.quote, outputs, private)
         decoded = bolt11.decode(quote.request)
         assert decoded.description_hash == digest.hex()
@@ -229,6 +242,8 @@ async def serve(send, ppk):
                     send(reserve.accept(request["invoice"]))
                 elif action == "finish":
                     send(reserve.finish(request["invoice"], request["proof"]))
+                elif action == "plan":
+                    send(incoming.plan(ledger, request))
                 elif action == "make":
                     send(await incoming.prepare(ledger, request))
                 elif action == "issue":
