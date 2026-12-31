@@ -43,3 +43,17 @@ export function action(pair,method,params,channel="app") {
     return {id:pair.id,client:pair.client,channel,method,params,expires:now()+60,
         event:crypto.randomUUID(),live:() => true};
 }
+
+export async function otherWallet(first) {
+    const config = {...first.config,owner:getPublicKey(generateSecretKey())};
+    const passphrase = crypto.randomUUID();
+    return {
+        config, live:true, errors:0, rpc:first.rpc, snapshot:first.snapshot,
+        session:sharedSession(await createVault(config,passphrase,newWallet()),config),
+        async reopen() {
+            await first.rpc({op:"reopen"});
+            this.session = sharedSession(await unlockVault(config,passphrase),config);
+        },
+        async state() { return (await this.session.read()).state; },
+    };
+}

@@ -79,7 +79,7 @@ async function run() {
     assert.throws(()=>new Local("ws://relay.invalid"));
     const cases = new Map([
         ["interop","./interop.mjs"],["one-mint","./one-mint.mjs"],
-        ["lifecycle","./lifecycle.mjs"],["zap","./zap.mjs"],
+        ["lifecycle","./lifecycle.mjs"],["zap","./zap.mjs"],["shared","./shared.mjs"],
     ]);
     stage = "validated upgrade";
     const test = cases.get(process.argv[3]);

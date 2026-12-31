@@ -2,13 +2,11 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {hex} from "@scure/base";
-import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
-import {createVault,unlockVault} from "../../../src/vault.js";
-import {newWallet,balance} from "../../../src/wallet.js";
+import {balance} from "../../../src/wallet.js";
 import {failure} from "../fixture.mjs";
-import {available,collect,methods,now,pair,sha,sharedSession} from "./account.mjs";
+import {available,collect,methods,now,pair,sha} from "./account.mjs";
 import {connect} from "./client.mjs";
-import {lab} from "./lab.mjs";
+import {lab,otherWallet} from "./lab.mjs";
 import {Local} from "./relay.mjs";
 import {listen,pairingUri} from "./service.mjs";
 
@@ -16,20 +14,6 @@ globalThis.WebSocket = Local;
 const {NWCClient} = createRequire(import.meta.url)("@getalby/sdk");
 let stage = "setup";
 const wires = [];
-async function otherWallet(first) {
-    const config = {...first.config,owner:getPublicKey(generateSecretKey())};
-    const passphrase = crypto.randomUUID();
-    return {
-        config, live:true, errors:0, rpc:first.rpc, snapshot:first.snapshot,
-        session:sharedSession(await createVault(config,passphrase,newWallet()),config),
-        async reopen() {
-            await first.rpc({op:"reopen"});
-            this.session = sharedSession(await unlockVault(config,passphrase),config);
-        },
-        async state() { return (await this.session.read()).state; },
-    };
-}
-
 async function pairClient(wallet,budget) {
     const grant = await pair(wallet.session,{budget,expires:now()+600});
     const service = await listen(wallet,grant.id);

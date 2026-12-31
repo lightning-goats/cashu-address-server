@@ -122,7 +122,7 @@ Run each wire scenario again in its own process with Node and OpenSSL 3
 on a disconnected Unix test machine.
 
 ```sh
-for scenario in interop one-mint lifecycle zap; do
+for scenario in interop one-mint lifecycle zap shared; do
   PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/secure-relay.mjs "$PYTHON" "$scenario" || exit 1
 done
 ```
@@ -161,6 +161,28 @@ ledger reopens. Use the issuer fixture's separate process-exit tests for
 recovery between stores. Neither experiment demonstrates real provider
 exclusion. Do not enable internal payment of public invoices from these
 results.
+
+## One wallet across payment types
+
+```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/secure-relay.mjs "$PYTHON" shared
+```
+
+Two wallets keep the same vaults for three cycles. Send selects Direct
+before any invoice. The relay refuses a gift, stores it on retry but loses
+the acknowledgment, then acknowledges the same bytes. The recipient
+reconnects, collects once and spends the credit back under the simulated
+invoice assumptions above. The 1 and 100 sat payments use NWC. A scoped
+agent fixture handles 21 sats. Both wallets check the same Activity and
+available balance after each operation.
+
+The agent uses a fresh disposable signature over a one-use challenge
+and request commitment. The test covers the wrong signer, stale session,
+replay, expiry, a changed maximum, foreground loss, restricted methods,
+isolation from the app and revocation. Its cumulative budget bounds the
+entire fee-inclusive debit. This is an in-process authentication test.
+It implements no MCP endpoint or unattended execution. It leaves public
+read-only tools unchanged.
 
 ## Separate NIP-57 control
 

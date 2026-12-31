@@ -163,7 +163,10 @@ async function run() {
         await invalid("pay_invoice",{invoice:second.invoice,amount:22000},"OTHER");
         for (const msat of [0,1001]) {
             const order = await rpc({op:"order",msat});
-            await invalid("pay_invoice",{invoice:order.invoice,amount:1000},"OTHER");
+            await invalid("pay_invoice",{invoice:order.invoice},"OTHER");
+            for (const amount of [0,1.5,1000,1001]) {
+                await invalid("pay_invoice",{invoice:order.invoice,amount},"OTHER");
+            }
         }
         await invalid("pay_invoice",{invoice:(await rpc({op:"order",msat:1000,expiry:0})).invoice},"PAYMENT_FAILED");
         const expired = await rpc({op:"order",msat:1000,expiry:60,age:120});

@@ -1,4 +1,5 @@
 // Socket-free, in-process test relay with actual WebSocket framing.
+import {createHash} from "node:crypto";
 import {Duplex,PassThrough} from "node:stream";
 import {createRequire} from "node:module";
 import {matchFilter,verifyEvent} from "nostr-tools";
@@ -8,6 +9,12 @@ export const uri = "wss://relay.invalid";
 const clients = new Map();
 export const stored = new Map();
 export const metrics = {routed:0, rejected:0, dropped:0, deliveries:0};
+let nextGift;
+export const gifts = new Map();
+export function faultNextGift(mode) {
+    if (nextGift || !["refuse","lost"].includes(mode)) throw new Error("unexpected gift mode");
+    nextGift = mode;
+}
 let drop = false;
 export function loseNextReply() { drop = true; }
 
@@ -27,6 +34,18 @@ function register(server) {
             if (!verifyEvent(event)) {
                 metrics.rejected++;
                 return send("OK",event.id,false,"invalid signature");
+            }
+            if (event.kind === 1059) {
+                const fault = nextGift;
+                nextGift = null;
+                const frame = createHash("sha256").update(raw).digest("hex");
+                const first = gifts.get(event.id) ?? {frame,attempts:0};
+                if (first.frame !== frame) throw new Error("gift bytes changed");
+                first.attempts++;
+                gifts.set(event.id,first);
+                if (fault === "refuse") return send("OK",event.id,false,"fixture refusal");
+                stored.set(event.id,event);
+                if (fault === "lost") return server.close();
             }
             if (event.kind === 13194) stored.set(event.pubkey,event);
             if (event.kind === 9735) {
