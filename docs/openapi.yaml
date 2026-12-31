@@ -406,15 +406,22 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
+                custody:
+                  $ref: '#/components/schemas/InboxCustody'
                 before:
                   type: string
                   format: uuid
       responses:
         "200":
           description: Private page of payments, the next cursor and whether transport recovery is enabled
+        "400":
+          description: Invalid page or unsupported custody mode
         "401":
           description: Invalid or consumed authorization
+        "403":
+          description: Retained mode requires a compatible client
   /api/v1/inbox/export:
     post:
       summary: Export original proofs freshly confirmed unspent
@@ -423,16 +430,47 @@ paths:
       parameters:
         - $ref: '#/components/parameters/InboxChallenge'
       requestBody:
-        $ref: '#/components/requestBodies/InboxOperation'
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation]
+              properties:
+                operation: {type: string, format: uuid}
+                custody:
+                  $ref: '#/components/schemas/InboxCustody'
       responses:
         "200":
           description: Compatible cashuA token and its face value in sats
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, sats]
+                properties:
+                  token: {type: string}
+                  sats: {type: integer, minimum: 1}
+                  receipt:
+                    type: object
+                    description: Present in retained mode. Gross equals exported sats plus spent sats.
+                    required: [operation, custody, gross_sats, spent_sats]
+                    properties:
+                      operation: {type: string, format: uuid}
+                      custody: {type: string, const: p2pk-v1}
+                      gross_sats: {type: integer, minimum: 1}
+                      spent_sats: {type: integer, minimum: 0}
+        "400":
+          description: Invalid export or unsupported custody mode
         "401":
           description: Invalid or consumed authorization
+        "403":
+          description: Retained mode requires a compatible client
         "404":
           description: Payment unavailable to the signer
         "409":
-          description: No currently confirmed unspent proofs
+          description: No unspent proofs, or at least one pending proof in retained mode
         "503":
           description: Recovery or mint observation unavailable
   /api/v1/inbox/retry:
@@ -1118,6 +1156,10 @@ paths:
           description: Active settlement scope unavailable
 components:
   schemas:
+    InboxCustody:
+      type: string
+      const: p2pk-v1
+      description: Required for every list, poll and export in retained mode. Omit for default custody.
     NutzapCapability:
       type: object
       required: [author, receiving_key, sat_mints, relays, event_id]

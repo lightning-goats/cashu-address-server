@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{Action, Challenge, Inbox, InboxError, Operation, Page, respond};
+use super::{Action, Challenge, ExportInput, Inbox, InboxError, Page, respond};
 use crate::proof_state::ProofStatus;
 
 const CHALLENGE: &str = "/api/v1/inbox/automatic/challenge";
@@ -172,9 +172,9 @@ impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
         Ok((operations, next))
     }
 
-    async fn export(&self, operation: Uuid) -> Result<Value, InboxError> {
-        let (nonce, ciphertext) = sqlx::query_as(
-            "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
+    async fn export(&self, operation: Uuid, retained: bool) -> Result<Value, InboxError> {
+        let (nonce, ciphertext, gross_msat) = sqlx::query_as(
+            "SELECT i.nonce, i.ciphertext, p.amount_msat FROM personal_publication_input i
              JOIN owner_payment_inbox p ON p.operation = i.operation
              WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.name = $4
                AND p.automatic_admitted_at >= to_timestamp($5::bigint) AND i.kind = 'private_delivery'",
@@ -188,7 +188,9 @@ impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
         .await
         .map_err(|_| InboxError::Unavailable)?
         .ok_or(InboxError::Missing)?;
-        self.inbox.export_proofs(operation, nonce, ciphertext).await
+        self.inbox
+            .export_proofs(operation, nonce, ciphertext, retained.then_some(gross_msat))
+            .await
     }
 }
 
@@ -273,7 +275,9 @@ async fn poll<S: ProofStatus + Send + Sync + 'static>(
             if uri.query().is_some() {
                 return Err(InboxError::Request);
             }
-            let (operations, next_before) = automatic.poll(parse_object(&body)?).await?;
+            let page: Page=parse_object(&body)?;
+            super::custody_mode(page.custody.as_deref())?;
+            let (operations, next_before) = automatic.poll(page).await?;
             let expires_in = automatic.sessions.refresh(digest, Instant::now())?;
             Ok(json!({"operations": operations, "next_before": next_before, "expires_in": expires_in}))
         }
@@ -293,8 +297,8 @@ async fn export<S: ProofStatus + Send + Sync + 'static>(
             if uri.query().is_some() {
                 return Err(InboxError::Request);
             }
-            let input: Operation = parse_object(&body)?;
-            automatic.export(input.operation).await
+            let input: ExportInput = parse_object(&body)?;
+            automatic.export(input.operation, input.retained()?).await
         }
         .await,
     )
