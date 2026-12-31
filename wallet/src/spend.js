@@ -1,3 +1,4 @@
+import {forSdk, sats, sdkQuote, stored, storedQuote, sum} from "./amounts.js";
 import {hashToCurve, hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {bech32, hex} from "@scure/base";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
@@ -8,8 +9,7 @@ const quoteId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const sat = value => Number.isSafeInteger(value) && value >= 0;
 const all = (states, expected, count) =>
     states.length === count && states.every(({state}) => state === expected);
-const sum = proofs => proofs.reduce((n, {amount}) => n + amount, 0);
-const signatureKey = ({id, amount, C_}) => JSON.stringify([id, amount, C_]);
+const signatureKey = ({id, amount, C_}) => JSON.stringify([id, sats(amount), C_]);
 
 export class SpendError extends Error {}
 
@@ -60,7 +60,7 @@ export async function reviewSpend(session, config, invoice) {
     const wallet = await openMint(config.mint);
     let quote;
     try {
-        quote = await wallet.mint.createMeltQuoteBolt11({unit:"sat", request:payment.request});
+        quote = storedQuote(await wallet.mint.createMeltQuoteBolt11({unit:"sat", request:payment.request}));
     } catch (error) {
         if (error instanceof SameMintLightningError) {
             throw new SpendError("This address needs a payment from a different Lightning wallet. Your balance is unchanged.");
@@ -74,7 +74,7 @@ export async function reviewSpend(session, config, invoice) {
         throw new SpendError("The mint did not return a valid quote for this invoice.");
     }
     const {send} = wallet.selectProofsToSend(state.proofs, quote.amount + quote.fee_reserve, true);
-    const inputFee = wallet.getFeesForProofs(send);
+    const inputFee = sats(wallet.getFeesForProofs(send));
     const maximum = quote.amount + quote.fee_reserve + inputFee;
     if (!send.length || !sat(inputFee) || !sat(maximum) || !sat(sum(send)) || sum(send) < maximum) {
         throw new SpendError("The wallet cannot cover this invoice and its maximum fee.");
@@ -94,21 +94,21 @@ export function confirmSpend(session, config, review) {
             throw new SpendError("This quote expired or the invoice was already paid.");
         }
         const wallet = await openMint(config.mint);
-        const status = await wallet.mint.checkMeltQuoteBolt11(review.quote.quote);
+        const status = storedQuote(await wallet.mint.checkMeltQuoteBolt11(review.quote.quote));
         if (status.state !== "UNPAID" || !quoteMatches(status, review.quote)) {
             throw new SpendError("The mint quote changed. Review a fresh quote.");
         }
         const selected = new Set(review.inputs);
         const inputs = state.proofs.filter(proof => selected.has(proof.secret));
-        if (inputs.length !== review.inputs.length || wallet.getFeesForProofs(inputs) !== review.inputFee ||
+        if (inputs.length !== review.inputs.length || sats(wallet.getFeesForProofs(inputs)) !== review.inputFee ||
             !all(await wallet.checkProofsStates(inputs), "UNSPENT", inputs.length)) {
             throw new SpendError("The selected proofs or fees changed. Review a fresh quote.");
         }
-        const plan = await wallet.prepareMelt("bolt11", review.quote, inputs, {}, {type:"random"});
+        const plan = await wallet.prepareMelt("bolt11", sdkQuote(review.quote), inputs, {}, {type:"random"});
         const pending = {
             kind:"melt", quote:review.quote, paymentHash:review.paymentHash, inputFee:review.inputFee,
             payload:{quote:review.quote.quote, inputs:inputs.map(({id, amount, secret, C}) => ({id, amount, secret, C})),
-                outputs:plan.outputData.map(output => output.blindedMessage)},
+                outputs:plan.outputData.map(output => stored(output.blindedMessage))},
             change:plan.outputData.map(output => ({
                 blindingFactor:output.blindingFactor.toString(16), secret:encode(output.secret),
             })),
@@ -121,7 +121,8 @@ export function confirmSpend(session, config, review) {
 
 async function submit(session, box, state, wallet) {
     try {
-        const status = await wallet.mint.meltBolt11(state.pending.payload);
+        const {quote, inputs, outputs} = state.pending.payload;
+        const status = storedQuote(await wallet.mint.meltBolt11({quote, inputs: inputs.map(forSdk), outputs: outputs.map(forSdk)}));
         return await reconcile(session, box, state, wallet, status);
     } catch {
         return {kind:"pending"};
@@ -134,7 +135,7 @@ export function recoverSpend(session, config, retry = false) {
         if (state.pending?.kind !== "melt") return {kind:"empty"};
         try {
             const wallet = await openMint(config.mint);
-            const status = await wallet.mint.checkMeltQuoteBolt11(state.pending.quote.quote);
+            const status = storedQuote(await wallet.mint.checkMeltQuoteBolt11(state.pending.quote.quote));
             return await reconcile(session, box, state, wallet, status, retry);
         } catch {
             return {kind:"pending"};
@@ -198,7 +199,7 @@ export function releaseExpiredSpend(session, config, confirmation) {
             }
             if (!Array.isArray(outputs) || outputs.length !== pending.change.length) return {kind:"release-held"};
             if (outputs.length) {
-                const restored = await wallet.mint.restore({outputs});
+                const restored = await wallet.mint.restore({outputs: outputs.map(forSdk)});
                 if (!Array.isArray(restored.outputs) || !Array.isArray(restored.signatures) ||
                     restored.outputs.length || restored.signatures.length) return {kind:"release-held"};
             }
@@ -217,7 +218,7 @@ async function reconcile(session, box, state, wallet, status, retry = false) {
     const inputsState = await wallet.checkProofsStates(inputs);
     if (status.state === "UNPAID") {
         if (status.expiry <= now() || !all(inputsState, "UNSPENT", inputs.length)) return {kind:"pending"};
-        const restored = outputs.length ? await wallet.mint.restore({outputs}) : {outputs:[], signatures:[]};
+        const restored = outputs.length ? await wallet.mint.restore({outputs: outputs.map(forSdk)}) : {outputs:[], signatures:[]};
         if (restored.outputs.length || restored.signatures.length) return {kind:"pending"};
         return retry ? submit(session, box, state, wallet) : {kind:"retry"};
     }
@@ -246,7 +247,7 @@ async function reconcile(session, box, state, wallet, status, retry = false) {
 
 async function restoredChange(wallet, pending, signatures) {
     const {outputs} = pending.payload;
-    const result = outputs.length ? await wallet.mint.restore({outputs}) : {outputs:[], signatures:[]};
+    const result = outputs.length ? await wallet.mint.restore({outputs: outputs.map(forSdk)}) : {outputs:[], signatures:[]};
     if (result.outputs.length !== signatures.length || result.signatures.length !== signatures.length ||
         signatures.length > outputs.length) throw new Error("The mint returned incomplete melt change.");
     const recovered = new Map(result.outputs.map((output,i) => [output.B_, [output, result.signatures[i]]]));
@@ -256,15 +257,15 @@ async function restoredChange(wallet, pending, signatures) {
         const blank = outputs[index];
         const [output, signature] = recovered.get(blank.B_) ?? [];
         if (!signature?.dleq || signatureKey(signature) !== signatureKey(settled) ||
-            output.id !== blank.id || output.amount !== blank.amount || signature.id !== blank.id ||
-            !sat(signature.amount) || !signature.amount) {
+            output.id !== blank.id || sats(output.amount) !== blank.amount || signature.id !== blank.id ||
+            !sats(signature.amount)) {
             throw new Error("Mint change differs from the confirmed melt.");
         }
         const keyset = await wallet.keyChain.ensureKeysetKeys(blank.id);
         const saved = pending.change[index];
-        const proof = new OutputData(blank, BigInt("0x"+saved.blindingFactor), decode(saved.secret)).toProof(signature, keyset);
+        const proof = new OutputData(forSdk(blank), BigInt("0x"+saved.blindingFactor), decode(saved.secret)).toProof(signature, keyset);
         if (!proof.dleq || !hasValidDleq(proof,keyset)) throw new Error("Invalid melt change DLEQ.");
-        proofs.push(proof);
+        proofs.push(stored(proof));
     }
     return proofs;
 }

@@ -11,7 +11,7 @@ let review;
 
 async function decoded(token) {
     const wallet = await openMint(config.mint);
-    return {wallet, token:getDecodedToken(token, wallet.keyChain.getKeysets())};
+    return {wallet, token:getDecodedToken(token, wallet.keyChain.getKeysets().map(({id}) => id))};
 }
 
 globalThis.fixtureWallet = {
@@ -54,7 +54,7 @@ globalThis.fixtureWallet = {
     async inspect(token) {
         const {wallet,token:payload} = await decoded(token);
         const states = await wallet.checkProofsStates(payload.proofs);
-        return {mint:payload.mint, face:payload.proofs.reduce((n,proof)=>n+proof.amount,0),
+        return {mint:payload.mint, face:payload.proofs.reduce((n,proof)=>n+proof.amount.toNumber(),0),
             secrets:payload.proofs.map(proof=>proof.secret), states:states.map(item=>item.state)};
     },
     async tryWrongWitness(token) {

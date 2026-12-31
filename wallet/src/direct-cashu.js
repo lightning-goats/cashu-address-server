@@ -27,8 +27,8 @@ function requestFields(bytes, allowed) {
 }
 
 function creqBLock(encoded) {
-    // cashu-ts 3.7.2 discards this field when decoding CREQB. Restore only the
-    // same simple P2PK shape accepted by the server's locked-request parser.
+    // Check the wire lock independently. Only accept the same simple P2PK
+    // shape as the server's locked-request parser.
     const {words} = bech32m.decode(encoded, 8192);
     const lock = requestFields(bech32m.fromWords(words), [1, 3, 4, 5, 6, 7, 8, 9]).get(8);
     if (!lock) throw new Error();

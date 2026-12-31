@@ -17,7 +17,22 @@ const productionAssets = Boolean(process.env.CAS_WALLET_TEST_RELEASE_DIST);
 const mintOrigin = productionAssets ? "https://mint.lightning-goats.com" : "https://mint.example.com";
 const relay = productionAssets ? "wss://nos.lol/" : "wss://relay.example.com/";
 const nostr = fs.readFileSync(process.env.CAS_NOSTR_BUNDLE, "utf8");
-const assets = process.env.CAS_WALLET_TEST_DIST;
+const currentAssets = process.env.CAS_WALLET_TEST_DIST;
+const previousAssets = process.env.CAS_WALLET_TEST_PREVIOUS_DIST;
+const upgradeAt = process.env.CAS_WALLET_TEST_UPGRADE_AT;
+let assets = previousAssets || currentAssets;
+const servedWallets = new Set();
+if (previousAssets || upgradeAt) {
+    assert(!productionAssets && previousAssets && ["import", "melt", "send"].includes(upgradeAt));
+    assert(!fs.readFileSync(previousAssets + "/wallet.js").equals(fs.readFileSync(currentAssets + "/wallet.js")),
+        "upgrade must exercise two different wallet builds");
+}
+function upgradeWhilePending(step) {
+    if (step !== upgradeAt) return;
+    assert.equal(assets, previousAssets);
+    assert(servedWallets.has(previousAssets));
+    assets = currentAssets;
+}
 const ownerSecret = Array(32).fill(27);
 const passphrase = randomBytes(28).toString("hex");
 let signedExports = 0;
@@ -147,6 +162,7 @@ async function contextFor(browser, key = ownerSecret, recipient = false) {
             const files = {"/": ["index.html", "text/html"], "/wallet.js": ["wallet.js","text/javascript"],
                 "/wallet.css":["wallet.css", "text/css"], "/wallet-icon-192.png":["wallet-icon-192.png", "image/png"]};
             const asset = files[url.pathname];
+            if (url.pathname === "/wallet.js") servedWallets.add(assets);
             if (asset) return route.fulfill({contentType:asset[1],body:fs.readFileSync(assets+"/"+asset[0]),
                 headers:{"content-security-policy":fs.readFileSync(assets+"/CONTENT-SECURITY-POLICY.txt","utf8").trim()}});
         }
@@ -390,7 +406,9 @@ async function fixtureGifts(request, token) {
     const recipient = decode(parsed.transport[0].target).data.pubkey;
     const fixtureMint = new Wallet(new Mint(mintUpstream.replace(/\/$/, "")));
     await fixtureMint.loadMint();
-    const payload = {...getDecodedToken(token, fixtureMint.keyChain.getKeysets()), id:parsed.id};
+    const decoded = getDecodedToken(token, fixtureMint.keyChain.getKeysets().map(({id}) => id));
+    const proofs = decoded.proofs.map(proof => ({...proof, amount: proof.amount.toNumber()}));
+    const payload = {...decoded, proofs, id:parsed.id};
     const make = (key, body) => wrapEvent({
         kind:14, created_at:Math.floor(Date.now()/1000), tags:[["p",recipient]],
         content:JSON.stringify(body),
@@ -564,6 +582,7 @@ async function spendInBrowser(wallet, secondTab) {
     await screenshot(wallet,"spend-pending");
     assert.equal(await wallet.locator("#balance").textContent(),"0");
     assert.equal(acceptedMelts,meltFault==="after" ? 1 : 0);
+    upgradeWhilePending("melt");
     await openWallet(wallet,true,"send");
     await openWallet(secondTab,true,"send");
     await wallet.getByRole("button",{name:"Check pending payment"}).click();
@@ -700,6 +719,7 @@ async function sendInBrowser(browser, context, wallet) {
     await wallet.getByRole("status").filter({hasText:"Cashu send pending"}).waitFor();
     assert.equal(await wallet.locator("#balance").textContent(),"0");
     const pendingBackup = await downloadBackup(wallet);
+    upgradeWhilePending("send");
     await context.close(); // Fence the old profile before using its copy.
     const pending = await restoreBackup(browser,pendingBackup);
     let page = pending.page;
@@ -793,8 +813,7 @@ async function directInBrowser(browser, relay, sender) {
         await expand(receiver, "#direct-consent");
     } else {
         const encoded = await receiver.locator("#request").inputValue();
-        // CAS publishes the canonical creqA form. cashu-ts 3.7.2 does not
-        // preserve the spending lock when decoding the wallet's CREQB form.
+        // Mirror the CAS conversion to creqA using the original CREQB lock.
         const {bech32m} = await import("@scure/base");
         const {PaymentRequest} = await import("@cashu/cashu-ts");
         const bytes = bech32m.fromWords(bech32m.decode(encoded,8192).words);
@@ -1044,6 +1063,7 @@ async function directInBrowser(browser, relay, sender) {
         await wallet.getByRole("status").filter({hasText:"Import pending"}).waitFor({timeout:automaticInbox ? 16000 : 8000})
             .catch(async()=>{throw new Error("Import step failed: "+await wallet.locator("#status").textContent());});
         assert.equal(acceptedSwaps,fault === "after" ? 1 : 0);
+        upgradeWhilePending("import");
         assert.equal(await wallet.locator("#balance").textContent(),"0");
         await openWallet(wallet,true);
         const secondTab = await context.newPage();
@@ -1143,6 +1163,11 @@ async function directInBrowser(browser, relay, sender) {
         } else if (meltFault) {
             await spendInBrowser(wallet,secondTab);
             await sendInBrowser(browser,context,wallet);
+        }
+        if (upgradeAt) {
+            assert.equal(assets, currentAssets);
+            assert(servedWallets.has(currentAssets));
+            console.log("Recovered a pending " + upgradeAt + " across wallet builds.");
         }
     } finally { await browser.close(); }
 })().catch(error => {

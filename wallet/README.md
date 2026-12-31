@@ -50,11 +50,12 @@ after reading a supported QR, closing the scanner, or leaving the page.
 
 ## Build and test
 
-Use the lockfile and a current Node 24 toolchain. Set the already approved
+Use the lockfile with Node 26.15.1. Set the already approved
 public owner key and receive relay in the build environment.
 
 ```sh
-npm ci --ignore-scripts
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
 WALLET_OWNER_PUBKEY="$APPROVED_OWNER" WALLET_RECEIVE_RELAY="$APPROVED_RELAY" npm run build
 ```
 
@@ -77,12 +78,15 @@ Keep an older wallet build as a rollback for
 legacy single-account data. Account-scoped vaults created by the successor
 require the successor or an encrypted backup restore.
 
-From the repo root, run the disposable Chromium test with installed
-Playwright, PostgreSQL 18 on PATH, and the existing pinned Goats and patched
-Nutshell checkouts and virtual environment:
+From the repo root, use the pinned Playwright and the [protocol test
+checkouts and virtual environment](../docs/protocol-tests.md#reproduce).
+The fixture uses PostgreSQL 18 by default. Set `CAS_TEST_PG_BIN` to the
+PostgreSQL binary directory for a different local installation. CI uses
+PostgreSQL 16.
 
 ```sh
-CAS_PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
+wallet/node_modules/.bin/playwright install --only-shell chromium
+CAS_PLAYWRIGHT_MODULE="$PWD/wallet/node_modules/playwright" CAS_WALLET_TEST_RECEIVE=yes \
   wallet/tests/run.sh /path/to/pinned-goats /path/to/patched-nutshell
 ```
 
@@ -97,6 +101,38 @@ with NUT-09 after reopening the vault. Set
 `CAS_WALLET_TEST_SWAP_FAULT=before` to drop the first request before the
 mint sees it and verify a byte-identical retry. Both runs check competing
 tabs, duplicate imports, and encrypted backup restore.
+
+### Recover a pending operation across wallet versions
+
+Use a clean, disposable checkout of the previous public wallet at
+`d8c81d773adf5c36e71adb4b8179f62922dbd905` for the cashu-ts 3.7.2 baseline.
+From that checkout's `wallet/` directory build only the synthetic fixture.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+owner=$(node --input-type=module -e 'import {getPublicKey} from "nostr-tools/pure"; console.log(getPublicKey(new Uint8Array(32).fill(27)))')
+WALLET_FIXTURE=yes WALLET_OWNER_PUBKEY="$owner" WALLET_CAS_RECEIVE=yes \
+  WALLET_RECEIVE_RELAY=wss://relay.example.com npm run build
+```
+
+From the current repo root, use the same dependency and PostgreSQL setup
+as above. The test reopens the synthetic IndexedDB vault with the new
+bundle while an import is pending. Repeat with the fault set to `after`.
+
+```sh
+export CAS_PLAYWRIGHT_MODULE="$PWD/wallet/node_modules/playwright"
+export CAS_WALLET_TEST_PREVIOUS_DIST=/path/to/previous/wallet/dist-fixture
+CAS_WALLET_TEST_UPGRADE_AT=import CAS_WALLET_TEST_RECEIVE=yes CAS_WALLET_TEST_SWAP_FAULT=before \
+  wallet/tests/run.sh /path/to/pinned-goats /path/to/patched-nutshell
+```
+
+With the verified synthetic issuer archive described below, also test
+`CAS_WALLET_TEST_UPGRADE_AT=melt` and `CAS_WALLET_TEST_UPGRADE_AT=send`
+with each value of `CAS_WALLET_TEST_MELT_FAULT` (`before` and `after`).
+The send case restores the pending encrypted backup after closing the
+old browser context. The runner checks that both bundles were served.
+Service workers are blocked in this test, so browser cache transitions
+still require a separate release check.
 
 Set `CAS_WALLET_TEST_CAMERA=yes` with the direct Cashu or Lightning melt
 fixture to exercise the payment routes using simulated camera frames in Chromium.
@@ -122,8 +158,10 @@ fixture to exercise the payment routes using simulated camera frames in Chromium
   remain custody risks.
 - Review the pinned dependency audit, release signing and static-origin CSP,
   the local owner check, and receipt handling on the approved browser.
-  npm advertises an end-of-support condition for cashu-ts v3. Review the
-  approved SDK version and repeat the mint integration tests before release.
+  This source uses cashu-ts 4.15.0. Vaults, saved swap and melt plans, and
+  mint JSON still use whole numeric sats. The SDK adapter rejects unsafe
+  totals and reconstitutes amount objects only when the SDK needs them.
+  Repeat the mint integration tests on the selected build before release.
   Complete trusted mint TLS/CORS and scoped mint/journal readiness checks,
   plus LG1's fixed-owner apex alias checks. The existing pilot continues on
   its pinned build during successor review.

@@ -10,7 +10,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 wallet=$(realpath "$here/..")
 reserve="$goats/deploy/breez-reserve"
 archive=$(realpath "$CAS_WALLET_TEST_ISSUER_ARCHIVE")
-[[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
+[[ "$(git -C "$goats" rev-parse HEAD)" == 31fc04ef0462062fedd65c3d5b9c7cf8d01999f6 ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 printf 'b25de819fb70d886e414c4403bc06634474515fa9b6194e9c903fcdcd1a657f6  %s\n' "$archive" | sha256sum -c -
 root=$(mktemp -d "${TMPDIR:-/tmp}/cas-locked-send.XXXXXX")
