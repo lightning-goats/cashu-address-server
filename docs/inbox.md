@@ -32,6 +32,35 @@ Retry schedules a fresh proof observation for the current verified transport. It
 cannot create a new payment, bypass the proof check or change the spending key.
 Retries are rate-limited per payment.
 
+## Retaining recipient-locked proofs
+
+Leave `CAS_INBOX_RETAINED_V1` unset for the default behavior above. Set it
+to `yes` on the private inbox only when the wallet can store, recover and
+spend the original P2PK proofs. Retaining the proofs avoids an immediate
+exchange fee. The mint can link the original proofs to a later spend, and
+that spend may incur fees. The sender's Lightning fee is separate.
+
+In this mode, include `"custody":"p2pk-v1"` in **every** signed list and
+export body and every automatic poll and export body. Include the field
+before signing. Challenge and session creation stay unchanged. A request
+without the field returns 403 after authentication. Upgrade the client
+before continuing. An unsupported mode returns 400. Retry and retarget
+actions are unavailable.
+
+An export returns the token and its current unspent value in `sats`. The
+additional `receipt` object binds `operation`, `custody`, `gross_sats` and
+`spent_sats`. Check the operation and require
+`gross_sats = sats + spent_sats`. A fully unspent 2-sat receipt has
+`sats = 2` and `spent_sats = 0`. Spent value is not a fee estimate.
+Any pending input or no remaining unspent value returns 409 with no token.
+Unavailable proof status or inconsistent amounts return 503.
+
+Reopening a session or exporting again can return the same proofs. Deduplicate
+by operation and proof before crediting the wallet, including across relay
+and inbox delivery. Confirm durable wallet storage independently of export.
+Reconcile outstanding exports and back up the wallet before enabling this
+mode. After conversion, recovery must support the new wallet format.
+
 ## Fixed-pilot automatic fallback
 
 Apply migration 0028 before enabling `CAS_INBOX_AUTOMATIC_ENABLED=yes` on
