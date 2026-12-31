@@ -30,9 +30,13 @@ Production rollout requires its own authorization and host evidence.
 ## Build on HOME
 
 Use the pinned Rust toolchain from `rust-toolchain.toml`. Install its
-`x86_64-unknown-linux-musl` target. Place the three pinned amd64 musl packages
-named in `tools/release/musl-wrapper.sh` in a private build directory and
-prepare a relocatable linker. This requires no host package changes.
+`x86_64-unknown-linux-musl` target. Use the Ubuntu 26.10 amd64 packages
+`musl`, `musl-dev` and `musl-tools`, all at `1.2.6-1`. Check the
+[signed archive index](https://archive.ubuntu.com/ubuntu/dists/stonking/InRelease)
+and the corresponding universe binary-amd64 package hashes. Place the three
+files in a private build directory. The wrapper checks the exact SHA-256
+pins before extracting anything. It requires `dpkg-deb` and a native
+`x86_64-linux-gnu-gcc` and installs no system packages.
 
 ```sh
 tools/release/musl-wrapper.sh /path/to/debs /path/to/new-musl-prefix

@@ -10,6 +10,38 @@
 
 For independent installations, start with the [self-hosting guide](self-hosting.md).
 
+### December 31, 2026 dependency refresh
+
+The [fixture update](https://github.com/lightning-goats/cashu-address-server/pull/94),
+[inbox source](https://github.com/lightning-goats/cashu-address-server/pull/93),
+[server refresh](https://github.com/lightning-goats/cashu-address-server/pull/95)
+and [wallet refresh](https://github.com/lightning-goats/cashu-address-server/pull/96)
+landed in that order. The combined wallet and server revision is
+`09169262fe68adab43b276b896c35076bb10b294`. The earlier entries below
+describe tests on their original revisions. Source updates do not change
+the deployed pilot or authorize payments.
+
+- The [protocol fixtures](protocol-tests.md) now use Cashu Wallet 1.0.5,
+  Lightning Goats `31fc04ef0462`, and Nutshell 0.22.1 with the project
+  patches. The Spark SDK substitution is confined to building the disposable
+  fixture. PostgreSQL, TLS, native mint, systemd and stock Android checks
+  passed on the Rust upgrade. Cargo found no additional compatible updates.
+  Nostr constrains faster-hex to versions below 2.2, Axum pins matchit
+  0.8.4 and crypto-common 0.1.7 pins generic-array 0.14.7.
+- The [browser tests](../wallet/README.md#recover-a-pending-operation-across-wallet-versions)
+  exercised both sides of submission for imports, Lightning melts and
+  Cashu sends. Each of the six runs reopened work saved using cashu-ts
+  3.7.2 with 4.15.0. Synthetic tests also exercised encrypted restore,
+  automatic claims, camera input, expiry and same-mint transfers.
+  A separate NIP-61 fixture verifies encrypted history and charges.
+  NDK Wallet still needs its older dependency graph in that fixture.
+- For [static rehearsal builds](rehearsal-release.md), verify the Ubuntu
+  musl packages, compiler and Rust target together. Compare the executable
+  and packaged inventory from the exact revision selected for a release.
+  The previous [dependency audit](dependency-audit.md) is historical.
+
+### Earlier milestones
+
 - [x] Public organization repository, default branch main, Issues enabled and a dedicated sibling checkout. [Deployment record](https://github.com/lightning-goats/cashu-address-server/issues/1)
 - [x] Lightning Goats main pinned to `4c49683ca6365410a7d060e4f54a809577d525c3`. This matches the earlier review. HOME's older dirty checkout was inspected separately. Its HEAD is not a deployment pin.
 - [x] Cashu Wallet v1.0.2 pinned to `46ae1d3b5565de29c23b3e030601566d12a37039`. The stock Android APK in an emulator generated the reusable locked request. CAS enrolled it and issued two same-amount payments while the emulator was stopped. Automatic wallet receipt and balance credit remain open. [Protocol test evidence](protocol-tests.md)

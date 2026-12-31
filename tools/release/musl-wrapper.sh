@@ -9,11 +9,11 @@ mkdir "$root"
 (
     cd "$packages"
     sha256sum --check <<'CHECKSUMS'
-6a254be70caa3515b04e5b1abd048bc158ad6cd58a5c61a907d3deb744104dc1  musl-dev_1.2.5-3build1_amd64.deb
-db41428e8dc59fe0f9f299e5a2f33efa842fe7abf50359e3aedac236b11de49e  musl-tools_1.2.5-3build1_amd64.deb
-ab4117a96375bd25db6be0be00fc1552d1747b7ed2401e96c48171a9e309c5b3  musl_1.2.5-3build1_amd64.deb
+ddda36702c67db44c389433d51df6f2e9b802c4ce548fbb2b6070fb77ac4bd5d  musl-dev_1.2.6-1_amd64.deb
+31a3989eaab498ea59d864ab6aa7475bcdf325c0dcb01c380c5ce9247d52c69c  musl-tools_1.2.6-1_amd64.deb
+0c2ed04d7989a4b6043fd1cf0b0fce05cf1e5aa4b7bcd63f1b28fb72c0fd60de  musl_1.2.6-1_amd64.deb
 CHECKSUMS
-    for package in musl_1.2.5-3build1_amd64.deb musl-dev_1.2.5-3build1_amd64.deb musl-tools_1.2.5-3build1_amd64.deb; do
+    for package in musl{,-dev,-tools}_1.2.6-1_amd64.deb; do
         dpkg-deb -x "$package" "$root"
     done
 )
