@@ -12,7 +12,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cashu_address_server::{relay::valid_relay, request::LockedRequest};
 use futures_util::{SinkExt, StreamExt};
-use nostr::{Alphabet, Event, Filter, Kind, PublicKey, SingleLetterTag, filter::MatchEventOptions};
+use nostr::prelude::{Event, Filter, Kind, PublicKey, SingleLetterTag, filter::MatchEventOptions};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -109,7 +109,7 @@ impl Relay {
     }
 
     fn permitted_filter(&self, filter: &Filter) -> bool {
-        let key = SingleLetterTag::lowercase(Alphabet::P);
+        let key = SingleLetterTag::LOWERCASE_P;
         filter.generic_tags.get(&key).is_some_and(|keys| {
             !keys.is_empty()
                 && keys.len() <= self.recipients.len()
@@ -384,7 +384,9 @@ async fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::{EventBuilder, Keys, Tag, nips::nip59};
+    use nostr::prelude::{
+        EventBuilder, FinalizeEvent, Keys, PrivateDirectMessageBuilder, Tag, nip59,
+    };
     use tokio::io::DuplexStream;
     use tokio_tungstenite::client_async;
 
@@ -435,8 +437,8 @@ mod tests {
         let first = Keys::generate();
         let second = Keys::generate();
         let relay = Arc::new(Relay::new([first.public_key(), second.public_key()].into()));
-        let gift = EventBuilder::private_msg(&signer, first.public_key(), "fixture message", [])
-            .await
+        let gift = PrivateDirectMessageBuilder::new(first.public_key(), "fixture message")
+            .finalize(&signer)
             .unwrap();
         let mut publisher = peer(relay.clone(), 1).await;
         send(&mut publisher, json!(["EVENT", gift])).await;
@@ -454,7 +456,6 @@ mod tests {
         let received: Event = serde_json::from_value(first_delivery[2].clone()).unwrap();
         assert_eq!(
             nip59::extract_rumor(&first, &received)
-                .await
                 .unwrap()
                 .rumor
                 .content,
@@ -494,22 +495,21 @@ mod tests {
         let signer = Keys::generate();
         let recipient = Keys::generate();
         let relay = Arc::new(Relay::new([recipient.public_key()].into()));
-        let unlisted =
-            EventBuilder::private_msg(&signer, Keys::generate().public_key(), "fixture", [])
-                .await
-                .unwrap();
+        let unlisted = PrivateDirectMessageBuilder::new(Keys::generate().public_key(), "fixture")
+            .finalize(&signer)
+            .unwrap();
         let mut client = peer(relay.clone(), 1).await;
         send(&mut client, json!(["EVENT", unlisted])).await;
         assert_eq!(receive(&mut client).await[2], false);
         let plaintext = EventBuilder::new(Kind::GiftWrap, "fixture plaintext")
             .tags([Tag::public_key(recipient.public_key())])
-            .sign_with_keys(&signer)
+            .finalize(&signer)
             .unwrap();
         send(&mut client, json!(["EVENT", plaintext])).await;
         assert_eq!(receive(&mut client).await[2], false);
         assert!(!relay.replay(1));
-        let gift = EventBuilder::private_msg(&signer, recipient.public_key(), "fixture", [])
-            .await
+        let gift = PrivateDirectMessageBuilder::new(recipient.public_key(), "fixture")
+            .finalize(&signer)
             .unwrap();
         send(&mut client, json!(["EVENT", gift])).await;
         assert_eq!(receive(&mut client).await[2], true);

@@ -15,7 +15,7 @@ On a dedicated local PostgreSQL 18 fixture using the pinned predecessor binary a
 TMPDIR=/dev/shm bash tools/postgres/test-direct-cashu-migration.sh /usr/bin "$verified_8d863a_binary"
 ```
 
-For the full signed router test, use the repository's pinned Rust 1.97 toolchain and preloaded Cargo dependencies. The same runner can invoke it with a dedicated disposable SQLx socket and freshly provisioned roles:
+For the full signed router test, use the repository's pinned Rust 1.101.0 toolchain and preloaded Cargo dependencies. The same runner can invoke it with a dedicated disposable SQLx socket and freshly provisioned roles:
 
 ```bash
 TMPDIR=/dev/shm bash tools/postgres/test-direct-cashu-migration.sh /usr/bin "$verified_8d863a_binary" --signed

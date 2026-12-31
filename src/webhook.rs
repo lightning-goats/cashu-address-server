@@ -120,7 +120,7 @@ impl WebhookTransport for PublicHttps {
         if !public_answers(&addresses) {
             return false;
         }
-        post_vetted(request, &addresses, reqwest::Client::builder()).await
+        post_vetted(request, &addresses, crate::http_client::builder()).await
     }
 }
 
@@ -317,11 +317,8 @@ mod tests {
             signature: "fixture-signature".into(),
             body: "{\"version\":1}".into(),
         };
-        let client = || {
-            reqwest::Client::builder()
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
-        };
+        let client =
+            || crate::http_client::private_builder(reqwest::Certificate::from_pem(&ca).unwrap());
         let address = [SocketAddr::from(([127, 0, 0, 1], port))];
         assert!(!public_answers(&address));
         assert!(

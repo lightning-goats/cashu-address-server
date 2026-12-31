@@ -13,7 +13,7 @@ fn transport_bytes() -> [u8; 32] {
     TRANSPORT
         .parse::<secp256k1::XOnlyPublicKey>()
         .unwrap()
-        .serialize()
+        .to_byte_array()
 }
 
 fn parse(request: &str) -> Result<LockedRequest, RequestError> {

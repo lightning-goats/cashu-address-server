@@ -213,7 +213,7 @@ impl Enrollment {
             .consume_account_challenge(SETTINGS_PATH, challenge, header, body, now)
             .await?;
         let generated = generated_name(owner)?;
-        let owner = owner.serialize();
+        let owner = owner.to_byte_array();
         let route: Option<(i64, bool)> = sqlx::query_as(
             "SELECT version, public_request IS NOT NULL FROM wallet_route WHERE owner = $1 AND domain = $2
              ORDER BY version DESC LIMIT 1",
@@ -238,7 +238,7 @@ impl Enrollment {
         };
         let proposed_address = if version == 0 {
             match &self.fixed_free {
-                Some((allowed, name)) if allowed.serialize() == owner => Some(name.clone()),
+                Some((allowed, name)) if allowed.to_byte_array() == owner => Some(name.clone()),
                 Some(_) => None,
                 None => name.clone(),
             }
@@ -307,7 +307,7 @@ impl Enrollment {
         let enrolled: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM wallet_route WHERE owner=$1 AND domain=$2)",
         )
-        .bind(owner.serialize().as_slice())
+        .bind(owner.to_byte_array().as_slice())
         .bind(self.domain())
         .fetch_one(&self.db)
         .await
@@ -366,7 +366,7 @@ impl Enrollment {
         let request = LockedRequest::parse(&form.wallet_request, &self.mint, &self.relays)
             .map_err(|_| EnrollmentError::Request)?;
         let generated = generated_name(owner)?;
-        let owner = owner.serialize();
+        let owner = owner.to_byte_array();
         let domain = self.domain();
         let aad = route_aad(domain, &owner, version, &self.route_key_id);
         let nonce = rand::random::<[u8; 12]>();
@@ -550,7 +550,7 @@ impl Enrollment {
         if &form.alias != fixed_name {
             return Err(EnrollmentError::AddressUnavailable);
         }
-        let owner = owner.serialize();
+        let owner = owner.to_byte_array();
         let domain = self.domain();
         let mut tx = self
             .db
@@ -634,7 +634,7 @@ impl Enrollment {
         )
         .bind(self.domain())
         .bind(name)
-        .bind(owner.serialize().as_slice())
+        .bind(owner.to_byte_array().as_slice())
         .fetch_optional(&self.db)
         .await
         .map_err(|_| EnrollmentError::Storage)?;
@@ -768,7 +768,7 @@ pub(crate) fn authorize(header: &str, url: &str, body: &[u8], now: u64) -> Optio
 fn generated_name(owner: XOnlyPublicKey) -> Result<String, EnrollmentError> {
     bech32::encode::<Bech32>(
         Hrp::parse("npub").map_err(|_| EnrollmentError::Configuration)?,
-        &owner.serialize(),
+        &owner.to_byte_array(),
     )
     .map_err(|_| EnrollmentError::Configuration)
 }

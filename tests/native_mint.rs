@@ -29,9 +29,9 @@ use cashu_address_server::{
     web,
 };
 use lightning_invoice::{Bolt11Invoice, Currency};
-use nostr::{Event, EventBuilder, Keys, Kind, Tag, nips::nip59};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Tag, nip59};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use secp256k1::{SECP256K1, SecretKey, XOnlyPublicKey};
+use secp256k1::{SecretKey, XOnlyPublicKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -328,7 +328,7 @@ fn event(keys: &Keys, kind: Kind, tags: &[&[&str]]) -> Event {
             tags.iter()
                 .map(|tag| Tag::parse(tag.iter().copied()).unwrap()),
         )
-        .sign_with_keys(keys)
+        .finalize(keys)
         .unwrap()
 }
 
@@ -503,7 +503,7 @@ fn wallet_request_at(
     ciborium::into_writer(
         &json!({
             "i": request_id, "u": "sat",
-            "nut10": {"k":"P2PK", "d":spending.public_key(SECP256K1).to_string()},
+            "nut10": {"k":"P2PK", "d":spending.public_key().to_string()},
             "t": [{"t":"nostr", "a":profile, "g":[["n","17"]]}],
         }),
         &mut request,
@@ -598,8 +598,8 @@ fn redeem_export(
     net: u64,
 ) {
     let request = json!({
-        "proofs": proofs, "recipient":hex::encode(recipient.secret_bytes()),
-        "wrong":hex::encode(wrong.secret_bytes()), "net":net,
+        "proofs": proofs, "recipient":hex::encode(recipient.to_secret_bytes()),
+        "wrong":hex::encode(wrong.to_secret_bytes()), "net":net,
     });
     let mut child = Command::new(std::env::var_os("CAS_TEST_PYTHON").unwrap())
         .args([
@@ -787,7 +787,7 @@ async fn native_application_against_disposable_mint() {
     let inbox_path = root.join("inbox.sock");
     let inbox_listener = UnixListener::bind(&inbox_path).unwrap();
     let proof_status = FixtureProofStatus(
-        reqwest::Client::builder()
+        cashu_address_server::http_client::builder()
             .no_proxy()
             .unix_socket(root.join("mint.sock"))
             .timeout(Duration::from_secs(5))
@@ -813,7 +813,7 @@ async fn native_application_against_disposable_mint() {
         tokio::spawn(async move { axum::serve(edge_listener, edge_router).await.unwrap() });
 
     let fixture_client = |address: &str| {
-        reqwest::Client::builder()
+        cashu_address_server::http_client::builder()
             .no_proxy()
             .local_address(address.parse::<std::net::IpAddr>().unwrap())
             .timeout(Duration::from_secs(10))
@@ -828,8 +828,8 @@ async fn native_application_against_disposable_mint() {
     let owners = [Keys::generate(), Keys::generate()];
     let transports = [Keys::generate(), Keys::generate()];
     let spending = [
-        SecretKey::from_byte_array([31; 32]).unwrap(),
-        SecretKey::from_byte_array([32; 32]).unwrap(),
+        SecretKey::from_secret_bytes([31; 32]).unwrap(),
+        SecretKey::from_secret_bytes([32; 32]).unwrap(),
     ];
     let ids = ["reusable-a", "reusable-b"];
     let mut names = Vec::new();
@@ -1013,7 +1013,7 @@ async fn native_application_against_disposable_mint() {
     let disconnect = root.join("mint-disconnected");
     fs::write(&disconnect, "").unwrap();
     let replacement_transport = Keys::generate();
-    let replacement_spending = SecretKey::from_byte_array([33; 32]).unwrap();
+    let replacement_spending = SecretKey::from_secret_bytes([33; 32]).unwrap();
     let rotated_name = set_wallet_route(
         &client,
         &edge,
@@ -1377,9 +1377,7 @@ async fn native_application_against_disposable_mint() {
     assert!(new_relay.observe_one(&proof_status).await.unwrap());
     assert!(new_relay.run_one().await.unwrap());
     let first_b_gift = recovered_first.received.lock().unwrap()[0].clone();
-    let first_b_proof = nip59::extract_rumor(&transports[1], &first_b_gift)
-        .await
-        .unwrap();
+    let first_b_proof = nip59::extract_rumor(&transports[1], &first_b_gift).unwrap();
     let first_b_payload: Value = serde_json::from_str(&first_b_proof.rumor.content).unwrap();
     assert_eq!(first_b_payload["proofs"], json!(full_proofs));
     assert!(!routes.claimant.issue_one().await.unwrap());
@@ -1571,7 +1569,6 @@ async fn native_application_against_disposable_mint() {
         .find(|gift| gift.id.as_bytes().as_slice() == original_gift_id)
         .unwrap();
     let original_wallet_payload = nip59::extract_rumor(&transports[0], original_gift)
-        .await
         .unwrap()
         .rumor
         .content;
@@ -1686,7 +1683,6 @@ async fn native_application_against_disposable_mint() {
     assert_eq!(fresh_events.len(), 2);
     assert_ne!(fresh_events[0].id, original_gift.id);
     let recovered_payload = nip59::extract_rumor(&transports[0], &fresh_events[0])
-        .await
         .unwrap()
         .rumor
         .content;
@@ -1739,7 +1735,6 @@ async fn native_application_against_disposable_mint() {
     let refreshed = delivered.received.lock().unwrap().last().unwrap().clone();
     assert!(received_ids.insert(refreshed.id));
     let refreshed_payload = nip59::extract_rumor(&transports[0], &refreshed)
-        .await
         .unwrap()
         .rumor
         .content;
@@ -1757,13 +1752,9 @@ async fn native_application_against_disposable_mint() {
     let mut counts = [0, 0];
     let mut proofs_for_redemption = Vec::new();
     for gift in gifts {
-        assert!(
-            nip59::extract_rumor(&replacement_transport, &gift)
-                .await
-                .is_err()
-        );
-        let a = nip59::extract_rumor(&transports[0], &gift).await;
-        let b = nip59::extract_rumor(&transports[1], &gift).await;
+        assert!(nip59::extract_rumor(&replacement_transport, &gift).is_err());
+        let a = nip59::extract_rumor(&transports[0], &gift);
+        let b = nip59::extract_rumor(&transports[1], &gift);
         let (recipient, opened) = match (a, b) {
             (Ok(rumor), Err(_)) => (0, rumor),
             (Err(_), Ok(rumor)) => (1, rumor),
@@ -1779,11 +1770,11 @@ async fn native_application_against_disposable_mint() {
             continue;
         }
         let wrong = [
-            hex::encode(spending[1].secret_bytes()),
-            hex::encode(replacement_spending.secret_bytes()),
+            hex::encode(spending[1].to_secret_bytes()),
+            hex::encode(replacement_spending.to_secret_bytes()),
         ];
         let mut payment = json!({"payload":opened.rumor.content,
-            "recipient":hex::encode(spending[recipient].secret_bytes()),
+            "recipient":hex::encode(spending[recipient].to_secret_bytes()),
             "wrong":wrong});
         if gift.id == refreshed_id {
             payment["replayed_payload"] = json!(original_wallet_payload);
@@ -1803,11 +1794,7 @@ async fn native_application_against_disposable_mint() {
     let recovered_transport = Keys::generate();
     let existing_gifts = delivered.received.lock().unwrap().clone();
     for gift in existing_gifts {
-        assert!(
-            nip59::extract_rumor(&recovered_transport, &gift)
-                .await
-                .is_err()
-        );
+        assert!(nip59::extract_rumor(&recovered_transport, &gift).is_err());
     }
     let retarget_client = fixture_client("127.0.0.7");
     sqlx::query(
@@ -1846,14 +1833,8 @@ async fn native_application_against_disposable_mint() {
     assert!(!delivery.run_one().await.unwrap());
     let recovered = delivered.received.lock().unwrap().last().unwrap().clone();
     assert!(received_ids.insert(recovered.id));
-    assert!(
-        nip59::extract_rumor(&transports[1], &recovered)
-            .await
-            .is_err()
-    );
-    let gift = nip59::extract_rumor(&recovered_transport, &recovered)
-        .await
-        .unwrap();
+    assert!(nip59::extract_rumor(&transports[1], &recovered).is_err());
+    let gift = nip59::extract_rumor(&recovered_transport, &recovered).unwrap();
     assert_eq!(gift.sender, delivery_signer.public_key());
     let payload: Value = serde_json::from_str(&gift.rumor.content).unwrap();
     assert_eq!(payload["id"], ids[1]);

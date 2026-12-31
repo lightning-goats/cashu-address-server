@@ -31,8 +31,7 @@ use cashu_address_server::{
 };
 use futures_util::stream::{self, StreamExt};
 use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
-use nostr::JsonUtil;
-use secp256k1::{Keypair, PublicKey, SECP256K1, Scalar, SecretKey};
+use secp256k1::{Keypair, PublicKey, Scalar, SecretKey};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,7 +56,7 @@ impl FixtureMint {
         Self {
             invoices: Mutex::new(HashMap::new()),
             lightning_key: bitcoin_secp::SecretKey::from_slice(&[33; 32]).unwrap(),
-            ecash_key: SecretKey::from_byte_array([44; 32]).unwrap(),
+            ecash_key: SecretKey::from_secret_bytes([44; 32]).unwrap(),
         }
     }
 
@@ -72,7 +71,7 @@ impl FixtureMint {
 
 impl Mint for FixtureMint {
     async fn keyset(&self, _: Option<&str>) -> Result<Keyset, ProviderError> {
-        let key = self.ecash_key.public_key(SECP256K1);
+        let key = self.ecash_key.public_key();
         Ok(Keyset {
             id: "009aa77b12345678".to_owned(),
             input_fee_ppk: 100,
@@ -153,19 +152,19 @@ impl Mint for FixtureMint {
 
 fn synthetic_promise(out: &BlindedOutput, key: SecretKey) -> BlindSignature {
     let blinded: PublicKey = out.blinded.parse().unwrap();
-    let signed = blinded.mul_tweak(SECP256K1, &Scalar::from(key)).unwrap();
+    let signed = blinded.mul_tweak(&Scalar::from(key)).unwrap();
     let nonce = loop {
-        if let Ok(key) = SecretKey::from_byte_array(rand::random()) {
+        if let Ok(key) = SecretKey::from_secret_bytes(rand::random()) {
             break key;
         }
     };
-    let r1 = nonce.public_key(SECP256K1);
-    let r2 = blinded.mul_tweak(SECP256K1, &Scalar::from(nonce)).unwrap();
+    let r1 = nonce.public_key();
+    let r2 = blinded.mul_tweak(&Scalar::from(nonce)).unwrap();
     let mut hash = Sha256::new();
-    for point in [r1, r2, key.public_key(SECP256K1), signed] {
+    for point in [r1, r2, key.public_key(), signed] {
         hash.update(hex::encode(point.serialize_uncompressed()).as_bytes());
     }
-    let e = SecretKey::from_byte_array(hash.finalize().into()).unwrap();
+    let e = SecretKey::from_secret_bytes(hash.finalize().into()).unwrap();
     let s = nonce
         .add_tweak(&Scalar::from(key.mul_tweak(&Scalar::from(e)).unwrap()))
         .unwrap();
@@ -224,7 +223,7 @@ struct FixtureRelay {
 }
 
 impl RelaySink for FixtureRelay {
-    async fn publish(&self, _: &Url, event: &nostr::Event) -> bool {
+    async fn publish(&self, _: &Url, event: &nostr::prelude::Event) -> bool {
         self.frames.fetch_add(1, Ordering::Relaxed);
         self.bytes
             .fetch_add(event.as_json().len() as u64, Ordering::Relaxed);
@@ -317,8 +316,8 @@ async fn load(
 async fn enroll(service: &Enrollment, count: u8) -> Vec<String> {
     let mut addresses = Vec::new();
     for index in 1..=count {
-        let key = SecretKey::from_byte_array([index; 32]).unwrap();
-        let signer = Keypair::from_secret_key(SECP256K1, &key);
+        let key = SecretKey::from_secret_bytes([index; 32]).unwrap();
+        let signer = Keypair::from_secret_key(&key);
         let owner = signer.x_only_public_key().0.to_string();
         let url = service.start_challenge().await.unwrap();
         let nonce = url
@@ -337,7 +336,7 @@ async fn enroll(service: &Enrollment, count: u8) -> Vec<String> {
         let time = clock();
         let canonical = serde_json::to_vec(&(0, &owner, time, 27235, &tags, "")).unwrap();
         let digest: [u8; 32] = Sha256::digest(canonical).into();
-        let signature = SECP256K1.sign_schnorr_no_aux_rand(&digest, &signer);
+        let signature = secp256k1::schnorr::sign_no_aux_rand(&digest, &signer);
         let signed = serde_json::to_vec(&json!({
             "id": hex::encode(digest), "pubkey": owner, "created_at": time, "kind": 27235,
             "tags": tags, "content": "", "sig": signature.to_string(),
@@ -467,7 +466,7 @@ async fn run(db: PgPool) {
         db.clone(),
         "capacity.example.com".to_owned(),
         PublicationKey::new(PublicationKind::Delivery, &handoff).unwrap(),
-        nostr::Keys::generate(),
+        nostr::prelude::Keys::generate(),
         relays,
         relay.clone(),
     )

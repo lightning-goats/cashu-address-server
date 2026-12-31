@@ -57,11 +57,8 @@ impl PrivateHttp {
             Certificate::from_pem(trust_anchor_pem).map_err(|_| ProviderError::Configuration)?;
         let identity =
             Identity::from_pem(identity_pem).map_err(|_| ProviderError::Configuration)?;
-        let client = Client::builder()
-            .use_rustls_tls()
+        let client = crate::http_client::private_builder(root)
             .https_only(true)
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(root)
             .identity(identity)
             .no_proxy()
             .redirect(Policy::none())

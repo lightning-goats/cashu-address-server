@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use nostr::{Event, JsonUtil};
+use nostr::prelude::Event;
 use serde_json::Value;
 use tokio::net::{TcpStream, lookup_host};
 use tokio_tungstenite::{

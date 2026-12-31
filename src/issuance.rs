@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use secp256k1::{Keypair, PublicKey, SECP256K1, Scalar, SecretKey, schnorr::Signature};
+use secp256k1::{Keypair, PublicKey, Scalar, SecretKey, schnorr::Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -162,14 +162,18 @@ impl ClaimPlan {
     }
 
     pub fn claim_pubkey(&self) -> Result<PublicKey, IssuanceError> {
-        Ok(secret_key(&self.claim_key)?.public_key(SECP256K1))
+        Ok(secret_key(&self.claim_key)?.public_key())
     }
 
     /// NUT-20 signs the quote identifier and the ordered amount/point tuples.
     pub fn sign_quote(&self, quote: &str) -> Result<Signature, IssuanceError> {
         let digest = self.quote_digest(quote)?;
-        let pair = Keypair::from_secret_key(SECP256K1, &secret_key(&self.claim_key)?);
-        Ok(SECP256K1.sign_schnorr_with_aux_rand(&digest, &pair, &rand::random()))
+        let pair = Keypair::from_secret_key(&secret_key(&self.claim_key)?);
+        Ok(secp256k1::schnorr::sign_with_aux_rand(
+            &digest,
+            &pair,
+            &rand::random(),
+        ))
     }
 
     pub fn quote_digest(&self, quote: &str) -> Result<[u8; 32], IssuanceError> {
@@ -273,7 +277,7 @@ fn valid_keyset_id(id: &str) -> bool {
 
 fn random_secret() -> SecretKey {
     loop {
-        if let Ok(key) = SecretKey::from_byte_array(rand::random()) {
+        if let Ok(key) = SecretKey::from_secret_bytes(rand::random()) {
             return key;
         }
     }
@@ -298,18 +302,18 @@ fn hash_field(hash: &mut Sha256, data: &[u8]) {
 
 fn multiply(point: PublicKey, scalar: SecretKey) -> Result<PublicKey, IssuanceError> {
     point
-        .mul_tweak(SECP256K1, &Scalar::from(scalar))
+        .mul_tweak(&Scalar::from(scalar))
         .map_err(|_| IssuanceError::Crypto)
 }
 
 fn subtract(left: PublicKey, right: PublicKey) -> Result<PublicKey, IssuanceError> {
-    left.combine(&right.negate(SECP256K1))
+    left.combine(&right.negate())
         .map_err(|_| IssuanceError::Crypto)
 }
 
 fn blind_point(secret: &str, blind: SecretKey) -> Result<PublicKey, IssuanceError> {
     proof_point(secret)?
-        .combine(&blind.public_key(SECP256K1))
+        .combine(&blind.public_key())
         .map_err(|_| IssuanceError::Crypto)
 }
 
@@ -340,14 +344,14 @@ fn verify_dleq(
 ) -> Result<(), IssuanceError> {
     let e = secret_key(&dleq.e)?;
     let s = secret_key(&dleq.s)?;
-    let r1 = subtract(s.public_key(SECP256K1), multiply(*key, e)?)?;
+    let r1 = subtract(s.public_key(), multiply(*key, e)?)?;
     let r2 = subtract(multiply(*blinded, s)?, multiply(*signed, e)?)?;
     let mut hasher = Sha256::new();
     for point in [&r1, &r2, key, signed] {
         hasher.update(hex::encode(point.serialize_uncompressed()).as_bytes());
     }
     let challenge: [u8; 32] = hasher.finalize().into();
-    if challenge != e.secret_bytes() {
+    if challenge != e.to_secret_bytes() {
         return Err(IssuanceError::Crypto);
     }
     Ok(())

@@ -131,7 +131,7 @@ pub(crate) async fn apply(
     action: Action,
     now: u64,
 ) -> Result<Preference, Error> {
-    let owner_bytes = owner.serialize();
+    let owner_bytes = owner.to_byte_array();
     match action {
         Action::Read => {
             let row = sqlx::query_as::<_, (i64, Option<Json<serde_json::Value>>)>(

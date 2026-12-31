@@ -30,7 +30,7 @@ impl Doh {
         {
             return Err(OrganizationError::Configuration);
         }
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::builder()
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

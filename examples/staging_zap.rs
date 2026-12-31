@@ -9,7 +9,7 @@ use bitcoin::hashes::Hash;
 use cashu_address_server::relay::valid_relay;
 use futures_util::{SinkExt, StreamExt};
 use lightning_invoice::{Bolt11Invoice, Bolt11InvoiceDescriptionRef};
-use nostr::{Event, Kind, PublicKey};
+use nostr::prelude::{Event, Kind, PublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -258,7 +258,7 @@ mod tests {
     use super::*;
     use bitcoin::{hashes::sha256, secp256k1 as invoice_secp};
     use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
-    use nostr::{EventBuilder, Keys, Tag};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     fn payment() -> (Expected, Keys, Event) {
@@ -270,7 +270,7 @@ mod tests {
                 Tag::parse(["amount", "15000"]).unwrap(),
                 Tag::parse(["relays", "wss://relay.example.com/"]).unwrap(),
             ])
-            .sign_with_keys(&Keys::generate())
+            .finalize(&Keys::generate())
             .unwrap();
         let request_json = serde_json::to_string_pretty(&request).unwrap();
         let secret = invoice_secp::SecretKey::from_slice(&[42; 32]).unwrap();
@@ -303,7 +303,7 @@ mod tests {
                 Tag::parse(["P", &request.pubkey.to_hex()]).unwrap(),
                 Tag::parse(["preimage", preimage]).unwrap(),
             ])
-            .sign_with_keys(signer)
+            .finalize(signer)
             .unwrap()
     }
 

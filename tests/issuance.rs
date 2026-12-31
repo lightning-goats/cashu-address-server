@@ -1,16 +1,12 @@
 use std::collections::BTreeMap;
 
 use cashu_address_server::issuance::{ClaimPlan, IssuanceError, Keyset};
-use secp256k1::{SECP256K1, SecretKey};
+use secp256k1::SecretKey;
 
 #[test]
 fn denomination_boundaries_fee_and_retry_material() {
-    let wallet = SecretKey::from_byte_array([3; 32])
-        .unwrap()
-        .public_key(SECP256K1);
-    let mint_key = SecretKey::from_byte_array([4; 32])
-        .unwrap()
-        .public_key(SECP256K1);
+    let wallet = SecretKey::from_secret_bytes([3; 32]).unwrap().public_key();
+    let mint_key = SecretKey::from_secret_bytes([4; 32]).unwrap().public_key();
     let mut keys = Keyset {
         id: "009aa77b12345678".into(),
         denominations: BTreeMap::from([(1, mint_key), (2, mint_key), (4, mint_key), (8, mint_key)]),

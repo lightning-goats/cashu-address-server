@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cashu_address_server::enrollment::{Enrollment, EnrollmentError};
-use secp256k1::{Keypair, SECP256K1, SecretKey};
+use secp256k1::{Keypair, SecretKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -21,8 +21,8 @@ fn now() -> u64 {
 }
 
 fn signer(seed: u8) -> Keypair {
-    let secret = SecretKey::from_byte_array([seed; 32]).unwrap();
-    Keypair::from_secret_key(SECP256K1, &secret)
+    let secret = SecretKey::from_secret_bytes([seed; 32]).unwrap();
+    Keypair::from_secret_key(&secret)
 }
 
 fn authorization(
@@ -44,7 +44,7 @@ fn authorization(
     }
     let digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&(0, &owner, time, 27235, &tags, "")).unwrap()).into();
-    let signature = SECP256K1.sign_schnorr_no_aux_rand(&digest, key);
+    let signature = secp256k1::schnorr::sign_no_aux_rand(&digest, key);
     let event = json!({
         "id": hex::encode(digest), "pubkey": owner, "created_at": time,
         "kind": 27235, "tags": tags, "content": "", "sig": signature.to_string(),
@@ -91,7 +91,7 @@ async fn native_membership_checkout() {
 
     let socket = PathBuf::from(std::env::var_os("CAS_TEST_SYSTEMD_EDGE").unwrap());
     let fixture = PathBuf::from(std::env::var_os("CAS_TEST_SYSTEMD_MERCHANT").unwrap());
-    let client = reqwest::Client::builder()
+    let client = cashu_address_server::http_client::builder()
         .unix_socket(socket)
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -376,11 +376,12 @@ async fn fixed_free_enrollment_requires_configured_signer_and_allocates_once(poo
     .await
     .unwrap();
     assert_eq!(rows, vec![("sat".into(), "free".into(), owner)]);
-    for table in ["account", "address", "wallet_route"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    for (table, sql) in [
+        ("account", "SELECT count(*) FROM account"),
+        ("address", "SELECT count(*) FROM address"),
+        ("wallet_route", "SELECT count(*) FROM wallet_route"),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1, "{table}");
     }
 
@@ -608,7 +609,7 @@ async fn reserved_name_does_not_get_assigned(pool: PgPool) {
     let key = signer(19);
     let generated = bech32::encode::<bech32::Bech32>(
         bech32::Hrp::parse("npub").unwrap(),
-        &key.x_only_public_key().0.serialize(),
+        &key.x_only_public_key().0.to_byte_array(),
     )
     .unwrap();
     sqlx::query("INSERT INTO address (domain, name, kind) VALUES ($1, $2, 'reserved')")
@@ -753,7 +754,7 @@ async fn http_accepts_the_signed_body_on_the_canonical_post_url(pool: PgPool) {
          WHERE a.name || '@' || a.domain = $1 AND a.owner = $2",
     )
     .bind(address)
-    .bind(owner.x_only_public_key().0.serialize().as_slice())
+    .bind(owner.x_only_public_key().0.to_byte_array().as_slice())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -830,7 +831,7 @@ async fn profile_publication_edge_forwards_only_an_owned_signed_update(pool: PgP
         )
         .into();
         json!({"kind":0,"pubkey":author,"id":hex::encode(digest),"created_at":timestamp,"tags":tags,"content":content,
-            "sig":SECP256K1.sign_schnorr_no_aux_rand(&digest, signer).to_string()}).to_string()
+            "sig":secp256k1::schnorr::sign_no_aux_rand(&digest, signer).to_string()}).to_string()
     };
     let update = |signer: &Keypair, name: &str| {
         let content = json!({"lud16":address,"name":name}).to_string();
@@ -899,7 +900,7 @@ async fn nutzap_disclosure_requires_the_enrolled_author_and_fresh_consent(pool: 
             Sha256::digest(serde_json::to_vec(&(0, &author, timestamp, 10019, &tags, "")).unwrap())
                 .into();
         json!({"kind": 10019, "pubkey": author, "created_at": timestamp, "tags": tags,
-               "content": "", "id": hex::encode(digest), "sig": SECP256K1.sign_schnorr_no_aux_rand(&digest, signer).to_string()}).to_string()
+               "content": "", "id": hex::encode(digest), "sig": secp256k1::schnorr::sign_no_aux_rand(&digest, signer).to_string()}).to_string()
     };
     let json_body = |response: axum::response::Response| async move {
         serde_json::from_slice::<serde_json::Value>(
@@ -1257,7 +1258,7 @@ async fn payment_journal_freezes_route_and_enqueues_paid_jobs_once(pool: PgPool)
     let recovered = store.load_leased_payment(&next).await.unwrap();
     let promises = fixture_promises(
         recovered.claim_plan().unwrap(),
-        SecretKey::from_byte_array([25; 32]).unwrap(),
+        SecretKey::from_secret_bytes([25; 32]).unwrap(),
     );
     assert_eq!(
         store.complete_issuance(&lease, &keyset, &promises).await,
@@ -1327,24 +1328,24 @@ fn fixture_sign_blinds<'a>(
     use cashu_address_server::issuance::{BlindDleq, BlindSignature};
     use secp256k1::{PublicKey, Scalar};
 
-    let mint_pub = mint.public_key(SECP256K1);
+    let mint_pub = mint.public_key();
     outputs
         .into_iter()
         .map(|output| {
             let blinded: PublicKey = output.blinded.parse().unwrap();
-            let signed = blinded.mul_tweak(SECP256K1, &Scalar::from(mint)).unwrap();
+            let signed = blinded.mul_tweak(&Scalar::from(mint)).unwrap();
             let nonce = loop {
-                if let Ok(nonce) = SecretKey::from_byte_array(rand::random()) {
+                if let Ok(nonce) = SecretKey::from_secret_bytes(rand::random()) {
                     break nonce;
                 }
             };
-            let r1 = nonce.public_key(SECP256K1);
-            let r2 = blinded.mul_tweak(SECP256K1, &Scalar::from(nonce)).unwrap();
+            let r1 = nonce.public_key();
+            let r2 = blinded.mul_tweak(&Scalar::from(nonce)).unwrap();
             let mut challenge = Sha256::new();
             for point in [r1, r2, mint_pub, signed] {
                 challenge.update(hex::encode(point.serialize_uncompressed()).as_bytes());
             }
-            let e = SecretKey::from_byte_array(challenge.finalize().into()).unwrap();
+            let e = SecretKey::from_secret_bytes(challenge.finalize().into()).unwrap();
             let mint_times_e = mint.mul_tweak(&Scalar::from(e)).unwrap();
             let s = nonce.add_tweak(&Scalar::from(mint_times_e)).unwrap();
             BlindSignature {
@@ -1494,28 +1495,28 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
 
     #[derive(Default)]
     struct RelayState {
-        attempts: Vec<nostr::Event>,
-        retained: BTreeMap<nostr::EventId, nostr::Event>,
+        attempts: Vec<nostr::prelude::Event>,
+        retained: BTreeMap<nostr::prelude::EventId, nostr::prelude::Event>,
     }
 
     impl Relay {
-        fn attempts(&self) -> Vec<nostr::Event> {
+        fn attempts(&self) -> Vec<nostr::prelude::Event> {
             self.0.lock().unwrap().attempts.clone()
         }
 
-        fn evict(&self, id: nostr::EventId) {
+        fn evict(&self, id: nostr::prelude::EventId) {
             assert!(self.0.lock().unwrap().retained.remove(&id).is_some());
         }
 
-        fn inbox(&self, receiver: nostr::PublicKey) -> Vec<nostr::Event> {
+        fn inbox(&self, receiver: nostr::prelude::PublicKey) -> Vec<nostr::prelude::Event> {
             self.0
                 .lock()
                 .unwrap()
                 .retained
                 .values()
                 .filter(|event| {
-                    event.kind == nostr::Kind::GiftWrap
-                        && event.tags.public_keys().any(|key| *key == receiver)
+                    event.kind == nostr::prelude::Kind::GiftWrap
+                        && event.tags.public_keys().any(|key| key == receiver)
                 })
                 .cloned()
                 .collect()
@@ -1523,7 +1524,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     }
 
     impl RelaySink for Relay {
-        async fn publish(&self, _relay: &Url, event: &nostr::Event) -> bool {
+        async fn publish(&self, _relay: &Url, event: &nostr::prelude::Event) -> bool {
             let mut seen = self.0.lock().unwrap();
             seen.attempts.push(event.clone());
             if seen.attempts.len() == 1 {
@@ -1576,7 +1577,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
             Ok(Keyset {
                 id: "009aa77b12345678".into(),
                 denominations: BTreeMap::from_iter(
-                    [1, 2, 4, 8].map(|n| (n, self.mint.public_key(SECP256K1))),
+                    [1, 2, 4, 8].map(|n| (n, self.mint.public_key())),
                 ),
                 input_fee_ppk: 100,
             })
@@ -1692,8 +1693,8 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         fixture.step("checkpoint").await;
     }
     let time = now();
-    let delivery_signer = nostr::Keys::generate();
-    let receipt_signer = nostr::Keys::generate();
+    let delivery_signer = nostr::prelude::Keys::generate();
+    let receipt_signer = nostr::prelude::Keys::generate();
     let receipt_key = receipt_signer.public_key().to_hex().parse().unwrap();
     let delivery_handoff = [40; 32];
     let receipt_handoff = [41; 32];
@@ -1716,7 +1717,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     let mint = MintFixture {
         seen: seen.clone(),
         signer: bitcoin_secp::SecretKey::from_slice(&[3; 32]).unwrap(),
-        mint: SecretKey::from_byte_array([24; 32]).unwrap(),
+        mint: SecretKey::from_secret_bytes([24; 32]).unwrap(),
         time,
         hash: sha256::Hash::hash(b"synthetic claimant"),
     };
@@ -1766,7 +1767,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
         serde_json::to_vec(&(0, &payer_key, time, 9734, &tags, "test + zap")).unwrap(),
     )
     .into();
-    let signature = SECP256K1.sign_schnorr_no_aux_rand(&zap_id, &payer);
+    let signature = secp256k1::schnorr::sign_no_aux_rand(&zap_id, &payer);
     let exact = serde_json::to_string_pretty(&json!({
         "pubkey": payer_key, "kind": 9734, "created_at": time, "tags": tags,
         "content": "test + zap", "sig": signature.to_string(), "id": hex::encode(zap_id),
@@ -1936,19 +1937,16 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     assert_eq!(private_events[0], private_events[1]);
     assert_eq!(receipt_events[0], receipt_events[1]);
     let wrap = &private_events[0];
-    assert_eq!(wrap.kind, nostr::Kind::GiftWrap);
+    assert_eq!(wrap.kind, nostr::prelude::Kind::GiftWrap);
     wrap.verify().unwrap();
-    let wallet_transport = nostr::Keys::parse(&format!("{:064x}", 2)).unwrap();
-    assert!(
-        nostr::nips::nip59::extract_rumor(&receipt_signer, wrap)
-            .await
-            .is_err()
-    );
-    let opened = nostr::nips::nip59::extract_rumor(&wallet_transport, wrap)
-        .await
-        .unwrap();
+    let wallet_transport = nostr::prelude::Keys::parse(&format!("{:064x}", 2)).unwrap();
+    assert!(nostr::nips::nip59::extract_rumor(&receipt_signer, wrap).is_err());
+    let opened = nostr::nips::nip59::extract_rumor(&wallet_transport, wrap).unwrap();
     assert_eq!(opened.sender, delivery_signer.public_key());
-    assert_eq!(opened.rumor.kind, nostr::Kind::PrivateDirectMessage);
+    assert_eq!(
+        opened.rumor.kind,
+        nostr::prelude::Kind::PrivateDirectMessage
+    );
     let decoded: serde_json::Value = serde_json::from_str(&opened.rumor.content).unwrap();
     assert_eq!(decoded["id"], "synthetic-wallet");
     assert_eq!(decoded["unit"], "sat");
@@ -1963,7 +1961,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
 
     let receipt = &receipt_events[0];
     receipt.verify().unwrap();
-    assert_eq!(receipt.kind, nostr::Kind::ZapReceipt);
+    assert_eq!(receipt.kind, nostr::prelude::Kind::ZapReceipt);
     assert_eq!(receipt.pubkey, receipt_signer.public_key());
     let details = serde_json::to_value(receipt).unwrap();
     for (name, expected) in [
@@ -2021,7 +2019,6 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     let refreshed = recovered_inbox.into_iter().next().unwrap();
     assert_ne!(refreshed.id, wrap.id);
     let rumor = nostr::nips::nip59::extract_rumor(&wallet_transport, &refreshed)
-        .await
         .unwrap()
         .rumor;
     let refreshed: serde_json::Value = serde_json::from_str(&rumor.content).unwrap();
@@ -2115,7 +2112,7 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     assert!(foreign.get("token").is_none());
 
     sqlx::query("UPDATE account SET suspended_at = clock_timestamp() WHERE pubkey = $1")
-        .bind(payee.serialize().as_slice())
+        .bind(payee.to_byte_array().as_slice())
         .execute(&pool)
         .await
         .unwrap();
@@ -2149,7 +2146,8 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     assert_eq!(limited["refresh_scheduled"], false);
 
     let receiver = signer(31);
-    let receiving_wallet = nostr::Keys::parse(&hex::encode(receiver.secret_bytes())).unwrap();
+    let receiving_wallet =
+        nostr::prelude::Keys::parse(&hex::encode(receiver.to_secret_bytes())).unwrap();
     let replacement_request = |spending_key: &str| {
         use nostr::nips::nip19::{Nip19Profile, ToBech32};
         let profile = Nip19Profile::new(
@@ -2235,14 +2233,8 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     assert!(delivery.run_one().await.unwrap());
     let retargeted = delivered.inbox(receiving_wallet.public_key());
     assert_eq!(retargeted.len(), 1);
-    assert!(
-        nostr::nips::nip59::extract_rumor(&wallet_transport, &retargeted[0])
-            .await
-            .is_err()
-    );
-    let updated = nostr::nips::nip59::extract_rumor(&receiving_wallet, &retargeted[0])
-        .await
-        .unwrap();
+    assert!(nostr::nips::nip59::extract_rumor(&wallet_transport, &retargeted[0]).is_err());
+    let updated = nostr::nips::nip59::extract_rumor(&receiving_wallet, &retargeted[0]).unwrap();
     let updated: serde_json::Value = serde_json::from_str(&updated.rumor.content).unwrap();
     assert_eq!(updated, refreshed);
     inbox_server.abort();
@@ -2383,9 +2375,8 @@ async fn recovery_scenario(pool: PgPool, physical: Option<PhysicalRecovery>) {
     assert!(restored_delivery.observe_one(&snapshot).await.unwrap());
     assert!(restored_delivery.run_one().await.unwrap());
     let recovered_event = restored_relay.attempts()[0].clone();
-    let recovered_message = nostr::nips::nip59::extract_rumor(&wallet_transport, &recovered_event)
-        .await
-        .unwrap();
+    let recovered_message =
+        nostr::nips::nip59::extract_rumor(&wallet_transport, &recovered_event).unwrap();
     let recovered_payload: serde_json::Value =
         serde_json::from_str(&recovered_message.rumor.content).unwrap();
     assert_eq!(recovered_payload["id"], decoded["id"]);
@@ -2578,7 +2569,7 @@ async fn merchant_checkout_keeps_extended_terms_and_names_separate(pool: PgPool)
         key: btc_secp::SecretKey::from_slice(&[34; 32]).unwrap(),
         status: Arc::new(Mutex::new(HashMap::new())),
     };
-    let owner = account.x_only_public_key().0.serialize();
+    let owner = account.x_only_public_key().0.to_byte_array();
     let invoice_key = PublicKey::from_slice(
         &provider
             .key
@@ -3275,7 +3266,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
     sqlx::query(
         "INSERT INTO membership_term (owner,domain,plan,active_until,grace_until,alias_limit)
          VALUES ($1,'addresses.example.com','organization',now()+interval '1 day',now()+interval '2 days',1)",
-    ).bind(owner.x_only_public_key().0.serialize().as_slice()).execute(&pool).await.unwrap();
+    ).bind(owner.x_only_public_key().0.to_byte_array().as_slice()).execute(&pool).await.unwrap();
     let (code, dns_proof) = call(owner, "begin", json!({"domain": DOMAIN})).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(dns_proof["name"], "_cas.campaign.example.net.");
@@ -3446,9 +3437,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
         store.recipient("bob").await.unwrap(),
         second.x_only_public_key().0
     );
-    let denomination = SecretKey::from_byte_array([20; 32])
-        .unwrap()
-        .public_key(SECP256K1);
+    let denomination = SecretKey::from_secret_bytes([20; 32]).unwrap().public_key();
     let keys = Keyset {
         id: "009aa77b12345678".into(),
         denominations: BTreeMap::from([(1, denomination)]),
@@ -3745,7 +3734,7 @@ async fn organization_dns_and_recipients_bound_custom_domain_payments(pool: PgPo
             .unwrap();
     assert_eq!(
         retained,
-        (recipient.x_only_public_key().0.serialize().to_vec(), 1)
+        (recipient.x_only_public_key().0.to_byte_array().to_vec(), 1)
     );
     let audit: Vec<String> = sqlx::query_scalar(
         "SELECT action FROM organization_audit WHERE domain=$1 ORDER BY recorded_at",

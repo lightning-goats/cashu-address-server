@@ -252,7 +252,7 @@ async fn authenticate<M: Merchant>(
     let target = signed_target(service, action, encoded)?;
     let owner = crate::enrollment::authorize(credential, target.as_str(), body, now)
         .ok_or(MemberError::Authorization)?
-        .serialize();
+        .to_byte_array();
     let updated = sqlx::query(
         "UPDATE enrollment_challenge SET consumed_at = clock_timestamp()
          WHERE digest = $1 AND domain = $2 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
@@ -398,7 +398,7 @@ pub(crate) fn unix_client(socket: &Path) -> Result<reqwest::Client, &'static str
     if !socket.is_absolute() {
         return Err("invalid account socket path");
     }
-    reqwest::Client::builder()
+    crate::http_client::builder()
         .unix_socket(socket)
         .no_proxy()
         .retry(reqwest::retry::never())

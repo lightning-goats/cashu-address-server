@@ -41,7 +41,7 @@ pub async fn role_pool(admin: &PgPool, role: &str) -> PgPool {
         .unwrap()
 }
 
-pub async fn assert_denied(pool: &PgPool, query: &str) {
+pub async fn assert_denied(pool: &PgPool, query: &'static str) {
     let blocked = sqlx::query(query).fetch_optional(pool).await.unwrap_err();
     assert_eq!(
         blocked.as_database_error().unwrap().code().as_deref(),
