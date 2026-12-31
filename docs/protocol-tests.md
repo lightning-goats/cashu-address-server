@@ -4,9 +4,9 @@
 
 | Check | Result |
 | --- | --- |
-| Stock Android builder on JVM | Kotlin 2.2.21 compiles the tracked builder and Bech32 encoder from Cashu Wallet v1.0.2 at `46ae1d3b5565de29c23b3e030601566d12a37039`. The Rust parser accepts the emitted locked request and rejects the ordinary request. |
+| Stock Android builder on JVM | Kotlin 2.5.0 compiles the tracked builder and Bech32 encoder from Cashu Wallet v1.0.5 at `5d221c01e41bb07e4e919416d809d85f9f85fd7f`. The Rust parser accepts the emitted locked request and rejects the ordinary request. |
 | Independent request format | Nutshell 0.22.1 at `3ab0137b0c6b214cecc2f883be606a668ae74e60` independently encodes the Android artifact as NUT-26. The parser returns the same route for both encodings. |
-| Issuance | Nutshell with patches and fixtures from Lightning Goats `4c49683ca6365410a7d060e4f54a809577d525c3` serves three distinct 15-sat invoices for two recipients. The Rust library prepares the blinded outputs and signs the ordered claim with NUT-20. It verifies the mint invoice signature, configured signer, mainnet currency, exact amount, description digest and expiry. The mint rejects issuance before payment. After the response is discarded, NUT-09 returns the original promises. The Rust library rejects partial or reordered signatures and altered DLEQ evidence before releasing verified proofs. |
+| Issuance | Nutshell with patches and fixtures from Lightning Goats `31fc04ef0462062fedd65c3d5b9c7cf8d01999f6` serves three distinct 15-sat invoices for two recipients. The Rust library prepares the blinded outputs and signs the ordered claim with NUT-20. It verifies the mint invoice signature, configured signer, mainnet currency, exact amount, description digest and expiry. The mint rejects issuance before payment. After the response is discarded, NUT-09 returns the original promises. The Rust library rejects partial or reordered signatures and altered DLEQ evidence before releasing verified proofs. |
 | Delivery and redeem | Node v24.13.0 uses the pinned Goats NIP-17 wrapper and Nostr bundle locally. Only the intended transport key decrypts each gift. The wrong spending key fails. Each right key redeems 14 sats at a fixture fee of 100 sat per thousand inputs. The Rust NUT-07 lookup IDs return ordered unspent states before redemption and spent states after redemption. Trying to spend the same proofs with fresh outputs fails. The reserve fixture observes zero outgoing payment attempts. |
 | Direct same-mint Cashu | CAS adds its mint restriction to the Android builder artifact. Nutshell independently decodes the published request and checks the unchanged request ID, lock and Nostr transport. A sender spends 14 sats of existing proofs in a same-mint swap to make 13 sats of locked outputs. The recipient decrypts the local gift, verifies the DLEQ proofs and redeems 12 sats. A wrong key and a duplicate redemption fail. The reserve fixture observes zero additional invoice creations and outgoing payments during this step. |
 | Offline wallet and relay eviction | A valid wrap is created on a simulated clock eight days before the wallet returns. The wallet's seven-day filter excludes the aged event, then the relay fixture evicts it. The pinned Goats transport wraps the original locked proofs again. An identical retry shares the same event ID and a second fresh wrap has a distinct ID. Both fresh wraps decrypt to the same original proofs and request ID. The disposable mint accepts one 14-sat redemption from the 15-sat proof set and rejects redemption from the duplicate envelope. |
@@ -168,7 +168,7 @@ path and the inverse CAS outage in the disposable environment.
 
 The Android receive check compiles the pinned wallet's
 `CashuRequestListener.paymentPayloadToToken` and its companion declarations
-on Kotlin 2.2.21 with Kotlin serialization 1.8.1. The harness feeds it the
+on Kotlin 2.5.0 with Kotlin serialization 1.13.0. The harness feeds it the
 decrypted private-message content from the three CAS gifts and the evicted
 original. The codec returns the original request ID alongside each token.
 The tokens preserve the mint, unit and proofs. Nutshell independently decodes
@@ -183,7 +183,7 @@ the live HOME mint and lg1 host isolation require separate acceptance.
 
 The GitHub Actions job `native-mint` fetches all three pinned upstream
 revisions, applies the mint patches, and runs the three-argument fixture
-with the Android receive check. It uses CPython 3.11.14 and Poetry 2.3.2
+with the Android receive check. It uses CPython 3.11.18 and Poetry 2.5.4
 with the patched lockfile.
 
 ## NIP-61 client run with a disposable relay and mint
@@ -194,14 +194,24 @@ NDK Wallet's default cashu-ts 2.9.0 rejected this fixture's fee-bearing `01` key
 
 ## Reproduce
 
-Use separate disposable checkouts of the three revisions above. In the Nutshell
-checkout apply `deploy/breez-reserve/mint/nutshell.patch` and
-`deploy/breez-reserve/mint/runtime-deps.patch` from the pinned Lightning Goats
-tree. Use Python 3.11 and run `poetry install --only main --no-root --no-interaction`
-with `POETRY_VIRTUALENVS_IN_PROJECT=true` in that checkout. Install Kotlin 2.2.21
-on PATH to regenerate fixtures. Then run these commands from the CAS repository.
+Use fresh disposable checkouts of the pinned Lightning Goats, Nutshell and
+Cashu Wallet commits above. Use CPython 3.11.18 and Poetry 2.5.4. From the
+CAS repository run the following command once on the fresh Nutshell checkout.
 
-To include the Android receive check, download the 1.8.1 JVM JARs for
+```sh
+bash tools/protocol-harness/prepare-mint.sh /path/to/lightning-goats /path/to/nutshell
+```
+
+Nutshell imports the Spark adapter at startup even though this fixture uses
+GoatsReserve. PyPI no longer lists the original 0.21.1 release. The helper
+verifies both patched dependency files, temporarily pins the Spark Python SDK
+to 0.32.0 with its wheel hashes and installs the locked main dependencies.
+It then restores the two original manifests. The protocol harness checks both
+upstream patches again. This is a disposable test environment only.
+
+Install Kotlin 2.5.0 on PATH to regenerate the fixtures.
+
+To include the Android receive check, download the 1.13.0 JVM JARs for
 `kotlinx-serialization-core-jvm` and `kotlinx-serialization-json-jvm` into
 one directory. The compiler script checks their SHA-256 hashes. Compile
 the codec before running the three-argument harness.

@@ -79,7 +79,7 @@ def main():
     path = Path(output)
     path.touch(mode=0o600, exist_ok=False)
     path.write_text(request)
-    print("The unmodified Cashu Wallet v1.0.2 APK generated a locked receive QR accepted by CAS.")
+    print("The unmodified Cashu Wallet v1.0.5 APK generated a locked receive QR accepted by CAS.")
 
 
 if __name__ == "__main__":

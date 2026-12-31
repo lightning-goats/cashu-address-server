@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-wallet=${1:?Pass the Cashu Wallet v1.0.2 checkout}
+wallet=${1:?Pass the Cashu Wallet v1.0.5 checkout}
 dependencies=$(realpath -- "${2:?Pass the Kotlin serialization JAR directory}")
 output=$(realpath -m -- "${3:?Pass the path for the generated codec JAR}")
-wallet_revision=46ae1d3b5565de29c23b3e030601566d12a37039
+wallet_revision=5d221c01e41bb07e4e919416d809d85f9f85fd7f
 [[ "$(git -C "$wallet" rev-parse HEAD)" == "$wallet_revision" ]]
 (
     cd "$dependencies"
     sha256sum --status --strict --check <<'EOF'
-3565b6d4d789bf70683c45566944287fc1d8dc75c23d98bd87d01059cc76f2b3  kotlinx-serialization-core-jvm-1.8.1.jar
-8769e5647557e3700919c32d508f5c5dad53c5d8234cd10846354fbcff14aa24  kotlinx-serialization-json-jvm-1.8.1.jar
+db2eb98f585a408970ce726af9dfbaccbdfe5df498ccd9dba9918d208974302d  kotlinx-serialization-core-jvm-1.13.0.jar
+389b0dd9b4b952db889c160a2478b1cbe54680804f5315756108389dbe9df251  kotlinx-serialization-json-jvm-1.13.0.jar
 EOF
 )
-classpath="$dependencies/kotlinx-serialization-core-jvm-1.8.1.jar:$dependencies/kotlinx-serialization-json-jvm-1.8.1.jar"
+classpath="$dependencies/kotlinx-serialization-core-jvm-1.13.0.jar:$dependencies/kotlinx-serialization-json-jvm-1.13.0.jar"
 source=android/app/src/main/java/com/cashu/me/Core/CashuRequestListener.kt
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
