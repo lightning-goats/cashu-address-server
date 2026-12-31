@@ -6,10 +6,10 @@ import {newWallet} from "../../../src/wallet.js";
 import {fixture} from "../fixture.mjs";
 import {now,sharedSession} from "./account.mjs";
 
-export async function lab(python, mode = "invoice") {
+export async function lab(python, mode = "invoice", recipient = false) {
     const fixtureApi = fixture(python,mode);
     const {rpc} = fixtureApi;
-    const config = {mint:"https://mint.invalid", owner:getPublicKey(generateSecretKey()), multipleAccounts:true};
+    const config = {mint:recipient ? "https://recipient.invalid" : "https://mint.invalid", owner:getPublicKey(generateSecretKey()), multipleAccounts:true};
     const password = crypto.randomUUID();
     const wallet = {...fixtureApi, config, live:true, discard:null, errors:0,
         async reopen() {
@@ -19,7 +19,7 @@ export async function lab(python, mode = "invoice") {
         async state() { return (await this.session.read()).state; },
         snapshot: () => rpc({op:"snapshot"}),
     };
-    globalThis.fetch = async (url, {method,body}) => {
+    wallet.http = async (url, {method,body}) => {
         assert(url instanceof URL);
         assert.equal(url.origin,config.mint);
         const reply = await rpc({op:"http",path:url.pathname,method,body:body && JSON.parse(body)});
@@ -29,7 +29,9 @@ export async function lab(python, mode = "invoice") {
         }
         return Response.json(reply);
     };
-    wallet.session = sharedSession(await createVault(config,password,{...newWallet(),proofs:await rpc({op:"fund"})}),config);
+    globalThis.fetch = wallet.http;
+    const proofs = recipient ? [] : await rpc({op:"fund"});
+    wallet.session = sharedSession(await createVault(config,password,{...newWallet(),proofs}),config);
     return wallet;
 }
 

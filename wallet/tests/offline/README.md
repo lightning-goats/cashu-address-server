@@ -84,3 +84,20 @@ loss. Lifecycle gating uses a foreground flag. Browser suspension, actual
 pairing UI, background availability, TLS, notification extensions, durable
 server-side receipts, independent host verification and a signed release
 are outside this test. The agent fixture has no MCP listener or credentials.
+
+## Separate NIP-57 control
+
+```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/zap.mjs "$PYTHON"
+```
+
+The profile-only test uses two isolated mint ledgers, a local LNURL
+discovery/callback double, a disposable receipt signer and a simulated
+external payment link. The first, ordinary invoice must produce no zap.
+The second invoice commits to the signed kind 9734 bytes. A confirmed
+inflow fixes the kind 9735 time even while the recipient is offline.
+Redelivery and a rebuilt receipt retain one event ID. Recipient proof
+collection then adds one sat exactly once. Both sides reopen their mint
+ledgers with the test fabric retained in memory. A payment-hash set is
+only a model of downstream attribution. No CyberHerd service, reward,
+physical feeder or public Nostr relay participates.

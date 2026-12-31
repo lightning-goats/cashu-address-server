@@ -27,6 +27,8 @@ class Payments(FundingFixture):
         super().__init__()
         self.merchant = {}
         self.outgoing = {}
+        self.inbound = {}
+        self.accepted_at = {}
         self.held = False
 
     def invoice(self, amount_msat, description_hash=None, expiry=900, age=0):
@@ -55,7 +57,7 @@ class Payments(FundingFixture):
 
     def result(self, operation):
         row = self.outgoing[operation]
-        if self.held:
+        if self.held or row["preimage"] is None:
             return dict(operation_id=operation, state="pending")
         if row["state"] == "pending":
             self.balance -= row["amount_sat"] + row["fee_sat"]
@@ -64,12 +66,52 @@ class Payments(FundingFixture):
             row["state"] = "settled"
         return dict(row)
 
+    def link(self, invoice):
+        # Register a second disconnected issuer's signed invoice as an
+        # external destination. Neither side can make its own quote win.
+        parsed = bolt11.decode(invoice)
+        assert parsed.payment_hash not in self.invoices and invoice not in self.merchant
+        self.merchant[invoice] = (parsed.payment_hash, None)
+        return True
+
+    def awaiting(self, invoice):
+        key, _ = self.merchant[invoice]
+        rows = [row for row in self.outgoing.values() if row["payment_hash"] == key]
+        return len(rows) == 1 and rows[0]["state"] == "pending"
+
+    def accept(self, invoice):
+        # The test fabric calls this only after observing the outbound
+        # attempt. The receiver is credited once before releasing the proof.
+        key, secret = self.inbound[invoice]
+        if key not in self.paid:
+            self.fund(key)
+            self.calls["inflow"] += 1
+            self.accepted_at[invoice] = int(time.time())
+        return secret
+
+    def accepted(self, invoice):
+        key, _ = self.inbound[invoice]
+        if key not in self.paid or invoice not in self.accepted_at:
+            return None
+        return dict(paid_at=self.accepted_at[invoice], payment_hash=key, amount=self.invoices[key]*1000)
+
+    def finish(self, invoice, secret):
+        key, _ = self.merchant[invoice]
+        assert hashlib.sha256(bytes.fromhex(secret)).hexdigest() == key
+        rows = [row for row in self.outgoing.values() if row["payment_hash"] == key]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["preimage"] in (None, secret)
+        row["preimage"] = secret
+        return self.result(row["operation_id"])["state"]
+
     async def call(self, method, path, payload=None):
         if (method, path) == ("POST", "/v1/invoices"):
             self.calls["created"] += 1
             amount = payload["amount_sat"]
-            encoded, key, _, expiry = self.invoice(amount * 1000, payload["description"]["description_hash"],
+            encoded, key, preimage, expiry = self.invoice(amount * 1000, payload["description"]["description_hash"],
                                                    payload["expiry_secs"])
+            self.inbound[encoded] = (key, preimage)
             self.invoices[key] = amount
             return dict(wallet="disposable", network="mainnet", operation_id=payload["operation_id"],
                         invoice=encoded, payment_hash=key, amount_sat=amount, expires_at=expiry)
@@ -177,6 +219,16 @@ async def serve(send, ppk):
                     send([dict(id=p.id, amount=p.amount, secret=p.secret, C=p.C) for p in proofs])
                 elif action == "order":
                     send(reserve.order(request))
+                elif action == "link":
+                    send(reserve.link(request["invoice"]))
+                elif action == "awaiting":
+                    send(reserve.awaiting(request["invoice"]))
+                elif action == "accepted":
+                    send(reserve.accepted(request["invoice"]))
+                elif action == "accept":
+                    send(reserve.accept(request["invoice"]))
+                elif action == "finish":
+                    send(reserve.finish(request["invoice"], request["proof"]))
                 elif action == "make":
                     send(await incoming.prepare(ledger, request))
                 elif action == "issue":
