@@ -13,7 +13,7 @@ Locks, the wallet lockfile dependencies, and the additional test dependency
 pinned here. With cached packages, run `npm ci --offline --ignore-scripts
 --no-audit --no-fund` in both the wallet root and this directory. Set
 `PATCHED` and `PYTHON` as in the
-[issuer fixture](https://github.com/lightning-goats/lightning-goats/blob/089dfcecd396bbe9695dcb2d58cc0bf63cfd7dbc/deploy/breez-reserve/tests/zero-fee.md).
+[issuer fixture](https://github.com/lightning-goats/lightning-goats/blob/e32b5d875d10a4cee696f06a6f98ccdfb7795e22/deploy/breez-reserve/tests/zero-fee.md).
 Set `ISSUER_TESTS` to that revision's `deploy/breez-reserve/tests` directory.
 From here run
 
@@ -49,7 +49,7 @@ an internal melt or a change to fees.
 ## NIP-47 and external pricing control
 
 The protocol harness is an isolated experiment, outside the app build.
-Use the same patched source and interpreter. The two runs below also
+Use the same patched source and interpreter. The protocol tests also
 need the client dependencies pinned in `protocol/package.json`. Use an
 isolated test dependency tree, or point `NODE_PATH` at matching, already
 available client packages. No client package is a product requirement.
@@ -115,6 +115,33 @@ loss. Lifecycle gating uses a foreground flag. Browser suspension, actual
 pairing UI, background availability, TLS, notification extensions, durable
 server-side receipts, independent host verification and a signed release
 are outside this test. The agent fixture has no MCP listener or credentials.
+
+## Simulated same-mint invoice outcome
+
+```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/one-mint.mjs "$PYTHON"
+```
+
+Keep this test separate from Direct and from external pricing. Each ordinary
+invoice first has to fail the issuer's existing internal melt guard. A
+**fictional** inbound provider then excludes external settlement. Only this
+test transport answers the melt request. It requires an exact set of inputs
+and uses the recipient's original blinded, locked issuance plan. The sender
+receives a matching preimage only after the test issuer reports spent inputs
+and recoverable outputs. The external issuance quote must stay unpaid.
+
+Run both directions for 1, 21 and 100 sats. One sender loses each first
+successful response, reopens and reconciles the same quote. The other
+uses the independent SDK and spends the received value back. Both wallets
+check lookup, history, zero fees, grant separation and duplicate suppression.
+The recipient is disconnected during each payment. The issuer's backing
+stays constant. The test requires zero external value dispatches.
+
+The helper retains invoice orchestration in memory across wallet and
+ledger reopens. Use the issuer fixture's separate process-exit tests for
+recovery between stores. Neither experiment demonstrates real provider
+exclusion. Do not enable internal payment of public invoices from these
+results.
 
 ## Separate NIP-57 control
 

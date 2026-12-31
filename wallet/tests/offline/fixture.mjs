@@ -5,8 +5,8 @@ import {createInterface} from "node:readline";
 import assert from "node:assert/strict";
 
 export function fixture(python, mode = 'direct') {
-    assert(['direct','invoice','old'].includes(mode));
-    const file = mode === 'direct' ? './mint.py' : './invoices.py';
+    assert(['direct','invoice','old','simulation'].includes(mode));
+    const file = mode === 'direct' ? './mint.py' : mode === 'simulation' ? './one_mint.py' : './invoices.py';
     if (!python || !process.env.PYTHONPATH) throw new Error("test interpreter and sources required");
     const child = spawn(python, ["-Bu", fileURLToPath(new URL(file, import.meta.url)), ...(mode === "old" ? ["--old"] : [])], {
         env: {PYTHONPATH: process.env.PYTHONPATH, PATH: process.env.PATH},
