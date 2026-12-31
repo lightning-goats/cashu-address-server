@@ -68,8 +68,12 @@ specification and the separate attended release gate.
   and correlation. Both use signed WebSocket frames over paired streams.
   The service advertises only allowed methods. History is extension 05.
   Notifications are absent. Bare or legacy encryption requests receive
-  a v2-only error with unknown result type. A legacy-only client cannot
-  decrypt this response. The test exercises no NIP-04 fallback.
+  a v2-only error with unknown result type. The negative control sends
+  both real legacy ciphertext and v2 messages with unsupported tags.
+  A legacy-only client cannot decrypt this response. Without a supported
+  envelope the provider cannot know the method for the required result
+  type. Keep this interoperability question open. The service never
+  decrypts NIP-04 or executes the requested payment.
 - The reference wallet accepts fixed, whole-sat BOLT11 invoices. The
   disconnected test adapter produces the required wire prefix with
   throwaway keys, no Lightning node and no route. External invoice and

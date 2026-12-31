@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
 import {hex} from "@scure/base";
-import {verifyEvent} from "nostr-tools/pure";
+import {finalizeEvent,verifyEvent} from "nostr-tools/pure";
+import {encrypt as legacyFixture} from "nostr-tools/nip04";
 import {failure} from "../fixture.mjs";
 import {collect, methods, now, pair, revoke, sha} from "./account.mjs";
 import {connect} from "./client.mjs";
@@ -189,6 +190,22 @@ async function run() {
             const denied = await client.call("get_info",{},[["p",b.id],...tags]);
             assert.equal(denied.error.code,"UNSUPPORTED_ENCRYPTION");
         }
+        // Real legacy ciphertext belongs in this negative fixture only.
+        // The observer can decrypt the error with v2. A v1-only peer cannot.
+        const oldPayment = await rpc({op:"order",msat:1000});
+        const checkpoint = (await wallet.session.read()).box.revision;
+        const counts = await snapshot();
+        for (const tags of [[],[["encryption","nip04"]]]) {
+            const content = await legacyFixture(b.secret,b.id,
+                JSON.stringify({method:"pay_invoice",params:{invoice:oldPayment.invoice}}));
+            const legacy = finalizeEvent({kind:23194,created_at:now(),tags:[["p",b.id],...tags],content},b.secret);
+            const denied = await client.send(legacy);
+            assert.equal(denied.error.code,"UNSUPPORTED_ENCRYPTION");
+            assert.equal(denied.result_type,"unknown");
+        }
+        assert.equal((await wallet.session.read()).box.revision,checkpoint);
+        assert.deepEqual(await snapshot(),counts);
+        console.log("PASS tagless and declared legacy ciphertext refused before quote or reservation");
         for (const extras of [[["p",b.id]],[["encryption","nip44_v2"]],
             [["expiration",String(now()-1)]],[["expiration","invalid"]]]) {
             const message = client.request("get_balance",{},[["p",b.id],["encryption","nip44_v2"],...extras]);
