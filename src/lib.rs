@@ -12,6 +12,7 @@ pub mod issuance;
 
 pub mod payment;
 
+pub mod http_client;
 pub mod provider;
 pub mod quote;
 

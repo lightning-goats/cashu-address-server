@@ -11,7 +11,7 @@ use cashu_address_server::{
     publication::{PublicationKey, PublicationKind, Publisher},
     relay::RelaySink,
 };
-use nostr::{Event, JsonUtil, Keys};
+use nostr::prelude::{Event, Keys};
 use serde::Deserialize;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::UnixListener;
@@ -132,7 +132,7 @@ async fn main() {
             && mint.fragment().is_none()
     );
     mint.set_path("/v1/checkstate");
-    let client = reqwest::Client::builder()
+    let client = cashu_address_server::http_client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())

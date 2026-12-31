@@ -498,7 +498,7 @@ pub fn edge_router_with_wallet(
     if !socket.is_absolute() {
         return Err(LnurlError::Terms);
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::builder()
         .unix_socket(socket)
         .no_proxy()
         .retry(reqwest::retry::never())
@@ -556,18 +556,17 @@ async fn forward(client: reqwest::Client, name: String, query: Option<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secp256k1::{Keypair, SECP256K1, SecretKey};
+    use secp256k1::{Keypair, SecretKey};
     use serde_json::json;
     use sha2::Digest;
 
     #[test]
     fn zap_invoice_commits_original_bytes_and_rejects_ambiguous_amounts() {
-        let key =
-            Keypair::from_secret_key(SECP256K1, &SecretKey::from_byte_array([8; 32]).unwrap());
+        let key = Keypair::from_secret_key(&SecretKey::from_secret_bytes([8; 32]).unwrap());
         let owner = key.x_only_public_key().0;
-        let receipt_key = SecretKey::from_byte_array([9; 32])
+        let receipt_key = SecretKey::from_secret_bytes([9; 32])
             .unwrap()
-            .public_key(SECP256K1)
+            .public_key()
             .x_only_public_key()
             .0;
         let policy = PayPolicy::new(
@@ -594,7 +593,7 @@ mod tests {
         let unsigned =
             serde_json::to_vec(&(0, owner.to_string(), time, 9734, &tags, "a + & b")).unwrap();
         let digest: [u8; 32] = sha2::Sha256::digest(unsigned).into();
-        let signature = SECP256K1.sign_schnorr_no_aux_rand(&digest, &key);
+        let signature = secp256k1::schnorr::sign_no_aux_rand(&digest, &key);
         let exact = serde_json::to_string_pretty(&json!({
             "pubkey": owner.to_string(), "kind": 9734, "created_at": time, "tags": tags,
             "content": "a + & b", "sig": signature.to_string(), "id": hex::encode(digest),

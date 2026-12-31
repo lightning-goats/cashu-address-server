@@ -49,7 +49,7 @@ impl PublicMintStatus {
         {
             return Err(ObservingError);
         }
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::builder()
             .https_only(true)
             .no_proxy()
             .retry(reqwest::retry::never())

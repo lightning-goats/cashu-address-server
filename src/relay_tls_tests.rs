@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use nostr::{EventBuilder, Keys, Kind, nips::nip59};
+use nostr::prelude::{FinalizeEvent, Keys, Kind, PrivateDirectMessageBuilder, nip59};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
@@ -16,7 +16,9 @@ fn relay_acceptor(root: &Path, host: &str) -> TlsAcceptor {
     let cert = CertificateDer::from_pem_file(root.join(format!("{host}.crt"))).unwrap();
     let key = PrivateKeyDer::from_pem_file(root.join(format!("{host}.key"))).unwrap();
     Arc::new(
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)
             .unwrap(),
@@ -35,9 +37,13 @@ async fn retries_after_relay_tls_failure_and_delivers_a_signed_gift() {
             .add(CertificateDer::from_pem_file(root.join("ca.crt")).unwrap())
             .unwrap();
         let connector = Connector::Rustls(Arc::new(
-            ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+            ClientConfig::builder_with_provider(
+                rustls::crypto::aws_lc_rs::default_provider().into(),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
         ));
         let relay_url: Url = "wss://relay.fixture.test".parse().unwrap();
         assert!(valid_relay(&relay_url));
@@ -57,8 +63,8 @@ async fn retries_after_relay_tls_failure_and_delivers_a_signed_gift() {
         let recipient = Keys::generate();
         let recipient_key = recipient.public_key();
         let payload = "disposable private message";
-        let gift = EventBuilder::private_msg(&signer, recipient_key, payload, [])
-            .await
+        let gift = PrivateDirectMessageBuilder::new(recipient_key, payload)
+            .finalize(&signer)
             .unwrap();
         let filter = json!(["REQ", "reconnect", {"kinds": [1059], "#p": [recipient_key]}]);
         let expected_filter = filter.clone();
@@ -163,7 +169,7 @@ async fn retries_after_relay_tls_failure_and_delivers_a_signed_gift() {
         assert_eq!(frame[1], "reconnect");
         let stored: Event = serde_json::from_value(frame[2].clone()).unwrap();
         assert_eq!(stored.id, gift.id);
-        let unwrapped = nip59::extract_rumor(&recipient, &stored).await.unwrap();
+        let unwrapped = nip59::extract_rumor(&recipient, &stored).unwrap();
         assert_eq!(unwrapped.rumor.content, payload);
         relay.await.unwrap();
     })

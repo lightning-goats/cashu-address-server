@@ -132,7 +132,7 @@ impl AutomaticInbox {
             .layer(DefaultBodyLimit::max(2048))
             .with_state(Arc::new(Automatic {
                 inbox,
-                owner: owner.serialize(),
+                owner: owner.to_byte_array(),
                 scope: self,
                 sessions: Sessions::default(),
             }))

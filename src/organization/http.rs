@@ -209,7 +209,7 @@ async fn authenticate<D: DomainDns>(
     let now = crate::membership::unix_now().map_err(|_| OrganizationError::Storage)?;
     let actor = crate::enrollment::authorize(signature, target.as_str(), body, now)
         .ok_or(OrganizationError::Authorization)?
-        .serialize();
+        .to_byte_array();
     let consumed = sqlx::query(
         "UPDATE enrollment_challenge SET consumed_at=statement_timestamp()
          WHERE digest=$1 AND domain=$2 AND consumed_at IS NULL AND expires_at > statement_timestamp()",
@@ -300,7 +300,7 @@ fn key(raw: &str) -> Result<[u8; 32], OrganizationError> {
     if key.to_string() != raw {
         return Err(OrganizationError::Request);
     }
-    Ok(key.serialize())
+    Ok(key.to_byte_array())
 }
 
 fn parse<T: DeserializeOwned>(raw: &[u8]) -> Result<T, OrganizationError> {

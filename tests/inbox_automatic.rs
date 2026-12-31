@@ -13,7 +13,7 @@ use cashu_address_server::{
     publication::{PublicationKey, PublicationKind},
     wallet_browser::WalletBrowser,
 };
-use nostr::{EventBuilder, Keys, Kind, Tag};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 use reqwest::{Client, StatusCode, header};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ fn authorized(client: &Client, owner: &Keys, url: &Url, body: &str) -> reqwest::
             Tag::parse(["method", "POST"]).unwrap(),
             Tag::parse(["payload", &payload]).unwrap(),
         ])
-        .sign_with_keys(owner)
+        .finalize(owner)
         .unwrap();
     let mut request = url.clone();
     request.set_scheme("http").unwrap();
@@ -265,7 +265,10 @@ async fn automatic_inbox_uses_fixed_scope_over_unix_sockets(pool: PgPool) {
     let listener = UnixListener::bind(&off_sock).unwrap();
     let off = inbox::edge_router_with_wallet(&inbox_sock, Some(&browser)).unwrap();
     let off_task = tokio::spawn(async move { axum::serve(listener, off).await.unwrap() });
-    let off_client = Client::builder().unix_socket(off_sock).build().unwrap();
+    let off_client = cashu_address_server::http_client::builder()
+        .unix_socket(off_sock)
+        .build()
+        .unwrap();
     assert_eq!(
         off_client
             .post(format!("http://edge{CHALLENGE}"))
@@ -275,7 +278,7 @@ async fn automatic_inbox_uses_fixed_scope_over_unix_sockets(pool: PgPool) {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let client = Client::builder()
+    let client = cashu_address_server::http_client::builder()
         .no_proxy()
         .unix_socket(edge_sock)
         .build()

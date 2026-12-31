@@ -378,7 +378,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         if updated.rows_affected() != 1 {
             return Err(InboxError::Auth);
         }
-        Ok(key.serialize())
+        Ok(key.to_byte_array())
     }
 
     async fn list(&self, owner: [u8; 32], page: Page) -> Result<serde_json::Value, InboxError> {
@@ -761,7 +761,7 @@ pub fn edge_router_with_automatic(
     if !socket.is_absolute() {
         return Err("invalid inbox socket path");
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::builder()
         .unix_socket(socket)
         .no_proxy()
         .retry(reqwest::retry::never())

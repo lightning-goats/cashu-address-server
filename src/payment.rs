@@ -1121,11 +1121,14 @@ impl PaymentStore {
                 "invoice_expires_at <= floor(extract(epoch FROM statement_timestamp()))::bigint"
             }
         };
-        let rows: Vec<(Uuid, String, Vec<u8>)> = sqlx::query_as(&format!(
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
             "WITH due AS (
                 SELECT operation FROM personal_payment
                 WHERE domain = $1 AND invoice IS NOT NULL AND paid_at IS NULL
-                  AND next_poll_at <= statement_timestamp() AND {expiry}
+                  AND next_poll_at <= statement_timestamp() AND ",
+        );
+        query.push(expiry).push(
+            "
                 ORDER BY next_poll_at, operation LIMIT $2 FOR UPDATE SKIP LOCKED
              )
              UPDATE personal_payment p SET
@@ -1135,13 +1138,15 @@ impl PaymentStore {
                                              ELSE p.expired_poll_attempts END
              FROM due WHERE p.operation = due.operation
              RETURNING p.operation, p.quote_id, p.payment_hash",
-        ))
-        .bind(self.enrollment.domain())
-        .bind(limit)
-        .bind(matches!(queue, PollQueue::Expired))
-        .fetch_all(&self.db)
-        .await
-        .map_err(|_| PaymentError::Storage)?;
+        );
+        let rows = query
+            .build_query_as::<(Uuid, String, Vec<u8>)>()
+            .bind(self.enrollment.domain())
+            .bind(limit)
+            .bind(matches!(queue, PollQueue::Expired))
+            .fetch_all(&self.db)
+            .await
+            .map_err(|_| PaymentError::Storage)?;
         rows.into_iter()
             .map(|(operation, quote, hash)| {
                 Ok(PendingQuote {

@@ -837,7 +837,8 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
     };
     let raw =
         String::from_utf8(credential(signing_name)?).map_err(|_| "invalid signing credential")?;
-    let signing = nostr::Keys::parse(raw.trim()).map_err(|_| "invalid signing credential")?;
+    let signing =
+        nostr::prelude::Keys::parse(raw.trim()).map_err(|_| "invalid signing credential")?;
     let mut publisher = Publisher::new(
         database().await?,
         domain.into(),
@@ -860,7 +861,7 @@ async fn publish(role: PublicationKind, name: &str) -> Result<(), &'static str> 
     {
         let raw = String::from_utf8(credential("receipt-previous-signing-key")?)
             .map_err(|_| "invalid previous receipt signing credential")?;
-        let signing = nostr::Keys::parse(raw.trim())
+        let signing = nostr::prelude::Keys::parse(raw.trim())
             .map_err(|_| "invalid previous receipt signing credential")?;
         publisher = publisher
             .with_previous_receipt_signer(signing)

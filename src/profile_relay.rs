@@ -478,7 +478,7 @@ async fn read<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secp256k1::{Keypair, SECP256K1, SecretKey};
+    use secp256k1::{Keypair, SecretKey};
     use sha2::{Digest, Sha256};
     use tokio_tungstenite::tungstenite::protocol::Role;
 
@@ -490,15 +490,14 @@ mod tests {
         )
         .into();
         json!({"id":hex::encode(id),"pubkey":author,"created_at":timestamp,"kind":kind,"content":content,"tags":tags,
-            "sig":SECP256K1.sign_schnorr_no_aux_rand(&id,&key).to_string()})
+            "sig":secp256k1::schnorr::sign_no_aux_rand(&id,&key).to_string()})
     }
 
     #[tokio::test]
     async fn publish_checks_for_newer_metadata_and_bound_acknowledgments() {
         use axum::body::to_bytes;
 
-        let key =
-            Keypair::from_secret_key(SECP256K1, &SecretKey::from_byte_array([3; 32]).unwrap());
+        let key = Keypair::from_secret_key(&SecretKey::from_secret_bytes([3; 32]).unwrap());
         let previous = event(key, 100, 0, r#"{"name":"old","lud16":"old@example.com"}"#);
         let previous_event = Event::verify(previous.to_string().as_bytes()).unwrap().0;
         let address = "new@example.com";
@@ -605,8 +604,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_selects_verified_same_author_events() {
-        let a = Keypair::from_secret_key(SECP256K1, &SecretKey::from_byte_array([1; 32]).unwrap());
-        let b = Keypair::from_secret_key(SECP256K1, &SecretKey::from_byte_array([2; 32]).unwrap());
+        let a = Keypair::from_secret_key(&SecretKey::from_secret_bytes([1; 32]).unwrap());
+        let b = Keypair::from_secret_key(&SecretKey::from_secret_bytes([2; 32]).unwrap());
         let author = a.x_only_public_key().0;
         let (client, server) = tokio::io::duplex(32_768);
         let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
