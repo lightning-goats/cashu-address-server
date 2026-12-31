@@ -1,5 +1,13 @@
 # Lightning Goats Cashu wallet
 
+## Integrated wallet acceptance
+
+Use the [versioned NIP-47 matrix](../docs/wallet-acceptance.md) for the integrated wallet. No particular client is required.
+
+- [ ] Exercise two independent clients with NIP-44 v2, all six product methods including transaction history, and QR and same-device pairing.
+- [ ] Verify one balance and one reservation writer across Send and app grants, including interruption and revocation.
+- [ ] Keep standalone Free, a second invitation, authenticated agent access and public rollout separate. Historical native-device examples are optional.
+
 ### Automatic Lightning claims
 
 To rehearse encrypted delivery, build the wallet with `WALLET_DELIVERY_RELAY`
