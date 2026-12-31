@@ -18,8 +18,19 @@ Set `ISSUER_TESTS` to that revision's `deploy/breez-reserve/tests` directory.
 From here run
 
 ```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/selection.mjs "$PYTHON"
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node direct.mjs "$PYTHON"
 ```
+
+The experimental route chooser uses the wallet's actual fee preview.
+An address alone can select Direct only with a compatible locked request
+and zero sender and recipient fees. The supported request here has one
+relay hint compatible with the existing transport. No relay is substituted.
+The test holds missing or uncertain results. A separate, definitive absence
+signal and approval bound to recipient, amount and maximum debit permit
+only external quote review. They are explicit fixture inputs. An invoice
+or a zap cannot switch to Direct, even when the address also qualifies.
+All choices remain outside the product bundle.
 
 The two accounts exchange 1, 21 and 100 sats both ways. Each leg exercises
 an address lookup, exact review, missing swap reply, vault reopen and mint
