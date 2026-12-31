@@ -50,6 +50,7 @@ pub struct Inbox<S> {
     key: PublicationKey,
     proof_status: S,
     export_slots: tokio::sync::Semaphore,
+    retry_enabled: bool,
     recovery_relays: Vec<Url>,
     fixed_owner: Option<XOnlyPublicKey>,
 }
@@ -59,6 +60,7 @@ enum InboxError {
     Configuration,
     Auth,
     SessionAuth,
+    Upgrade,
     Request,
     Missing,
     Unavailable,
@@ -113,6 +115,7 @@ struct Challenge {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
+    custody: Option<String>,
     before: Option<Uuid>,
 }
 
@@ -120,6 +123,58 @@ struct Page {
 #[serde(deny_unknown_fields)]
 struct Operation {
     operation: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportInput {
+    operation: Uuid,
+    custody: Option<String>,
+}
+
+impl ExportInput {
+    fn retained(&self) -> Result<bool, InboxError> {
+        custody_mode(self.custody.as_deref())
+    }
+}
+
+// Check every page and known operation, including sessions opened before
+// upgrade. Legacy sync treats 403 as terminal, unlike 404/409 deferrals.
+fn custody_mode(request: Option<&str>) -> Result<bool, InboxError> {
+    negotiate(
+        std::env::var_os("CAS_INBOX_RETAINED_V1").as_deref(),
+        request,
+    )
+}
+
+fn negotiate(mode: Option<&std::ffi::OsStr>, request: Option<&str>) -> Result<bool, InboxError> {
+    match (mode, request) {
+        (None, None) => Ok(false),
+        (Some(v), Some("p2pk-v1")) if v == "yes" => Ok(true),
+        (Some(v), None) if v == "yes" => Err(InboxError::Upgrade),
+        _ => Err(InboxError::Request),
+    }
+}
+
+fn retained_terms(
+    gross_msat: i64,
+    amounts: &[u64],
+    states: &[SpendState],
+) -> Result<u64, InboxError> {
+    if gross_msat <= 0
+        || gross_msat % 1000 != 0
+        || amounts.len() != states.len()
+        || amounts.iter().any(|n| !n.is_power_of_two())
+        || amounts.iter().try_fold(0u64, |a, n| a.checked_add(*n))
+            != Some((gross_msat / 1000) as u64)
+    {
+        return Err(InboxError::Unavailable);
+    }
+    // A pending input may return. No export or durable marker until resolved.
+    if states.contains(&SpendState::Pending) {
+        return Err(InboxError::NoProofs);
+    }
+    Ok((gross_msat / 1000) as u64)
 }
 
 #[derive(Deserialize)]
@@ -208,12 +263,20 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         {
             return Err("invalid inbox recovery relay policy");
         }
+        let retry_enabled = std::env::var_os("CAS_INBOX_RETAINED_V1").is_none();
+        let recovery_relays = if retry_enabled {
+            recovery_relays
+        } else {
+            Vec::new()
+        };
         let mut router = Router::new()
             .route(CHALLENGE, post(challenge::<S>))
             .route(LIST, post(list::<S>))
-            .route(EXPORT, post(export::<S>))
-            .route(RETRY, post(retry::<S>))
-            .layer(DefaultBodyLimit::max(2048));
+            .route(EXPORT, post(export::<S>));
+        if retry_enabled {
+            router = router.route(RETRY, post(retry::<S>));
+        }
+        let mut router = router.layer(DefaultBodyLimit::max(2048));
         if !recovery_relays.is_empty() {
             router = router.route(
                 RETARGET,
@@ -227,6 +290,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             key,
             proof_status,
             export_slots: tokio::sync::Semaphore::new(8),
+            retry_enabled,
             recovery_relays,
             fixed_owner,
         });
@@ -239,7 +303,9 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     }
 
     async fn new_challenge(&self, action: Action) -> Result<String, InboxError> {
-        if matches!(action, Action::Retarget) && self.recovery_relays.is_empty() {
+        if (matches!(action, Action::Retarget) && self.recovery_relays.is_empty())
+            || (matches!(action, Action::Retry) && !self.retry_enabled)
+        {
             return Err(InboxError::Missing);
         }
         let bytes: [u8; 32] = rand::random();
@@ -349,9 +415,10 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         &self,
         owner: [u8; 32],
         operation: Uuid,
+        retained: bool,
     ) -> Result<serde_json::Value, InboxError> {
-        let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
-            "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
+        let (nonce, ciphertext, gross_msat): (Vec<u8>, Vec<u8>, i64) = sqlx::query_as(
+            "SELECT i.nonce, i.ciphertext, p.amount_msat FROM personal_publication_input i
              JOIN owner_payment_inbox p ON p.operation = i.operation
              WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3
                AND p.paid AND i.kind = 'private_delivery'",
@@ -363,7 +430,8 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         .await
         .map_err(|_| InboxError::Unavailable)?
         .ok_or(InboxError::Missing)?;
-        self.export_proofs(operation, nonce, ciphertext).await
+        self.export_proofs(operation, nonce, ciphertext, retained.then_some(gross_msat))
+            .await
     }
 
     async fn export_proofs(
@@ -371,6 +439,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         operation: Uuid,
         nonce: Vec<u8>,
         ciphertext: Vec<u8>,
+        gross_msat: Option<i64>,
     ) -> Result<serde_json::Value, InboxError> {
         let input: PublicationInput = self
             .key
@@ -387,6 +456,15 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         let states = checked_proofs(&self.proof_status, &origin, &proofs)
             .await
             .map_err(|_| InboxError::Unavailable)?;
+        let gross = gross_msat
+            .map(|msat| {
+                retained_terms(
+                    msat,
+                    &proofs.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                    &states,
+                )
+            })
+            .transpose()?;
         let remaining: Vec<_> = states
             .into_iter()
             .zip(proofs)
@@ -400,9 +478,11 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             &serde_json::json!({ "token": [{"mint": mint, "proofs": remaining}], "unit": "sat" }),
         )
         .map_err(|_| InboxError::Unavailable)?;
-        Ok(
-            serde_json::json!({ "token": format!("cashuA{}", URL_SAFE.encode(encoded)), "sats": sats }),
-        )
+        let mut reply = serde_json::json!({ "token": format!("cashuA{}", URL_SAFE.encode(encoded)), "sats": sats });
+        if let Some(gross) = gross {
+            reply["receipt"] = serde_json::json!({"operation":operation,"custody":"p2pk-v1","gross_sats":gross,"spent_sats":gross-sats});
+        }
+        Ok(reply)
     }
 
     async fn retry(
@@ -519,6 +599,7 @@ async fn list<S: ProofStatus + Send + Sync + 'static>(
                 .authorize(Action::List, &uri, &challenge.challenge, &headers, &body)
                 .await?;
             let input: Page = serde_json::from_slice(&body).map_err(|_| InboxError::Request)?;
+            custody_mode(input.custody.as_deref())?;
             inbox.list(owner, input).await
         }
         .await,
@@ -537,9 +618,11 @@ async fn export<S: ProofStatus + Send + Sync + 'static>(
             let owner = inbox
                 .authorize(Action::Export, &uri, &challenge.challenge, &headers, &body)
                 .await?;
-            let input: Operation =
+            let input: ExportInput =
                 serde_json::from_slice(&body).map_err(|_| InboxError::Request)?;
-            inbox.export(owner, input.operation).await
+            inbox
+                .export(owner, input.operation, input.retained()?)
+                .await
         }
         .await,
     )
@@ -622,6 +705,10 @@ fn respond(result: Result<serde_json::Value, InboxError>) -> Response {
                 InboxError::SessionAuth => (
                     StatusCode::UNAUTHORIZED,
                     "Use a fresh automatic inbox session",
+                ),
+                InboxError::Upgrade => (
+                    StatusCode::FORBIDDEN,
+                    "Keep your encrypted backup and code. Close older tabs on all devices. Reopen the updated wallet on one device and choose Settings, then Find issued receipts.",
                 ),
                 InboxError::Request => (StatusCode::BAD_REQUEST, "Invalid recovery request"),
                 InboxError::InvalidTransport => (
@@ -764,4 +851,31 @@ async fn forward(
         )
             .into_response(),
     }
+}
+
+#[cfg(test)]
+mod retained_checks {
+    use super::{SpendState::*, retained_terms};
+    #[test]
+    fn pending_never_becomes_a_final_partial_export() {
+        for states in [[Pending, Unspent], [Spent, Pending], [Pending, Pending]] {
+            assert!(retained_terms(3000, &[1, 2], &states).is_err());
+        }
+        for states in [[Unspent, Unspent], [Spent, Unspent], [Unspent, Spent]] {
+            assert_eq!(retained_terms(3000, &[1, 2], &states).ok(), Some(3));
+        }
+        assert!(retained_terms(2000, &[1, 2], &[Spent, Unspent]).is_err());
+        assert!(retained_terms(3000, &[1, 2], &[Unspent]).is_err());
+    }
+}
+
+#[test]
+fn retained_modes_are_explicit() {
+    let yes = Some(std::ffi::OsStr::new("yes"));
+    assert_eq!(negotiate(None, None), Ok(false));
+    assert_eq!(negotiate(yes, None), Err(InboxError::Upgrade));
+    assert_eq!(negotiate(yes, Some("p2pk-v1")), Ok(true));
+    assert!(negotiate(None, Some("p2pk-v1")).is_err());
+    assert!(negotiate(yes, Some("future")).is_err());
+    assert!(negotiate(Some(std::ffi::OsStr::new("")), None).is_err());
 }
