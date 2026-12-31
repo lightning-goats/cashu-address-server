@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-wallet=${1:?Pass a clean Cashu Wallet v1.0.2 checkout}
+wallet=${1:?Pass a clean Cashu Wallet v1.0.5 checkout}
 nutshell=${2:?Pass the pinned Nutshell checkout with its Poetry .venv}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures="$here/../../tests/fixtures"
-wallet_revision=46ae1d3b5565de29c23b3e030601566d12a37039
+wallet_revision=5d221c01e41bb07e4e919416d809d85f9f85fd7f
 nutshell_revision=3ab0137b0c6b214cecc2f883be606a668ae74e60
 [[ "$(git -C "$wallet" rev-parse HEAD)" == "$wallet_revision" ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == "$nutshell_revision" ]]
