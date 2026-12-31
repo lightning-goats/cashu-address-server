@@ -11,7 +11,7 @@ export const metrics = {routed:0, rejected:0, dropped:0, deliveries:0};
 let drop = false;
 export function loseNextReply() { drop = true; }
 
-function attach(client,server) {
+function register(server) {
     clients.set(server,new Map());
     server.on("message",raw => {
         const [verb,id,filter] = JSON.parse(raw);
@@ -50,6 +50,10 @@ function attach(client,server) {
         }
     });
     server.on("close",()=>clients.delete(server));
+}
+
+function attach(client,server) {
+    register(server);
     const a = new PassThrough(), b = new PassThrough();
     const options = {allowSynchronousEvents:false,maxPayload:256*1024,skipUTF8Validation:false};
     client._isServer = false;
@@ -57,10 +61,27 @@ function attach(client,server) {
     client.setSocket(Duplex.from({readable:b,writable:a}),Buffer.alloc(0),options);
 }
 
+// Only the isolated TLS driver supplies a connection. Never dial the URL.
+let transport;
+export function secureTransport(create) {
+    if (clients.size || transport) throw new Error("relay already in use");
+    transport = create(register);
+    if (typeof transport !== "function") throw new Error("missing test transport");
+}
+
 export class Local extends WS {
     constructor(url) {
-        super(null,undefined,{});
         if (new URL(url).href !== uri+"/") throw new Error("offline connections only");
+        if (transport) {
+            super(uri,{
+                createConnection:transport,
+                followRedirects:false,
+                maxPayload:256*1024,
+                lookup() { throw new Error("DNS is forbidden"); },
+            });
+            return;
+        }
+        super(null,undefined,{});
         this._url = uri;
         queueMicrotask(()=>attach(this,new WS(null,undefined,{})));
     }

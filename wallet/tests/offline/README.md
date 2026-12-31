@@ -112,9 +112,28 @@ These test-only calls are unavailable to the public client.
 All inputs are ephemeral. The simulated reserve and CAS substitute survive
 issuer and wallet reopen in memory. The tests do not cover their own power
 loss. Lifecycle gating uses a foreground flag. Browser suspension, actual
-pairing UI, background availability, TLS, notification extensions, durable
+pairing UI, background availability, deployed TLS, notification extensions, durable
 server-side receipts, independent host verification and a signed release
 are outside this test. The agent fixture has no MCP listener or credentials.
+
+## Test relay with TLS
+
+Run each wire scenario again in its own process with Node and OpenSSL 3
+on a disconnected Unix test machine.
+
+```sh
+for scenario in interop one-mint lifecycle zap; do
+  PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/secure-relay.mjs "$PYTHON" "$scenario" || exit 1
+done
+```
+
+The default tests exchange WebSocket frames over paired streams. This
+variant adds TLS 1.3, server identity verification and an HTTP upgrade
+for every relay connection. It rejects the wrong certificate name before
+any upgrade. An ephemeral certificate is trusted only by the test clients
+and never written to disk. The streams stay in memory. No DNS lookup,
+TCP listener, external relay, proxy or system trust change is involved.
+Test connection counts only cover the local relay.
 
 ## Simulated same-mint invoice outcome
 
