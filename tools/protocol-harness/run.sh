@@ -21,7 +21,7 @@ target=$(cargo metadata --manifest-path "$project/Cargo.toml" --locked --no-deps
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 fixture="$target/debug/examples/issuance_fixture"
 
-[[ "$(git -C "$goats" rev-parse HEAD)" == 4c49683ca6365410a7d060e4f54a809577d525c3 ]]
+[[ "$(git -C "$goats" rev-parse HEAD)" == 31fc04ef0462062fedd65c3d5b9c7cf8d01999f6 ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 git -C "$nutshell" apply --reverse --check "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
 

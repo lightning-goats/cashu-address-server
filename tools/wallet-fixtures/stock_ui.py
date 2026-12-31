@@ -99,14 +99,14 @@ def main():
         parser.error("receipt and replay need one to three positive net sat amounts")
     try:
         package = adb("shell", "dumpsys", "package", PACKAGE, serial=args.serial)
-        if not re.search(rb"(?m)^\s*versionName=1\.0\.2\s*$", package):
-            raise RuntimeError("The selected device does not report Cashu Wallet v1.0.2")
+        if not re.search(rb"(?m)^\s*versionName=1\.0\.5\s*$", package):
+            raise RuntimeError("The selected device does not report Cashu Wallet v1.0.5")
         balance, credits = observe(args.phase, args.net, 90, 30 if args.phase == "replay" else 0,
                                    lambda: dump_view(args.serial))
     except (OSError, ValueError, RuntimeError, ET.ParseError, subprocess.SubprocessError):
         parser.exit(1, f"Unable to verify {args.phase} on the stock wallet home screen.\n")
     print(json.dumps({
-        "phase": args.phase, "wallet_version": "1.0.2", "balance_sat": balance,
+        "phase": args.phase, "wallet_version": "1.0.5", "balance_sat": balance,
         "completed_ecash_credits_sat": credits, "observed_at": datetime.now(timezone.utc).isoformat(),
     }, sort_keys=True))
 

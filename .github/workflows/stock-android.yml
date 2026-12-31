@@ -25,24 +25,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lightning-goats/lightning-goats
-          ref: 4c49683ca6365410a7d060e4f54a809577d525c3
+          ref: 31fc04ef0462062fedd65c3d5b9c7cf8d01999f6
           path: fixture/lightning-goats
           persist-credentials: false
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cashubtc/nutshell
           ref: 3ab0137b0c6b214cecc2f883be606a668ae74e60
           path: fixture/nutshell
           persist-credentials: false
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11.14'
+          python-version: '3.11.18'
       - name: Prepare request check and APK
         run: |
           python3 -m unittest discover -s tools/wallet-fixtures -p test_stock_ui.py
@@ -50,23 +50,18 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends zbar-tools nginx postgresql-16
           curl --fail --silent --show-error --location --retry 2 \
-            https://github.com/cashubtc/wallet/releases/download/v1.0.2/cashu-wallet-android-v1.0.2.apk \
-            -o "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+            https://github.com/cashubtc/wallet/releases/download/v1.0.5/cashu-wallet-android-v1.0.5.apk \
+            -o "$RUNNER_TEMP/cashu-wallet-android-v1.0.5.apk"
           (cd "$RUNNER_TEMP" && sha256sum --strict --check <<'EOF'
-          5ec4055506f0d58a9964b4d31efe769945ca52a68de1e0ca6b244ff70dce9d66  cashu-wallet-android-v1.0.2.apk
+          2457bed723c8aae9d0192bbb440caf12ce157fdbbf192f3b58c23108f80ef579  cashu-wallet-android-v1.0.5.apk
           EOF
           )
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          "$build_tools/apksigner" verify --print-certs "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk"
+          "$build_tools/apksigner" verify --print-certs "$RUNNER_TEMP/cashu-wallet-android-v1.0.5.apk"
       - name: Prepare the pinned disposable mint
         run: |
-          python -m pip install --disable-pip-version-check 'poetry==2.3.2'
-          mint_patches="$GITHUB_WORKSPACE/fixture/lightning-goats/deploy/breez-reserve/mint"
-          git -C fixture/nutshell apply "$mint_patches/nutshell.patch" "$mint_patches/runtime-deps.patch"
-          cd fixture/nutshell
-          export POETRY_VIRTUALENVS_IN_PROJECT=true POETRY_INSTALLER_RE_RESOLVE=false
-          poetry env use "$(command -v python)"
-          poetry install --only main --no-root --no-interaction
+          python -m pip install --disable-pip-version-check 'poetry==2.5.4'
+          bash tools/protocol-harness/prepare-mint.sh fixture/lightning-goats fixture/nutshell
       - name: Enable emulator acceleration
         run: |
           printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -74,7 +69,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Create and parse a stock wallet request
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: default
@@ -82,7 +77,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: python3 tools/wallet-fixtures/stock-android.py "$RUNNER_TEMP/cashu-wallet-android-v1.0.2.apk" target/debug/examples/issuance_fixture "$RUNNER_TEMP/stock-locked-request"
+          script: python3 tools/wallet-fixtures/stock-android.py "$RUNNER_TEMP/cashu-wallet-android-v1.0.5.apk" target/debug/examples/issuance_fixture "$RUNNER_TEMP/stock-locked-request"
       - name: Enroll the stock wallet request in disposable PostgreSQL
         run: |
           pg=/usr/lib/postgresql/16/bin
