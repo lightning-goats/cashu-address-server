@@ -54,10 +54,14 @@ export async function pair(session, {budget, expires, permissions = methods, cha
     // Return the pairing key to the test client only. Never keep it in the service.
     return {id:record.id, secret:client, client:record.client};
 }
+function retire(g) {
+    g.revoked = true;
+    delete g.server;
+}
 export async function revoke(session, id) {
     await withWalletWriter(async () => {
         const {box,state} = await session.read();
-        grant(state,id).revoked = true;
+        retire(grant(state,id));
         await session.commit(box,state);
     });
 }
@@ -138,11 +142,18 @@ async function make(session, call, rpc) {
 export async function collect(session, config, rpc, paymentHash) {
     const record = (await session.read()).state.bills.find(entry => entry.terms?.payment_hash === paymentHash);
     const proofs = await rpc({op:"issue",id:record.id});
+    const receipt = await rpc({op:"test_evidence",id:record.id});
+    check(receipt.payment_hash === paymentHash && receipt.amount === record.terms.amount &&
+        hash(receipt.preimage) && await sha(hex.decode(receipt.preimage)) === paymentHash &&
+        uint(receipt.paid_at) && receipt.paid_at >= record.terms.created_at, "INTERNAL");
     const encoded = getEncodedToken({mint:config.mint,unit:"sat",proofs:proofs.map(forSdk)});
     const result = await importToken({
         read: () => session.read(),
         commit: async (box,next) => {
-            if (next.pending) next.pending.bill = record.id;
+            if (next.pending) {
+                next.pending.bill = record.id;
+                next.pending.evidence = receipt;
+            }
             return session.commit(box,next);
         },
     },config,encoded,true);
@@ -162,8 +173,15 @@ function budget(state, call, maximum) {
 export function sharedSession(session, config) {
     return {
         read: () => session.read(),
-        async commit(box,next) {
+        async commit(box,next,guard) {
             const {state:previous} = await session.read();
+            // A backup cannot attest revocation or budget changes since it
+            // was taken. Retire every connection in the same write that
+            // reconciles the backup. Keep the pending operation's principal
+            // for owner recovery. Never substitute a new app for that owner.
+            if (previous.restoreCheck) {
+                for (const g of next.connections ?? []) retire(g);
+            }
             const pending = previous.pending;
             if (pending?.kind === "melt" && pending.app && !next.pending) {
                 const entry = next.activity?.at(-1);
@@ -184,10 +202,15 @@ export function sharedSession(session, config) {
                 const receipt = next.activity.at(-1);
                 check(term.state === "pending" && receipt.type === "lightning" &&
                     receipt.direction === "received" && msat(receipt.amount+receipt.fee) === term.amount);
+                const proof = pending.evidence;
+                check(proof.payment_hash === term.payment_hash && proof.amount === term.amount &&
+                    await sha(hex.decode(proof.preimage)) === term.payment_hash,"INTERNAL");
                 term.fees_paid = msat(receipt.fee);
+                term.preimage = proof.preimage;
                 term.state = "settled";
-                term.settled_at = now();
+                term.settled_at = proof.paid_at;
             }
+            guard?.(previous);
             return session.commit(box,next);
         },
     };
@@ -208,6 +231,7 @@ function spendingSession(session, call, review) {
                     state:"pending", created_at:now(), fees_paid:0}};
                 check(unexpired(payment.request),"PAYMENT_FAILED");
                 budget(next,call,review.maximum);
+                return session.commit(box,next,current => budget(current,call,review.maximum));
             }
             return session.commit(box,next);
         },
@@ -286,7 +310,8 @@ export async function execute(session,config,call,rpc) {
     switch (call.method) {
     case "get_info":
         fields(params,[]);
-        return {alias:"Offline test",network:"mainnet",methods:g.methods,
+        return {...await rpc({op:"test_node"}),alias:"Offline test",color:"#284660",
+            network:"mainnet",methods:g.methods,
             extensions:g.methods.includes("list_transactions") ? ["05"] : []};
     case "get_balance":
         fields(params,[]);

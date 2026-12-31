@@ -102,6 +102,17 @@ async function check() {
         assert.equal((await snapshot()).calls.created,2);
         const old = balance(await wallet.state());
         await wallet.reopen();
+        const prior = (await wallet.session.read()).box.revision;
+        const wrongProof = async request => {
+            const result = await rpc(request);
+            if (request.op === "test_evidence") result.preimage = "0".repeat(64);
+            return result;
+        };
+        await assert.rejects(collect(wallet.session,config,wrongProof,once.payment_hash),{code:"INTERNAL"});
+        assert.equal((await wallet.session.read()).box.revision,prior);
+        assert.equal(balance(await wallet.state()),old);
+        assert.equal((await snapshot()).calls.issued,1);
+        console.log("PASS wrong incoming proof refused after issue, wallet unchanged");
         wallet.discard = "/v1/swap";
         assert.deepEqual(await collect(wallet.session,config,rpc,once.payment_hash), {kind:"pending"});
         await wallet.reopen();
@@ -109,6 +120,7 @@ async function check() {
         assert.deepEqual(await collect(wallet.session,config,rpc,once.payment_hash), {kind:"duplicate",sats:0});
         const paid = await use(action(c,"lookup_invoice",{invoice:once.invoice}));
         assert.deepEqual([paid.state,paid.amount,paid.fees_paid],["settled",21000,1000]);
+        assert.equal(await sha(hex.decode(paid.preimage)),once.payment_hash);
         snap = await snapshot();
         assert.equal(snap.calls.issued,1);
         assert.equal(balance(await wallet.state()),old+20);

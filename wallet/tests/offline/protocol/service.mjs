@@ -26,9 +26,10 @@ function sign(g,kind,tags,content) {
 }
 
 async function current(wallet,id) {
-    if (!wallet.live) return;
-    const {state} = await wallet.session.read();
-    if (state.restoreCheck || !wallet.live) return;
+    const session = wallet.session;
+    if (!wallet.live || !session) return;
+    const {state} = await session.read();
+    if (state.restoreCheck || !wallet.live || session !== wallet.session) return;
     try {
         const g = grant(state,id);
         if (g.channel === "app") return g;
@@ -46,6 +47,7 @@ export async function info(wallet,id) {
 }
 
 export async function response(wallet,id,raw) {
+    const session = wallet.session;
     const event = structuredClone(raw);
     const g = await current(wallet,id);
     if (!g || event?.kind !== 23194 || event.pubkey !== g.client ||
@@ -65,7 +67,6 @@ export async function response(wallet,id,raw) {
         try { command = JSON.parse(v2.decrypt(event.content,key)); } catch { return; }
         if (!command || typeof command.method !== "string" || !/^[a-z0-9_]{1,64}$/.test(command.method)) return;
         method = command.method;
-        const session = wallet.session;
         const call = {id, client:event.pubkey, channel:"app", method, params:command.params,
             event:event.id,expires,live:() => wallet.live && wallet.session === session};
         result = await execute(session,wallet.config,call,wallet.rpc);
@@ -73,7 +74,7 @@ export async function response(wallet,id,raw) {
         const code = failure instanceof Refusal ? failure.code : "INTERNAL";
         error = {code,message:reasons[code]};
     }
-    if (now() >= expires || !await current(wallet,id)) return;
+    if (!await current(wallet,id) || wallet.session !== session || now() >= expires) return;
     const content = v2.encrypt(JSON.stringify({result_type:method,result,error}),key);
     return sign(g,23195,[["p",g.client],["e",event.id],encryption],content);
 }

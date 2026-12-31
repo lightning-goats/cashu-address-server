@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import {generateSecretKey, getPublicKey} from "nostr-tools/pure";
-import {createVault, unlockVault} from "../../../src/vault.js";
+import {createVault, restoreVault, unlockVault} from "../../../src/vault.js";
 import {newWallet} from "../../../src/wallet.js";
 import {fixture} from "../fixture.mjs";
 import {now,sharedSession} from "./account.mjs";
@@ -15,6 +15,10 @@ export async function lab(python, mode = "invoice", recipient = false) {
         async reopen() {
             await rpc({op:"reopen"});
             this.session = sharedSession(await unlockVault(config,password),config);
+        },
+        async restore(box) {
+            const bytes = new Blob([JSON.stringify(box)]);
+            this.session = sharedSession(await restoreVault(config,password,bytes),config);
         },
         async state() { return (await this.session.read()).state; },
         snapshot: () => rpc({op:"snapshot"}),

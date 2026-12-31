@@ -46,6 +46,7 @@ available client packages. No client package is a product requirement.
 ```sh
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/writer.mjs "$PYTHON"
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/interop.mjs "$PYTHON"
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/lifecycle.mjs "$PYTHON"
 ```
 
 See the [protocol matrix](../../../docs/wallet-acceptance.md) for the
@@ -77,6 +78,21 @@ specification and the separate attended release gate.
   zero-input-fee control still charges 1 sat on its simulated external
   route. Neither case pays an internal public invoice. The latter path
   stays disabled without an authoritative, recoverable exclusion decision.
+
+The lifecycle test drops the service connection, locks the session and
+checks that no app can start work after foreground loss. It restores a
+pre-revocation snapshot and a separate pending operation into empty stores.
+The test adapter retires every restored connection as part of reconciliation.
+The owner can finish the original quote. A fresh pairing cannot inherit
+the old proof. A production wallet would also need durable protection
+against running old profiles concurrently on separate devices.
+
+The node identity, block information and proof for an issued incoming
+invoice come from the disposable test fabric. A wrong proof must stop
+credit even after issue. The test verifies the matching hash before
+committing the incoming receipt and again when restoring a pending claim.
+A real wallet needs a reviewed, authenticated source of that evidence.
+These test-only calls are unavailable to the public client.
 
 All inputs are ephemeral. The simulated reserve and CAS substitute survive
 issuer and wallet reopen in memory. The tests do not cover their own power

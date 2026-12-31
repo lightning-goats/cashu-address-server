@@ -185,7 +185,7 @@ class Incoming:
         bill = self.bills[op]
         key = bill["public"]["payment_hash"]
         if key not in reserve.paid:
-            reserve.fund(key)
+            reserve.accept(bill["public"]["invoice"])
         async with asyncio.timeout(4):
             while True:
                 status = await ledger.get_mint_quote(bill["quote"])
@@ -230,6 +230,10 @@ async def serve(send, ppk):
                     funded = True
                     proofs = await fund(ledger, reserve, 256)
                     send([dict(id=p.id, amount=p.amount, secret=p.secret, C=p.C) for p in proofs])
+                elif action == "test_node":
+                    # The synthetic issuer is the only node in this fixture.
+                    send(dict(pubkey=reserve.signer.public_key.format().hex(),
+                              block_height=0, block_hash=hashlib.sha256(b"offline block").hexdigest()))
                 elif action == "order":
                     send(reserve.order(request))
                 elif action == "link":
@@ -248,6 +252,13 @@ async def serve(send, ppk):
                     send(await incoming.prepare(ledger, request))
                 elif action == "issue":
                     send(await incoming.issue(ledger, reserve, request["id"]))
+                elif action == "test_evidence":
+                    # Test fabric only. There is no such wallet API on the reserve.
+                    bill = incoming.bills[request["id"]]
+                    quote = await ledger.get_mint_quote(bill["quote"])
+                    paid = reserve.accepted(quote.request)
+                    assert quote.issued and paid
+                    send(dict(**paid, preimage=reserve.inbound[quote.request][1]))
                 elif action == "hold":
                     reserve.held = request["enabled"]
                     send(True)

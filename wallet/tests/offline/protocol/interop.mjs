@@ -47,13 +47,20 @@ async function run() {
         assert.deepEqual(status.tags,[["encryption","nip44_v2"],["extensions","05"]]);
         stage = "independent SDK QR";
         sdk = new NWCClient({nostrWalletConnectUrl:await roundTrip(pairingUri(a)),logger:quiet});
-        assert.deepEqual((await sdk.getInfo()).methods,methods);
+        const details = await sdk.getInfo();
+        assert.deepEqual(details.methods,methods);
+        assert.match(details.pubkey,/^0[23][0-9a-f]{64}$/);
+        assert.equal(details.block_height,0);
+        assert.match(details.block_hash,/^[0-9a-f]{64}$/);
+        assert(!details.notifications);
         assert.equal((await sdk.getBalance()).balance,256000);
         stage = "SDK incoming";
         const bill = await sdk.makeInvoice({amount:1000,description:"one"});
         const credit = await collect(wallet.session,config,rpc,bill.payment_hash);
         assert.deepEqual(credit,{kind:"credited",sats:1});
-        assert.equal((await sdk.lookupInvoice({invoice:bill.invoice})).state,"settled");
+        const credited = await sdk.lookupInvoice({invoice:bill.invoice});
+        assert.equal(credited.state,"settled");
+        await verifyPayment(credited,bill,0);
         stage = "SDK outgoing";
         const first = await rpc({op:"order",msat:1000});
         const result = await sdk.payInvoice({invoice:first.invoice});
@@ -102,7 +109,9 @@ async function run() {
         assert.equal(pending.amount,21000);
         assert.deepEqual((await client.send(request)).result,pending);
         assert.equal((await snapshot()).calls.created,3);
-        assert.equal((await ok("lookup_invoice",{invoice:pending.invoice})).state,"pending");
+        const waiting = await ok("lookup_invoice",{invoice:pending.invoice});
+        assert.equal(waiting.state,"pending");
+        assert.equal(waiting.preimage,undefined);
         assert.equal((await ok("list_transactions")).transactions.length,0);
         assert.equal((await ok("list_transactions",{unpaid:true})).transactions.length,1);
         await assertNoSelfPayment(client,pending);
@@ -129,6 +138,9 @@ async function run() {
             invoice:second.invoice})).error.code,"NOT_FOUND");
         const all = await ok("list_transactions");
         assert.equal(all.total_count,2);
+        const received = all.transactions.find(row => row.type === "incoming");
+        await verifyPayment(received,pending,0);
+        assert.equal(received.settled_at,(await rpc({op:"accepted",invoice:pending.invoice})).paid_at);
         assert(all.transactions[0].created_at>=all.transactions[1].created_at);
         for (const [i,item] of all.transactions.entries()) {
             const page = await ok("list_transactions",{offset:i,limit:1});
