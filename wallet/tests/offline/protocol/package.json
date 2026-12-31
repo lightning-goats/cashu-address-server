@@ -1,0 +1,11 @@
+{
+  "name": "cas-offline-protocol-clients",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@getalby/sdk": "9.0.0",
+    "qrcode": "1.5.3",
+    "ws": "8.18.3",
+    "zxing-wasm": "2.2.4"
+  }
+}

@@ -34,3 +34,53 @@ A relay double cannot establish WebSocket delivery, browser storage or
 background availability. These tests do not exercise the CAS deployment,
 a public Lightning invoice, or a release artifact. They cannot authorize
 an internal melt or a change to fees.
+
+## NIP-47 and external pricing control
+
+The protocol harness is an isolated experiment, outside the app build.
+Use the same patched source and interpreter. The two runs below also
+need the client dependencies pinned in `protocol/package.json`. Use an
+isolated test dependency tree, or point `NODE_PATH` at matching, already
+available client packages. No client package is a product requirement.
+
+```sh
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/writer.mjs "$PYTHON"
+PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/interop.mjs "$PYTHON"
+```
+
+See the [protocol matrix](../../../docs/wallet-acceptance.md) for the
+specification and the separate attended release gate.
+
+- The app SDK reads a disposable in-memory QR. A second client implements
+  its own connection, signing, NIP-44 v2 encryption, discovery, subscriptions
+  and correlation. Both use signed WebSocket frames over paired streams.
+  The service advertises only allowed methods. History is extension 05.
+  Notifications are absent. Bare or legacy encryption requests receive
+  a v2-only error with unknown result type. A legacy-only client cannot
+  decrypt this response. The test exercises no NIP-04 fallback.
+- The reference wallet accepts fixed, whole-sat BOLT11 invoices. The
+  disconnected test adapter produces the required wire prefix with
+  throwaway keys, no Lightning node and no route. External invoice and
+  LNURL services are simulated. The issuer, wallet, NUT-20 claim, NUT-11
+  lock, proof checks, quote, change and fee calculations are real test code.
+  Amountless or sub-sat requests are refused. The fixture supports 900
+  second creation terms. A pre-existing invoice always uses invoice payment.
+- Send, two grants and a mock local agent contend for the existing wallet
+  writer. There is one proof inventory and one pending operation. The
+  encrypted test session associates the app with the pending quote and
+  the existing Activity update. Only its principal may recover the result.
+  Reservations exclude whole selected proofs. Budgets check the maximum
+  including input fees and the quoted routing reserve. History reports
+  the actual paid fees after verified change.
+- The positive-fee control exercises the old proof schedule with a 3 sat
+  fee reserve, 1 sat final routing charge and 1 sat input fee. The
+  zero-input-fee control still charges 1 sat on its simulated external
+  route. Neither case pays an internal public invoice. The latter path
+  stays disabled without an authoritative, recoverable exclusion decision.
+
+All inputs are ephemeral. The simulated reserve and CAS substitute survive
+issuer and wallet reopen in memory. The tests do not cover their own power
+loss. Lifecycle gating uses a foreground flag. Browser suspension, actual
+pairing UI, background availability, TLS, notification extensions, durable
+server-side receipts, independent host verification and a signed release
+are outside this test. The agent fixture has no MCP listener or credentials.

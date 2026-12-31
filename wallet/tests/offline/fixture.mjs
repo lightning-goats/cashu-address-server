@@ -4,9 +4,11 @@ import {fileURLToPath} from "node:url";
 import {createInterface} from "node:readline";
 import assert from "node:assert/strict";
 
-export function fixture(python) {
+export function fixture(python, mode = 'direct') {
+    assert(['direct','invoice','old'].includes(mode));
+    const file = mode === 'direct' ? './mint.py' : './invoices.py';
     if (!python || !process.env.PYTHONPATH) throw new Error("test interpreter and sources required");
-    const child = spawn(python, ["-Bu", fileURLToPath(new URL("./mint.py", import.meta.url))], {
+    const child = spawn(python, ["-Bu", fileURLToPath(new URL(file, import.meta.url)), ...(mode === "old" ? ["--old"] : [])], {
         env: {PYTHONPATH: process.env.PYTHONPATH, PATH: process.env.PATH},
         stdio: ["pipe", "pipe", "pipe"],
     });
