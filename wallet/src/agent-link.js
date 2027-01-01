@@ -69,7 +69,7 @@ export async function linkAgent({session, config, pairing, unlocked, onClose, on
                 if (!connected() || !message?.id) return close();
                 socket.send(JSON.stringify({id:message.id,error:error instanceof AccessError ? error.message : "unavailable"}));
             } finally {
-                if (message?.name === "execute_payment") onChange?.();
+                if (["prepare_payment","execute_payment"].includes(message?.name)) onChange?.();
             }
         });
     });

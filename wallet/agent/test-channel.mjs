@@ -17,7 +17,7 @@ import {findDirectRecipient} from "../src/direct-cashu.js";
 import {deliverDirectCashu} from "../src/direct-delivery.js";
 import {reviewSpend} from "../src/spend.js";
 import {balance, receiveRequest, newWallet, reconcileRestored} from "../src/wallet.js";
-import {restoreVault} from "../src/vault.js";
+import {restoreVault, withWalletWriter} from "../src/vault.js";
 
 const read = "wallet:read", write = "wallet:read wallet:prepare wallet:execute";
 
@@ -177,6 +177,9 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         const receipt = await call(reader,"wallet_receipt",{operation_id:incoming[0].operation_id});
         assert.equal(receipt.status,"credited");
         assert.equal(receipt.amount_sat,1);
+        assert.match(receipt.receipt_reference,/^[a-f0-9]{32}$/);
+        assert.notEqual(receipt.operation_id,sent.id);
+        assert.equal(receipt.receipt_reference,(await sender.state()).activity.at(-1).reference);
         await call(reader,"wallet_receipt",{operation_id:sent.id},true);
         console.log("PASS ordinary Direct Cashu 1 -> 0 and 0 -> 1, zero receipt fee, wrong-wallet receipt denied");
 
@@ -193,7 +196,23 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await review({...args,amount_sat:"1"},true);
         await review({...args,external:true},true);
         const firstQuote = await review();
+        const allowance = async (value,limit) => {
+            const info = await call(writer,"wallet_info");
+            assert.deepEqual([info.allowance,info.remaining_sat],[value,limit]);
+        };
+        await allowance("reviewed",1);
+        assert.equal((await call(reader,"wallet_info")).allowance,"read_only");
+        // An unrelated wallet revision invalidates even a still-live quote.
+        await withWalletWriter(async () => {
+            const {box,state} = await guest.session.read();
+            await guest.session.commit(box,state);
+        });
+        await allowance("stale_review",0);
+        await exec(writer,firstQuote.operation_id,true);
+        await review(args,true);
+        await review({...args,request_id:crypto.randomUUID()},true);
         await revokeAgent(guest.session,principal);
+        await allowance("revoked",0);
         await exec(writer,firstQuote.operation_id,true);
         await review({...args,request_id:crypto.randomUUID()},true);
         await revokeAgent(guest.session,principal,true);
@@ -211,8 +230,10 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         const now = Date.now;
         try {
             Date.now = () => quote.expires_at_ms+1;
+            await allowance("stale_review",0);
             await exec(writer,id,true);
             Date.now = () => quote.expires_at_ms+300000;
+            await allowance("expired",0);
             await exec(writer,id,true);
         } finally { Date.now = now; }
         const atReview = await snapshot();
@@ -252,6 +273,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await attach();
         stage("restore and lost delivery acknowledgment");
         const restored = await exec(writer,id);
+        await allowance("used",0);
         assert.equal(restored.status,"pending_delivery");
         assert.equal(gifts.size,2);
         configure({relayMode:"accept"});
@@ -260,6 +282,8 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal((await get()).reserved_sat,0);
         assert.equal(balance(await sender.state()),0);
         assert.deepEqual(await claim(sender),{kind:"credited",sats:1});
+        assert.notEqual(restored.receipt_reference,receipt.receipt_reference);
+        assert.equal(restored.receipt_reference,(await sender.state()).activity.at(-1).reference);
         assert.equal((await status(id)).status,"redeemed");
         assert.equal((await exec(writer,id)).status,"redeemed");
         await exec(writer,crypto.randomUUID(),true);

@@ -43,6 +43,15 @@ test("outputs use a field whitelist and never forward raw wallet state", () => {
     const received = {...data,direction:"received",status:"credited",at_ms:10};
     assert.deepEqual(project("wallet_receipt",{...received,extra:"fixture"},args),received);
     assert.throws(()=>project("wallet_receipt",{...received,direction:"sent"},args));
+    for (const bad of [null,"","a".repeat(31),"f".repeat(33),"Z".repeat(32),["a".repeat(32)]]) {
+        assert.throws(()=>project("wallet_receipt",{...received,receipt_reference:bad},args));
+    }
+    const expired = {method:"direct_cashu",unit:"sat",internal_only:true,maximum_fee_sat:0,
+        remaining_sat:0,allowance:"stale_review"};
+    assert.deepEqual(project("wallet_info",expired,{}),expired);
+    assert.throws(()=>project("wallet_info",{...expired,remaining_sat:1},{}));
+    assert.throws(()=>project("wallet_info",{...expired,allowance:"ready"},{}));
+    assert.throws(()=>project("wallet_info",{...expired,allowance:"unknown"},{}));
 });
 
 test("a reader belongs to exactly one OAuth audience, client, issuer and subject", () => {

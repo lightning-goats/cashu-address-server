@@ -2,7 +2,7 @@ import {forSdk, sats, stored, sum} from "./amounts.js";
 import {Amount, getEncodedToken, hasValidDleq, OutputData} from "@cashu/cashu-ts";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
-import {isLockedTo, openMint} from "./wallet.js";
+import {directReference, isLockedTo, openMint} from "./wallet.js";
 import {findDirectRecipient, sameDirectRecipient} from "./direct-cashu.js";
 import {eligibleProofs, requireFreeSwap} from "./internal-policy.js";
 
@@ -199,7 +199,7 @@ async function commitHandoff(session,box,state,wallet,keep,send) {
     const handoff = {id:pending.id, amount:pending.amount, proofs:send.map(stored),
         ...(pending.recipient && {recipient:pending.recipient}), ...(pending.direct && {direct:pending.direct})};
     const entry = {direction:"sent", type:"cashu", at:Date.now(), amount:pending.amount, fee:pending.fees,
-        ...(pending.direct && {direct:true, operation:pending.id})};
+        ...(pending.direct && {direct:true, operation:pending.id,reference:await directReference(box.mint,send)})};
     await session.commit(box,{...state,pending:null,proofs:[...remaining,...keep.map(stored)],
         outbox:[...(state.outbox ?? []),handoff],activity:[...(state.activity ?? []),entry]});
     return {kind:"ready",id:handoff.id, ...(handoff.direct && {

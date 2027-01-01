@@ -157,6 +157,16 @@ async function fingerprints(proofs) {
         hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(secret))))));
 }
 
+// Match the exact original locked set on the two devices without sharing a
+// proof, local operation ID, owner, relay identifier or free-form message.
+// Encode a canonical unordered set so that replay and restore agree.
+export async function directReference(mint,proofs) {
+    const ids = await fingerprints(proofs);
+    const value = JSON.stringify(["cas-direct-receipt-v1",mint,ids.sort()]);
+    const digest = await crypto.subtle.digest("SHA-256",encoder.encode(value));
+    return hex(new Uint8Array(digest,0,16));
+}
+
 function freeze(preview, ids) {
     if (!preview.keepOutputs?.length || preview.sendOutputs?.length || preview.unselectedProofs?.length ||
         sats(preview.amount) < 1) {
@@ -210,7 +220,8 @@ async function commitOutputs(session, box, state, wallet, proofs) {
     const entry = {
         direction: "received", type: state.pending.receipt ? "lightning" : "cashu",
         at: Date.now(), amount: state.pending.amount, fee: state.pending.fees,
-        ...(state.pending.direct && {direct:true, operation:state.pending.operation}),
+        ...(state.pending.direct && {direct:true, operation:state.pending.operation,
+            reference:await directReference(box.mint,state.pending.inputs)}),
     };
     const next = {...state, pending: null, activity: [...(state.activity ?? []), entry],
         proofs: [...state.proofs, ...proofs.map(stored)], imported: [...state.imported, ...state.pending.ids]};

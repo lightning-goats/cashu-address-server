@@ -120,6 +120,13 @@ debit and one credit on reopen. Expect no reservations, zero fees, unchanged
 backing and zero additional reserve calls. Check external pricing and the
 invoice guard separately with the issuer and protocol controls below.
 
+After the measured round trip the browser harness runs a separate equal-value
+control. It adds another 1 sat credit, finds the **older** receipt from the
+original sender's private reference, expires a new review, checks that both
+interfaces withdraw the allowance, then manually returns the extra sat.
+Expect four additional swaps in that control only. No payment references,
+proofs or wallet identifiers belong in evidence logs.
+
 ## NIP-47 and external pricing control
 
 The protocol harness is an isolated experiment, outside the app build.

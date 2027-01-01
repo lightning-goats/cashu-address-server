@@ -1,11 +1,11 @@
 import {linkAgent} from "./agent-link.js";
-import {authorizeReturn, revokeAgent} from "./agent-wallet.js";
+import {authorizeReturn, returnAllowance, revokeAgent} from "./agent-wallet.js";
 import {findDirectRecipient} from "./direct-cashu.js";
 import {lockFingerprint} from "./wallet.js";
 
 // Owner-only controls. No method in the MCP router invokes these actions.
 export function agentPanel({node,action,notice,render,context}) {
-    let connection, reviewed;
+    let connection, reviewed, refresh;
     const address = node("agent-destination");
     const fingerprint = node("agent-fingerprint");
     const file = node("agent-file");
@@ -17,6 +17,7 @@ export function agentPanel({node,action,notice,render,context}) {
     }
 
     function close() {
+        clearTimeout(refresh);
         connection?.close();
         connection = undefined;
         file.value = address.value = fingerprint.value = "";
@@ -28,22 +29,40 @@ export function agentPanel({node,action,notice,render,context}) {
         node("agent-panel").hidden = true;
     }
 
-    function show(state,binding) {
+    function show(state,binding,box) {
+        clearTimeout(refresh);
         node("agent-binding").textContent = binding;
         const access = state.agentAccess;
         const linked = connection?.connected() && access?.principal === connection.principal &&
             access.link === connection.link && access.expires > Date.now();
         const grant = access?.grant;
-        const active = grant && !grant.revoked && !grant.used && grant.expires > Date.now();
+        const allowance = returnAllowance({state,box},linked && connection.allowReturn);
         node("agent-panel").hidden = false;
         node("agent-connect").hidden = Boolean(linked);
         node("agent-disconnect").hidden = !access;
         node("agent-revoke").hidden = !grant || grant.revoked;
         node("agent-allowance").hidden = !linked || !connection.allowReturn || Boolean(grant) || Boolean(state.pending) || state.restoreCheck === true;
-        const permission = active && connection?.allowReturn ? "1 sat allowed until " + new Date(grant.expires).toLocaleTimeString()
-            : grant?.used ? "Allowance used" : "Read only";
+        let permission = "Read only";
+        if (["ready","reviewed"].includes(allowance)) {
+            const deadline = grant.quote?.expires ?? grant.expires;
+            permission = "1 sat allowed until " + new Date(deadline).toLocaleTimeString();
+            // Update even on an idle page. Re-read the latest vault, never
+            // retain decrypted wallet data in the timer callback.
+            refresh = setTimeout(refreshPermission,Math.max(0,deadline - Date.now()));
+        } else if (allowance === "used") permission = "Allowance used";
+        else if (allowance === "reconcile") permission = "Read only. Resolve the pending operation.";
+        else if (allowance === "stale_review" || allowance === "expired") {
+            permission = "Read only. Review expired or wallet changed. Disconnect and pair again for a new local approval.";
+        }
         node("agent-state").textContent = linked ? "Connected · " + permission : "Disconnected";
     }
+
+    function refreshPermission() {
+        if (!connection?.connected()) return;
+        node("agent-state").textContent = "Checking permissions";
+        void render().catch(() => { if (connection) node("agent-state").textContent = "Permission unavailable"; });
+    }
+    document.addEventListener("visibilitychange",() => { if (!document.hidden) refreshPermission(); });
 
     address.oninput = fingerprint.oninput = forgetReview;
     node("agent-connect").onclick = () => action(async () => {

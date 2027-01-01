@@ -43,11 +43,15 @@ async def test():
                 assert balance["zero_rate_ready"] and balance["spendable_sat"] == 1
                 assert balance["reserved_sat"] == 0 and not balance["pending_operation"]
                 entries = (await read("wallet_history"))["entries"]
-                assert len(entries) == 1 and entries[0]["direction"] == "received"
-                entry = await read("wallet_receipt", operation_id=entries[0]["operation_id"])
+                incoming = [e for e in entries if e["direction"] == "received" and e["amount_sat"] == 1]
+                assert len(incoming) == fixture["count"]
+                matches = [e for e in incoming if e["receipt_reference"] == fixture["reference"]]
+                assert len(matches) == 1
+                entry = await read("wallet_receipt", operation_id=matches[0]["operation_id"])
                 assert entry["status"] == "credited" and entry["method"] == "direct_cashu"
+                assert entry["receipt_reference"] == fixture["reference"]
                 assert entry["amount_sat"] == 1 and entry["fee_sat"] == 0
-                refused = await client.call_tool("execute_payment", {"operation_id": entries[0]["operation_id"]})
+                refused = await client.call_tool("execute_payment", {"operation_id": matches[0]["operation_id"]})
                 assert refused.isError
 
 

@@ -314,8 +314,12 @@ async function run() {
     assert.equal(history.entries.length,1);
     const credited = await call("wallet_receipt",{operation_id:history.entries[0].operation_id});
     assert.deepEqual([credited.status,credited.amount_sat,credited.fee_sat],["credited",1,0]);
+    const reference = await first.locator("#activity-list code").first().textContent();
+    assert.match(reference,/^[a-f0-9]{32}$/);
+    assert.equal(credited.receipt_reference,reference);
     console.log("PASS real consent revoked at commitment, no fallback or mutation; ordinary Send 1 debit, 1 spendable by authenticated MCP");
-    if (process.env.CAS_MCP_PYTHON) {
+    async function independentReader(count) {
+        if (!process.env.CAS_MCP_PYTHON) return;
         stage = "independent Python reader";
         const reader = await new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
             client_id:settings.clientId,scope:"wallet:read"}).setIssuedAt().setExpirationTime("1m")
@@ -327,10 +331,11 @@ async function run() {
         });
         const finished = once(child,"close");
         child.stdin.on("error",()=>{});
-        child.stdin.end(JSON.stringify({reader,url:"https://"+authority+"/mcp",ca:root+"/server.crt"}));
+        child.stdin.end(JSON.stringify({reader,url:"https://"+authority+"/mcp",ca:root+"/server.crt",reference,count}));
         assert.equal((await finished)[0],0);
         console.log("PASS Python MCP SDK read-only discovery, spendable receipt and execution denial");
     }
+    await independentReader(1);
     stage = "wallet approval";
     await second.click("#agent-allowance summary");
     await second.fill("#agent-destination",addresses[0]);
@@ -349,7 +354,10 @@ async function run() {
     const result = await call("execute_payment",prepared);
     assert(["redeemed","pending_collection","reconcile"].includes(result.status));
     await until(async()=>await text(first,"balance")==="1" && await text(second,"balance")==="0");
-    assert.equal((await call("payment_status",prepared)).status,"redeemed");
+    const paid = await call("payment_status",prepared);
+    assert.equal(paid.status,"redeemed");
+    assert.equal(paid.receipt_reference,await first.locator("#activity-list code").first().textContent());
+    assert.notEqual(paid.receipt_reference,reference);
     assert.equal((await call("wallet_balance")).reserved_sat,0);
     await click(second,"agent-revoke");
     await until(async()=> (await text(second,"agent-state")).includes("Read only"));
@@ -369,6 +377,7 @@ async function run() {
         await click(page,"open");
         await until(async()=>await page.isVisible("#lock") && await text(page,"balance")===String(1-index));
         assert.equal(await page.locator("#activity-list li").count(),2);
+        assert.deepEqual(await page.locator("#activity-list code").allTextContents(),[paid.receipt_reference,reference]);
         for (const row of await page.locator("#activity-list li").allTextContents()) {
             assert(row.includes("Direct Cashu") && row.includes("0 sats fee"));
         }
@@ -379,6 +388,60 @@ async function run() {
     const end = await rpc({op:"snapshot"});
     assert.deepEqual(end,{...before,swaps:4});
     console.log("PASS one-use MCP return and revocation, one debit and credit each after reopening, no reservations, 4 swaps, 0 fees, unchanged backing, no external dispatch");
+
+    // Separate control outside the measured round trip. Make a later
+    // unrelated transfer for the same amount and match the *older* one.
+    stage = "equal-value receipt after reopening";
+    const sendOne = async (page,to) => {
+        await view(page,"send");
+        await page.fill("#address",to);
+        await page.fill("#address-amount","1");
+        await click(page,"review-address");
+        await click(page,"confirm-direct");
+        await until(async()=>await text(page,"balance")==="0");
+    };
+    await sendOne(first,addresses[1]);
+    await until(async()=>await text(second,"balance")==="1");
+    await view(second,"settings");
+    await second.setInputFiles("#agent-file",{...file,buffer:Buffer.from(JSON.stringify(bridge.createPairing()))});
+    await click(second,"agent-connect");
+    await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+    const equal = (await call("wallet_history")).entries.filter(e=>e.direction==="received" && e.amount_sat===1);
+    assert.equal(equal.length,2);
+    assert.notEqual(equal[0].receipt_reference,reference);
+    assert.equal(equal[0].receipt_reference,await first.locator("#activity-list code").first().textContent());
+    assert.deepEqual(equal.filter(e=>e.receipt_reference===reference),history.entries);
+    assert.deepEqual(await call("wallet_receipt",{operation_id:equal[1].operation_id}),credited);
+    await independentReader(2);
+    console.log("PASS both profiles match the original private receipt with a later unrelated 1 sat credit");
+
+    stage = "expired review on an idle panel";
+    if (!await second.locator("#agent-allowance").evaluate(n=>n.open)) await second.click("#agent-allowance summary");
+    await second.fill("#agent-destination",addresses[0]);
+    await second.fill("#agent-fingerprint",fingers[0]);
+    await click(second,"agent-review");
+    await click(second,"agent-grant");
+    await until(async()=> (await text(second,"agent-state")).includes("1 sat allowed"));
+    const expiring = await call("prepare_payment",{...request,request_id:crypto.randomUUID()});
+    await second.evaluate(deadline=>{
+        const now = Date.now;
+        window.resetTime = () => { Date.now=now; };
+        Date.now = () => deadline + 1;
+        document.dispatchEvent(new Event("visibilitychange"));
+    },expiring.expires_at_ms);
+    await until(async()=> (await text(second,"agent-state")).includes("new local approval"));
+    const expired = await call("wallet_info");
+    assert.deepEqual([expired.allowance,expired.remaining_sat],["stale_review",0]);
+    await call("execute_payment",{operation_id:expiring.operation_id},true);
+    await click(second,"agent-disconnect");
+    await until(async()=>await text(second,"agent-state")==="Disconnected" && !await second.isVisible("#agent-disconnect"));
+    await second.evaluate(()=>window.resetTime());
+    await sendOne(second,addresses[0]);
+    await until(async()=>await text(first,"balance")==="1");
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:8});
+    assert.equal(gifts.size,4);
+    assert.equal(forbidden.length,0);
+    console.log("PASS stale review reports 0 in MCP and requires fresh approval in Settings, separate manual control returned principal");
 }
 
 try { await run(); } catch (error) {

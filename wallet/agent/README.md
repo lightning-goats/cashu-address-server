@@ -80,7 +80,12 @@ immediately when access must stop. Stop the private listener if needed.
 4. For an independently approved disposable round trip, start at 1 and 0.
    Use ordinary Send to review a verified, opted-in address. Confirm debit 1,
    credit 1 and all fees 0. Require the second wallet's independent credited
-   receipt and spendable 1 before authorizing a return. A relay OK is insufficient.
+   receipt and spendable 1 before authorizing a return. In Activity, compare
+   the private receipt reference on each device. It commits to the mint and
+   exact original set of locked proofs. Local operation IDs differ. Do not
+   publish references or include them in a report. A match identifies this
+   transfer, without authenticating a sender's identity. Missing or ambiguous
+   references, including older history without a reference, require review.
 5. Only under separate specific approval, enable the service return capability,
    pair again with the same principal, and authorize the two extra OAuth scopes.
    The wallet owner verifies the destination and 16-digit hexadecimal spending
@@ -107,13 +112,20 @@ This is a test card for a future attended session. It grants no permission.
   `pending_incoming_sat` and `pending_operation`. Other sats are excluded from
   this route. History contains at most 20 Direct Cashu entries with local
   operation IDs. Look up the new incoming entry with `wallet_receipt` using
-  its `operation_id`. Report credit only if the new 1 sat entry is credited
+  its `operation_id`. Require an exact, unique `receipt_reference` match
+  with the sender's private Activity entry. Time, amount, position and local
+  IDs cannot identify a transfer across wallets. Never return the reference
+  in a public message. Report credit only if the new 1 sat entry is credited
   with 0 fee and your verified spendable balance increased by exactly 1 sat.
 - Stop and wait for explicit instructions. If a one-use return is approved,
   use `prepare_payment` with one lowercase UUID as `request_id`, the exact
   approved `address` and integer `amount_sat` of 1. Reuse that request ID
   for a lost preview. Check `method=direct_cashu`, destination, actual debit 1,
   expected credit 1, fee 0 and expiry. Do not substitute a zap or invoice.
+  Check `wallet_info` again. Only `allowance=reviewed` with `remaining_sat=1`
+  allows a return under that review. `expired` and `stale_review` require
+  the owner to disconnect, pair again and make a fresh local decision.
+  Never use a new request ID to replace an expired or changed review.
 - Only execute the reviewed `operation_id` while the approval is valid.
   Use `payment_status` with the same ID after any lost response. Never start
   another operation to resolve an uncertain one. `reviewed` expires within

@@ -253,7 +253,7 @@ async function render() {
     const {box, state} = await session.read();
     const binding = agent && await walletBinding(box);
     if (revision !== displayRevision) return;
-    agent?.show(state,binding);
+    agent?.show(state,binding,box);
     const melt = state.pending?.kind === "melt";
     const send = state.pending?.kind === "send";
     const inputs = melt ? state.pending.payload.inputs : send ? state.pending.inputs : [];
@@ -334,6 +334,15 @@ function renderActivity(entries) {
         time.dateTime = date.toISOString();
         time.textContent = date.toLocaleString();
         row.append(label, detail, time);
+        if (entry.direct && /^[a-f0-9]{32}$/.test(entry.reference)) {
+            const reference = document.createElement("code");
+            reference.textContent = entry.reference;
+            const info = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = "Private receipt reference";
+            info.append(summary,reference);
+            row.append(info);
+        }
         return row;
     };
     const rows = entries.slice(-activityLimit).reverse().map(rowFor);

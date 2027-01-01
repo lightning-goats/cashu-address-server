@@ -72,7 +72,8 @@ export function revokeAgent(session,principal,disconnect=false) {
 
 function visible(entry) {
     return {operation_id:entry.operation, direction:entry.direction, amount_sat:entry.amount,
-        fee_sat:entry.fee, at_ms:entry.at, method:"direct_cashu"};
+        fee_sat:entry.fee, at_ms:entry.at, method:"direct_cashu",
+        ...(entry.reference && {receipt_reference:entry.reference})};
 }
 
 function grantFor(access) {
@@ -88,6 +89,23 @@ function checkQuote(g,quote,access,box) {
         quote.review.pending.fees === 0 && quote.review.recipientFee === 0 &&
         matching(g.recipient,{...quote.review.pending.direct,mint:box.mint}) &&
         inTime(quote.expires) && quote.expires <= g.expires, "review_required");
+}
+
+// Share the same snapshot and quote rules with the local approval panel.
+// A stale quote can't be replaced by changing the request ID.
+export function returnAllowance({box,state},enabled) {
+    const a = state.agentAccess;
+    const g = a?.grant;
+    if (!enabled || !g) return "read_only";
+    if (g.revoked) return "revoked";
+    if (g.used) return "used";
+    if (!inTime(a.expires) || !inTime(g.expires)) return "expired";
+    try {
+        grantFor(a);
+        if (g.quote) checkQuote(g,g.quote,a,box);
+    } catch { return "stale_review"; }
+    if (state.pending || state.restoreCheck) return "reconcile";
+    return g.quote ? "reviewed" : "ready";
 }
 
 function presented(g,quote) {
@@ -206,10 +224,9 @@ export async function walletCall(channel,name,args) {
         let value;
         switch (name) {
             case "wallet_info": {
-                const grant = a.grant;
-                const active = grant && !grant.used && !grant.revoked && inTime(grant.expires);
+                const allowance = returnAllowance(snapshot,auth.scopes.includes("wallet:execute"));
                 value = {unit:"sat",method:"direct_cashu",internal_only:true,maximum_fee_sat:0,
-                    remaining_sat:active && auth.scopes.includes("wallet:execute") ? 1 : 0};
+                    allowance,remaining_sat:["ready","reviewed"].includes(allowance) ? 1 : 0};
                 break;
             }
             case "wallet_balance": value = await internalBalance(state,config); break;

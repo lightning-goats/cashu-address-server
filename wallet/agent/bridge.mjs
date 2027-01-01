@@ -14,17 +14,24 @@ const stages = new Set(["reserved","redeemed","pending_collection","pending_deli
 // Retain an explicit response allowlist at both ends of the private link.
 export function project(name,data,args) {
     const check = condition => { if (!condition) throw unavailable(); };
+    function reference(e) {
+        if (e.receipt_reference === undefined) return {};
+        check(typeof e.receipt_reference === "string" && /^[0-9a-f]{32}$/.test(e.receipt_reference));
+        return {receipt_reference:e.receipt_reference};
+    }
     function entry(e) {
         check(validId(e.operation_id) && ["sent","received"].includes(e.direction) &&
             validNumber(e.amount_sat) && validNumber(e.fee_sat) && validNumber(e.at_ms) &&
             e.method === "direct_cashu");
         return {operation_id:e.operation_id, amount_sat:e.amount_sat,fee_sat:e.fee_sat,
-            direction:e.direction,at_ms:e.at_ms,method:"direct_cashu"};
+            direction:e.direction,at_ms:e.at_ms,method:"direct_cashu",...reference(e)};
     }
     if (name === "wallet_info") {
         check(data.method === "direct_cashu" && data.unit === "sat" && data.internal_only === true && data.maximum_fee_sat === 0 &&
-            [0,1].includes(data.remaining_sat));
-        return {unit:"sat",method:"direct_cashu",internal_only:true,maximum_fee_sat:0,remaining_sat:data.remaining_sat};
+            ["ready","reviewed","read_only","used","revoked","expired","stale_review","reconcile"].includes(data.allowance) &&
+            data.remaining_sat === (["ready","reviewed"].includes(data.allowance) ? 1 : 0));
+        return {unit:"sat",method:"direct_cashu",internal_only:true,maximum_fee_sat:0,
+            remaining_sat:data.remaining_sat,allowance:data.allowance};
     }
     if (name === "wallet_balance") {
         const fields = ["spendable_sat","pending_incoming_sat","reserved_sat","other_sat"];
@@ -53,7 +60,7 @@ export function project(name,data,args) {
     check(validNumber(data.amount_sat) && validNumber(data.fee_sat));
     if (name === "execute_payment") check(data.amount_sat === 1 && data.fee_sat === 0);
     return {operation_id:data.operation_id,method:"direct_cashu",amount_sat:data.amount_sat,
-        fee_sat:data.fee_sat,status:data.status};
+        fee_sat:data.fee_sat,status:data.status,...reference(data)};
 }
 
 export function privateBridge(settings) {

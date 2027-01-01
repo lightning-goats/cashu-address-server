@@ -4,10 +4,10 @@ const id = {type:"string", pattern:"^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}
 const address = {type:"string",minLength:3,maxLength:254,pattern:"^[a-z0-9_-]{1,63}@[a-z0-9.-]+$"};
 const amount_sat = {type:"integer",const:1};
 const tools = [
-    ["wallet_info","Show Direct Cashu availability and the current access limits.",{}],
+    ["wallet_info","Check Direct Cashu allowance. On expired or stale_review stop and request fresh local approval.",{}],
     ["wallet_balance","Verify zero-rate spendable, reserved, pending and other sats.",{}],
     ["wallet_history","List up to 20 recent Direct Cashu entries for this wallet.",{}],
-    ["wallet_receipt","Look up a credited Direct Cashu receipt from history.",{operation_id:id}],
+    ["wallet_receipt","Look up a local credit. Privately match its receipt_reference to the sender's exact transfer. Amount alone cannot identify it.",{operation_id:id}],
     ["payment_status","Look up a reviewed or committed outgoing operation. A relay acknowledgment does not prove credit.",{operation_id:id}],
     ["prepare_payment","Review an internal Direct Cashu payment. Use a new UUID for a new request. No funds move.",{request_id:id,address,amount_sat},"wallet:prepare"],
     ["execute_payment","Commit the exact reviewed operation once. If interrupted, reuse the same operation ID.",{operation_id:id},"wallet:execute"],

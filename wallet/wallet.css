@@ -137,6 +137,8 @@ main { width: min(100% - 2rem, 35rem); margin: max(1.5rem, env(safe-area-inset-t
     border-bottom: 1px solid var(--line);
 }
 .payment-list li:last-child { border-bottom: 0; }
+:is(.payment-list, #activity-list) li details { grid-column: 1 / -1; min-width: 0; margin: 0; }
+:is(.payment-list, #activity-list) li code { overflow-wrap: anywhere; user-select: all; }
 .payment-list li span { grid-row: 2; color: var(--muted); font-size: .86rem; }
 .payment-list li time { grid-row: 1 / span 2; align-self: center; color: var(--muted); font-size: .78rem; text-align: right; }
 .operation-status { padding: .7rem 1rem; color: var(--yellow); border: 1px solid var(--line); border-radius: .7rem; }
