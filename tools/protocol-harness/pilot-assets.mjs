@@ -46,8 +46,17 @@ export async function walletOrigin({owners,signer,host,relay}) {
         console.log("Static file inventory",name,hash);
         return {dist,csp,runtime};
     }
-    const candidate=assemble("with-link",true,"c4eda0c6f3dfd2f20e8d3cb4d18c55ac704b264f82a206ceb74ce6dff93b3a9a");
-    const fallback=assemble("without-link",false,"3bd499b522c0e6514e8104819466063f72ee9488413ed783a547759ecd249d13");
+    const inventories = new Map([
+        ["81ed158ead7d4281bff307b61f961eae4dd7f2c9",[
+            "85786d7ba489b8a34ab3cd7118e9bc4911f8bb36b6e636a66717a3b83ee01367",
+            "206522dd523726fd07bf498cf7a81affbc727b39a82f5cdb26b00d08ada05393"]],
+        ["c879c868e716e261d8cd8d5858b2626131b05164",[
+            "174b3adcdaf877d5fd9590db68677ba3dcb4370ca9ed4e60869ce496021bd364",
+            "0615efb803903d6a95dbbf49b1ec598616bc1834199619c04398df6474f10a3d"]],
+    ]);
+    const [linked,restricted]=inventories.get(process.env.CAS_TEST_WALLET_REVISION);
+    const candidate=assemble("with-link",true,linked);
+    const fallback=assemble("without-link",false,restricted);
     let release=candidate, retiring=false;
 
     const tls={cert:readFileSync("server.crt"),key:readFileSync("server.key")};

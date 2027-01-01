@@ -10,7 +10,10 @@ if [[ ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     wallet=$(realpath -- "${CAS_TEST_WALLET_ROOT:?}")
     test_revision=7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd
     if [[ $1 == --inbox ]]; then
-        test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
+        test_revision=c879c868e716e261d8cd8d5858b2626131b05164
+        if [[ $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
+            test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
+        fi
     fi
     [[ "$(git -C "$wallet" rev-parse HEAD)" == "$test_revision" ]]
     [[ -z "$(git -C "$wallet" status --porcelain)" ]]
@@ -58,14 +61,18 @@ fi
 trap 'rm -rf -- "$work"' EXIT
 if [[ $test_driver == pilot_inbox.py ]]; then
     git -C "$wallet" archive HEAD -- wallet web/vendor/{jsQR,qrcode}.{LICENSE,js} | tar -xf - -C "$work"
-    ln -s -- "$wallet/wallet/node_modules" "$work/wallet/node_modules"
-    ln -s -- "$wallet/wallet/agent/node_modules" "$work/wallet/agent/node_modules"
+    # Symlinks to another checkout put that checkout's path in esbuild
+    # source comments. Use the archived lockfiles in a clean local tree.
+    for package in wallet wallet/agent; do
+        npm --prefix "$work/$package" ci --offline --ignore-scripts --no-fund --no-audit
+    done
     install -m 0644 "$here"/pilot-{inbox,assets}.mjs "$work/wallet/agent/"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
         -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com' \
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
     extra[0]="CAS_TEST_WALLET_ROOT=$work"
-    extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt")
+    extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt"
+            "CAS_TEST_WALLET_REVISION=$test_revision")
 fi
 support="$work/mint"
 mkdir "$support"

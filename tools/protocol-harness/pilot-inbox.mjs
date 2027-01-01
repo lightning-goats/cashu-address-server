@@ -295,8 +295,10 @@ async function interruptClaim({pages}) {
     stage="guest manual claim";
     dropManual=true;
     await claim.click();
-    await until(async()=>!dropManual&&(await text(second,"pending-balance")).includes("15 sats expected"));
-    assert.equal(await text(second,"balance"),"0");
+    // The zero-rate balance refresh finishes asynchronously after the
+    // pending label. Require both observations on the same render.
+    await until(async()=>!dropManual&&(await text(second,"pending-balance")).includes("15 sats expected") &&
+        await text(second,"balance")==="0");
     await rpc({op:"check",count:6});
     stage="close linked build with pending guest credit";
     for (const page of pages) {

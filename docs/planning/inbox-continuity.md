@@ -27,8 +27,12 @@ and the [positive-rate control](packaged-guest.md) remain separate checks.
    [Goats #223](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c)
    as in [paired recovery](paired-rehearsal.md#reproduce-with-disposable-identities).
 3. Follow the [gateway and SDK instructions](https://github.com/lightning-goats/cashu-address-server/blob/81ed158ead7d4281bff307b61f961eae4dd7f2c9/wallet/tests/offline/README.md#run-both-mcp-clients-through-the-packaged-listener).
-   Use a clean driver checkout at `81ed158ead7d4281bff307b61f961eae4dd7f2c9`
-   with both locked dependency trees under `wallet` and `wallet/agent`.
+   Use a clean checkout of the [#109 wallet](https://github.com/lightning-goats/cashu-address-server/commit/c879c868e716e261d8cd8d5858b2626131b05164)
+   at `c879c868e716e261d8cd8d5858b2626131b05164`. For the earlier
+   comparison use `81ed158ead7d4281bff307b61f961eae4dd7f2c9`.
+   Preload a dedicated npm cache for the two lockfiles under `wallet`
+   and `wallet/agent`. The test runs `npm ci --offline --ignore-scripts`
+   from each archived directory, with no external dependency symlinks.
    Use Node 24, Chromium with Playwright 1.66.1, the TypeScript SDK
    1.32.3 and a separate Python SDK environment with MCP 1.26.0,
    httpx 0.28.1 and OAuthlib 3.3.1. The
@@ -40,7 +44,8 @@ and the [positive-rate control](packaged-guest.md) remain separate checks.
 Run the following from **this** test revision for each PostgreSQL major.
 
 ```sh
-export CAS_TEST_WALLET_ROOT="$DRIVER_81ED158"
+export npm_config_cache="$OFFLINE_NPM_CACHE"
+export CAS_TEST_WALLET_ROOT="$DRIVER_C879C86"
 export CAS_MCP_BUNDLE="$EXTRACTED_CB7D1B6"
 export CAS_CHROMIUM="$ISOLATED_CHROMIUM"
 export CAS_MCP_PYTHON="$TEST_SDK_VENV/bin/python"
@@ -61,8 +66,15 @@ carries a native release signature.
 
 | Variant | SHA-256 of inventory | SHA-256 of wallet.js |
 | --- | --- | --- |
-| Linked | `c4eda0c6f3dfd2f20e8d3cb4d18c55ac704b264f82a206ceb74ce6dff93b3a9a` | `602ff857f503cfd4a2122072c5b8f61bf39bbff65082b98edf6538ea75b3517c` |
-| Restricted | `3bd499b522c0e6514e8104819466063f72ee9488413ed783a547759ecd249d13` | `f181f13beb0a54bf93390021c8d7b6e156fc27fa042d9d7d24f12f6664605f7b` |
+| #109 linked | `174b3adcdaf877d5fd9590db68677ba3dcb4370ca9ed4e60869ce496021bd364` | `a293e843627b81f8e8af2ee6809b7729c27292f0c91c7d2fdd43c13ced30ae5d` |
+| #109 restricted | `0615efb803903d6a95dbbf49b1ec598616bc1834199619c04398df6474f10a3d` | `9362ff82a653c2cbee9b05dd32bcc83e6ba1e43ef17acfaf68f46cd5d3e3405f` |
+| #107 linked | `85786d7ba489b8a34ab3cd7118e9bc4911f8bb36b6e636a66717a3b83ee01367` | `fb5b3bb8472f4625660e4cb8933ab7b1928829ee8dabcf832a1f6806e37ed1e7` |
+| #107 restricted | `206522dd523726fd07bf498cf7a81affbc727b39a82f5cdb26b00d08ada05393` | `4b2974f5f441e10d68e90daf891027d02c2d7502692fb4870701b3996752c02c` |
+
+These hashes supersede the two path-dependent frontend hashes from
+`bc6f256`. That test linked dependencies from another checkout. esbuild
+included that checkout path in source comments. The signed native
+archives and the original #103 listener are unchanged.
 
 Both use internal-only Direct, multiple accounts, signed delivery and
 automatic inbox. Only the linked variant has the test bridge origin in
