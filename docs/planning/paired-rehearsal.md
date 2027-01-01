@@ -148,6 +148,11 @@ test route key. This check covers encrypted recovery with the same issuer,
 separately from the pre-admission replay. It does not claim recovery of a
 production signer, wallet, relay or reserve.
 
+For a separate two-owner trial that keeps the incumbent automatic inbox
+running with the same CAS identities as ordinary Send and private MCP,
+use [inbox continuity and rollback](inbox-continuity.md). It interrupts
+a manual guest claim during removal of the private wallet link.
+
 ## Freshness and rollback before any live decision
 
 Use the [disaster recovery procedure](../disaster-recovery.md) and the

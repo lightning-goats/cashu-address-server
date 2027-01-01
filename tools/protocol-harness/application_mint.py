@@ -361,8 +361,10 @@ def disposable_postgres(root, binaries, project=PROJECT):
 
 
 @contextmanager
-def ingress(root, project=PROJECT):
+def ingress(root, project=PROJECT, *, canonical=False):
     guest = os.environ.get("CAS_TEST_GUEST_RECOVERY") == "1"
+    if canonical:
+        assert guest and [name for _, name in socket.if_nameindex()] == ["lo"]
     tls = " ssl" if guest else ""
     certificates = (f"ssl_certificate {root}/server.crt; ssl_certificate_key {root}/server.key;"
                     if guest else "")
@@ -386,7 +388,7 @@ http {{
     server {{
         listen 127.0.0.1:{port}{tls};
         {certificates}
-        server_name addresses.example.com;
+        server_name {"lightning-goats.com" if canonical else "addresses.example.com"};
         include {project}/deploy/ingress/server.conf;
     }}
 }}

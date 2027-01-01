@@ -6,20 +6,27 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 test_driver=packaged_guest.py
 goats_commit=43b57eb612cdad644feec2e4ab82ad3a3b98a4ad
 extra=()
-if [[ ${1:-} == --coupled ]]; then
+if [[ ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     wallet=$(realpath -- "${CAS_TEST_WALLET_ROOT:?}")
-    bundle=$(realpath -- "${CAS_MCP_BUNDLE:?}")
-    [[ "$(git -C "$wallet" rev-parse HEAD)" == 7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd ]]
+    test_revision=7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd
+    if [[ $1 == --inbox ]]; then
+        test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
+    fi
+    [[ "$(git -C "$wallet" rev-parse HEAD)" == "$test_revision" ]]
     [[ -z "$(git -C "$wallet" status --porcelain)" ]]
+    bundle=$(realpath -- "${CAS_MCP_BUNDLE:?}")
     [[ "$(sha256sum < "$bundle/SHA256SUMS")" == "a88fff1e8337538f9b94b2c4cec41593a807a2b374e84abffe4b2b556b0c62f8  -" ]]
     (cd "$bundle" && sha256sum --check --strict --quiet SHA256SUMS)
     extra=("CAS_TEST_WALLET_ROOT=$wallet" "CAS_MCP_BUNDLE=$bundle"
            "CAS_CHROMIUM=${CAS_CHROMIUM:?}" "CAS_MCP_PYTHON=${CAS_MCP_PYTHON:?}"
            "CAS_MCP_PYTHONPATH=${CAS_MCP_PYTHONPATH:-}")
 fi
-if [[ ${1:-} == --paired || ${1:-} == --coupled ]]; then
-    shift
+if [[ ${1:-} == --paired || ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     test_driver=paired_guest.py
+    if [[ $1 == --inbox ]]; then
+        test_driver=pilot_inbox.py
+    fi
+    shift
     goats_commit=f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c
 fi
 goats=$(realpath -- "${1:?Pinned Lightning Goats checkout}")
@@ -32,7 +39,7 @@ fallback=$(realpath -- "${5:?Verified compatible web fallback executable}")
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 [[ -x "$pg/pg_verifybackup" && -x "$pg/pg_basebackup" ]]
 python3 -IB -c 'import socket; assert [name for _, name in socket.if_nameindex()] == ["lo"]'
-if [[ "$test_driver" == paired_guest.py ]]; then
+if [[ "$test_driver" != packaged_guest.py ]]; then
     [[ "$(sha256sum < "$binary")" == "11b6710709b639e97cd98d1edb5b0e5e74966abccbc868f54d3aa8428d0018b1  -" ]]
     [[ "$(sha256sum < "$fallback")" == "aba8174dc41f89753935b535b34844f0a89abf7c6bd7133f52035ae7f576a7d5  -" ]]
 fi
@@ -43,8 +50,23 @@ for exe in "$binary" "$fallback"; do
     (cd "$(dirname "$exe")" && sha256sum --check --strict --quiet SHA256SUMS)
     "$exe" version
 done
-work=$(mktemp -d)
+if [[ $test_driver == pilot_inbox.py ]]; then
+    work=$(mktemp -d /tmp/cas-browser.XXXXXXXX)
+else
+    work=$(mktemp -d)
+fi
 trap 'rm -rf -- "$work"' EXIT
+if [[ $test_driver == pilot_inbox.py ]]; then
+    git -C "$wallet" archive HEAD -- wallet web/vendor/{jsQR,qrcode}.{LICENSE,js} | tar -xf - -C "$work"
+    ln -s -- "$wallet/wallet/node_modules" "$work/wallet/node_modules"
+    ln -s -- "$wallet/wallet/agent/node_modules" "$work/wallet/agent/node_modules"
+    install -m 0644 "$here"/pilot-{inbox,assets}.mjs "$work/wallet/agent/"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+        -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com' \
+        -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
+    extra[0]="CAS_TEST_WALLET_ROOT=$work"
+    extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt")
+fi
 support="$work/mint"
 mkdir "$support"
 git -C "$goats" archive HEAD -- deploy/breez-reserve/{mint,tests,collector} web/vendor/nostr.bundle.js | tar -xf - -C "$work"

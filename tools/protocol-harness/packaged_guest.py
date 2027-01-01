@@ -88,7 +88,7 @@ class StatusHandler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        assert self.path == "/v1/checkstate" and self.headers["Host"] == "mint.example.com"
+        assert self.path == "/v1/checkstate" and self.headers["Host"] == self.server.hostname
         assert not self.headers.get("Authorization")
         length = int(self.headers["Content-Length"])
         assert 0 < length <= 8192
@@ -109,16 +109,22 @@ class StatusHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def local_status(root, mint):
+def local_status(root, mint, *, canonical=False):
+    if canonical:
+        # A disposable, private CA in the disconnected test network only.
+        import socket
+        assert [name for _, name in socket.if_nameindex()] == ["lo"]
+    hostname = "mint.lightning-goats.com" if canonical else "mint.example.com"
     name = root / "status.sock"
     run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-        "-nodes", "-subj", "/CN=mint.example.com", "-keyout", root / "status.key",
+        "-nodes", "-subj", "/CN="+hostname, "-keyout", root / "status.key",
         "-out", root / "status.csr")
-    (root / "status.ext").write_text("subjectAltName=DNS:mint.example.com\nextendedKeyUsage=serverAuth\n")
+    (root / "status.ext").write_text(f"subjectAltName=DNS:{hostname}\nextendedKeyUsage=serverAuth\n")
     run("openssl", "x509", "-req", "-in", root / "status.csr", "-days", "1",
         "-CA", root / "ca.crt", "-CAkey", root / "ca.key", "-CAcreateserial",
         "-extfile", root / "status.ext", "-out", root / "status.crt")
     with ThreadingUnixStreamServer(str(name), StatusHandler) as server:
+        server.hostname = hostname
         server.mint, server.count, server.fault = mint, 0, None
         name.chmod(0o600)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -171,7 +177,7 @@ def listing(client, owner):
     return signed_post(client, owner, "/api/v1/inbox/challenge", {}, {"action": "list"})["payments"]
 
 
-def export(client, owner, operation, error=None):
+def export(client, owner, operation, error=None, *, issuer=MINT):
     result = signed_post(client, owner, "/api/v1/inbox/challenge", {"operation": operation},
                          {"action": "export"}, expected_error=error)
     if error:
@@ -179,14 +185,14 @@ def export(client, owner, operation, error=None):
     assert result["sats"] == 15 and result["token"].startswith("cashuA")
     payload = json.loads(base64.urlsafe_b64decode(result["token"][6:]))
     entry, = payload["token"]
-    assert entry["mint"].rstrip("/") == MINT and payload["unit"] == "sat"
+    assert entry["mint"].rstrip("/") == issuer and payload["unit"] == "sat"
     assert sum(p["amount"] for p in entry["proofs"]) == 15
     return entry["proofs"]
 
 
-def invoice(client, name, event=None):
+def invoice(client, name, event=None, *, origin=ORIGIN):
     meta = client.get("/.well-known/lnurlp/"+name).json()
-    assert meta["tag"] == "payRequest" and meta["callback"].startswith(ORIGIN+"/")
+    assert meta["tag"] == "payRequest" and meta["callback"].startswith(origin+"/")
     params = {"amount": 15000}
     if event:
         params["nostr"] = event

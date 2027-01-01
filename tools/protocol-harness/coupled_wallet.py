@@ -73,18 +73,17 @@ def browser_trial(binary, pg, db, coin, history, check, cold, open_issuer):
                 restores += 1
             return result
 
-        run_driver(binary, pg, rpc)
+        run_driver(["bash", "wallet/tests/offline/mcp-browser.sh", sys.executable, pg, binary], rpc)
     assert (grants, swaps, restores, reopens) == (1, 4, 1, 2)
     check(db, swaps)
     print("PASS one recovered guest sat, four distinct spent inputs, one original return output, "
           "two cold restarts, 45 fixture backing, 45 outstanding, zero fees")
 
 
-def run_driver(binary, pg, rpc):
+def run_driver(command, rpc):
     parent, child = socket.socketpair()
     with parent, child:
         parent.settimeout(100)
-        command = ["bash", "wallet/tests/offline/mcp-browser.sh", sys.executable, pg, binary]
         env = dict(os.environ, CAS_TEST_COUPLED_FD=str(child.fileno()))
         with subprocess.Popen(command, cwd=env["CAS_TEST_WALLET_ROOT"], env=env,
                               stdin=subprocess.DEVNULL, pass_fds=(child.fileno(),)) as process:
