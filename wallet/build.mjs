@@ -19,6 +19,7 @@ const config = {
     casReceive: process.env.WALLET_CAS_RECEIVE === "yes",
     automaticInbox: process.env.WALLET_AUTOMATIC_INBOX === "yes",
     multipleAccounts: process.env.WALLET_MULTIPLE_ACCOUNTS === "yes",
+    internalOnly: process.env.WALLET_INTERNAL_ONLY === "yes",
 };
 if (config.automaticInbox && !config.casReceive) {
     throw new Error("Automatic inbox requires the approved CAS wallet origin.");
@@ -36,6 +37,16 @@ if (process.env.WALLET_DELIVERY_RELAY) {
     config.directCashu = process.env.WALLET_DIRECT_CASHU === "yes";
     if (!runtime) config.deliverySigner = signer;
 }
+if (config.internalOnly && !config.directCashu) throw new Error("Internal-only mode requires Direct Cashu.");
+if (process.env.WALLET_AGENT_BRIDGE) {
+    const bridge = new URL(process.env.WALLET_AGENT_BRIDGE);
+    if (!config.internalOnly || !config.multipleAccounts || bridge.protocol !== "wss:" || bridge.username || bridge.password ||
+        bridge.search || bridge.hash || bridge.pathname !== "/wallet-link" || (!fixture && bridge.port) ||
+        bridge.href !== process.env.WALLET_AGENT_BRIDGE || bridge.origin === new URL(config.deliveryRelay).origin) {
+        throw new Error("Use a dedicated WSS wallet link on an internal-only build.");
+    }
+    config.agentBridge = bridge.href;
+}
 const addressOrigins = (process.env.WALLET_LIGHTNING_ADDRESS_ORIGINS ??
     (fixture ? "https://tip.example.com" : config.cas)).split(/\s+/).filter(Boolean);
 config.addressOrigins = [...new Set(addressOrigins.map(value => {
@@ -48,7 +59,8 @@ config.addressOrigins = [...new Set(addressOrigins.map(value => {
 }))];
 const connections = [...new Set([
     "'self'",
-    config.mint, ...(config.casReceive ? [config.cas] : []), ...config.addressOrigins,
+    config.mint, ...(config.casReceive || config.directCashu ? [config.cas] : []), ...config.addressOrigins,
+    ...(config.agentBridge ? [new URL(config.agentBridge).origin] : []),
     ...(config.deliveryRelay ? [new URL(config.deliveryRelay).origin] : []),
 ])];
 const out = fixture ? "dist-fixture" : "dist";

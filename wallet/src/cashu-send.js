@@ -3,6 +3,8 @@ import {Amount, getEncodedToken, hasValidDleq, OutputData} from "@cashu/cashu-ts
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
 import {isLockedTo, openMint} from "./wallet.js";
+import {findDirectRecipient, sameDirectRecipient} from "./direct-cashu.js";
+import {eligibleProofs, requireFreeSwap} from "./internal-policy.js";
 
 const all = (states, expected, count) => states.length === count && states.every(({state}) => state === expected);
 const decoder = new TextDecoder();
@@ -88,12 +90,18 @@ export async function reviewCashuSend(session, config, amount, destination) {
     if (state.pending) throw new Error("Resolve the pending wallet operation first.");
     if (box.mint !== config.mint) throw new Error("The wallet mint changed.");
     const direct = destination && Object.hasOwn(destination, "address") ? validateDirect(destination) : undefined;
+    if (config.internalOnly && (!config.directCashu || !direct)) {
+        throw new Error("Review a verified internal address.");
+    }
     const recipient = validateRecipient(direct ? {mint:box.mint, spendingKey:direct.spendingKey} : destination, box.mint);
     const wallet = await openMint(box.mint);
     const send = recipient ? {type:"p2pk",options:{pubkey:recipient.spendingKey}} : {type:"random"};
-    const preview = await wallet.prepareSwapToSend(amount, state.proofs, {},
+    const available = config.internalOnly ? await eligibleProofs(wallet, state.proofs) : state.proofs;
+    if (config.internalOnly && sum(available) < amount) throw new Error("Insufficient zero-rate proofs.");
+    const preview = await wallet.prepareSwapToSend(amount, available, {},
         {send,keep:{type:"random"}});
     const pending = Object.freeze({kind:"send", id:crypto.randomUUID(), amount, fees:sats(preview.fees),
+        ...(config.internalOnly && {internalOnly:true}),
         keysetId:preview.keysetId, inputs:preview.inputs.map(stored),
         send:freeze(preview.sendOutputs), keep:freeze(preview.keepOutputs),
         ...(recipient && {recipient:Object.freeze(recipient)}), ...(direct && {direct})});
@@ -106,10 +114,14 @@ export async function reviewCashuSend(session, config, amount, destination) {
     }
     requireSendPlan(pending, box.mint);
     const recipientFee = direct ? sats(wallet.getFeesForKeyset(preview.sendOutputs.length, preview.keysetId)) : undefined;
+    if (config.internalOnly) {
+        if (recipientFee !== 0) throw new Error("The recipient would have to pay a fee.");
+        await requireFreeSwap(wallet, pending);
+    }
     return {pending, vaultId:box.id, revision:box.revision, recipientFee};
 }
 
-export function confirmCashuSend(session, config, review) {
+export function confirmCashuSend(session, config, review, reserve) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
         requireReconciled(state);
@@ -118,12 +130,28 @@ export function confirmCashuSend(session, config, review) {
         }
         const pending = structuredClone(review.pending);
         requireSendPlan(pending, box.mint);
+        if (Boolean(pending.internalOnly) !== Boolean(config.internalOnly) || (reserve && !pending.internalOnly)) {
+            throw new Error("The internal payment policy changed.");
+        }
         const wallet = await openMint(box.mint);
         if (sats(wallet.getFeesForProofs(pending.inputs)) !== pending.fees ||
             !all(await wallet.checkProofsStates(pending.inputs), "UNSPENT", pending.inputs.length)) {
             throw new Error("The selected proof states or fees changed.");
         }
-        const next = {...state,pending};
+        if (pending.internalOnly) {
+            if (!config.directCashu || !pending.direct || review.recipientFee !== 0 ||
+                sats(wallet.getFeesForKeyset(pending.send.length, pending.keysetId)) !== 0) {
+                throw new Error("The zero-fee recipient terms changed.");
+            }
+            await requireFreeSwap(wallet,pending);
+            const fresh = await findDirectRecipient(pending.direct.address,config);
+            if (!sameDirectRecipient({...pending.direct,mint:box.mint},fresh)) {
+                throw new Error("The internal route changed. Review a new transfer.");
+            }
+        }
+        // Authorize after all network reads, under the same writer as Send.
+        // Reservation, single-use decision and blinded plan share one commit.
+        const next = {...(reserve ? reserve({box,state,pending}) : state), pending};
         const saved = await session.commit(box,next);
         return submit(session,saved,next,wallet);
     });
@@ -170,7 +198,8 @@ async function commitHandoff(session,box,state,wallet,keep,send) {
     }
     const handoff = {id:pending.id, amount:pending.amount, proofs:send.map(stored),
         ...(pending.recipient && {recipient:pending.recipient}), ...(pending.direct && {direct:pending.direct})};
-    const entry = {direction:"sent", type:"cashu", at:Date.now(), amount:pending.amount, fee:pending.fees};
+    const entry = {direction:"sent", type:"cashu", at:Date.now(), amount:pending.amount, fee:pending.fees,
+        ...(pending.direct && {direct:true, operation:pending.id})};
     await session.commit(box,{...state,pending:null,proofs:[...remaining,...keep.map(stored)],
         outbox:[...(state.outbox ?? []),handoff],activity:[...(state.activity ?? []),entry]});
     return {kind:"ready",id:handoff.id, ...(handoff.direct && {
@@ -193,6 +222,7 @@ export function recoverCashuSend(session,config,retry = false) {
             const result = await wallet.mint.restore({outputs:outputs.map(output => output.blindedMessage)});
             if (result.outputs.length !== result.signatures.length) return {kind:"pending"};
             if (!result.outputs.length && all(inputsState,"UNSPENT",plan.inputs.length)) {
+                if (pending.internalOnly || config.internalOnly) return {kind:"pending"};
                 return retry ? submit(session,box,state,wallet) : {kind:"retry"};
             }
             if (!all(inputsState,"SPENT",plan.inputs.length) || result.outputs.length !== outputs.length) {

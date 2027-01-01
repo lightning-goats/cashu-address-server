@@ -1,0 +1,397 @@
+// Chromium exercises the ordinary wallet UI, the packaged web process and
+// a separate SDK client. All origin names below are intercepted in process.
+import {strict as assert} from "node:assert";
+import {once} from "node:events";
+import {existsSync,readFileSync} from "node:fs";
+import {spawn,execFileSync} from "node:child_process";
+import {request} from "node:http";
+import {createServer} from "node:https";
+import {createHash, X509Certificate} from "node:crypto";
+import {setTimeout as pause} from "node:timers/promises";
+import {chromium} from "playwright";
+import {build} from "esbuild";
+import {getPublicKey, generateSecretKey, finalizeEvent, verifyEvent} from "nostr-tools/pure";
+import {generateKeyPair,exportJWK,SignJWT} from "jose";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {pathToFileURL} from "node:url";
+import {fixture,failure} from "../tests/offline/fixture.mjs";
+
+const [root,binary,python] = process.argv.slice(2);
+const walletOrigin = "https://wallet.lightning-goats.com";
+const cas = "https://lightning-goats.com";
+const bundle = process.env.CAS_MCP_BUNDLE;
+const pkg = bundle ? pathToFileURL(bundle+"/wallet/agent/") : new URL("./",import.meta.url);
+const {privateServer} = await import(new URL("mcp.mjs",pkg));
+const {privateBridge} = await import(new URL("bridge.mjs",pkg));
+const mint = bundle ? "https://mint.lightning-goats.com" : "https://mint.example.com";
+const relay = "wss://relay.example.com";
+const credentials = root+"/creds";
+const socketPath = root+"/edge.sock";
+const owners = [generateSecretKey(),generateSecretKey()];
+const passwords = owners.map(()=>crypto.randomUUID());
+const ids = owners.map(key=>getPublicKey(key));
+const names = ["first","second"];
+const addresses = names.map(n=>n+"@lightning-goats.com");
+const {rpc,close} = fixture(python);
+let stage = "setup", binaryProcess,browser,server,client;
+const forbidden = [], errors = [], gifts = new Map(), subscriptions = new Map();
+
+function localRequest(url,operation,body) {
+    const headers = {host:url.host,origin:walletOrigin};
+    for (const name of ["content-type","authorization","access-control-request-method","access-control-request-headers"]) {
+        if (operation.headers()[name]) headers[name] = operation.headers()[name];
+    }
+    if (body) headers["content-length"]=body.length;
+    return new Promise((resolve,reject)=>{
+        const http = request({socketPath,path:url.pathname+url.search,method:operation.method(),headers},res=>{
+            const chunks=[];
+            res.on("data",chunk=>chunks.push(chunk));
+            res.on("end",()=>{
+                const reply = {};
+                for (const [key,value] of Object.entries(res.headers)) {
+                    if (/^access-control-|^content-type$|^cache-control$/.test(key)) reply[key]=value;
+                }
+                if (res.statusCode >= 400) errors.push([url.pathname.split("/").at(-1),res.statusCode]);
+                resolve({status:res.statusCode,headers:reply,body:Buffer.concat(chunks)});
+            });
+        });
+        http.on("error",reject);
+        http.end(body);
+    });
+}
+
+function relaySocket(ws) {
+    const send = frame => ws.send(JSON.stringify(frame));
+    const deliver = (sub,event) => {
+        if (event.tags.some(([tag,p])=>tag==="p"&&sub.allowed.includes(p))) {
+            sub.send(["EVENT",sub.id,event]);
+            sub.send(["EVENT",sub.id,event]);
+        }
+    };
+    ws.onClose(()=>subscriptions.delete(ws));
+    ws.onMessage(message=>{
+        const [type,id,filter] = JSON.parse(message);
+        if (type === "REQ") {
+            assert.deepEqual(filter.kinds,[1059]);
+            const sub = {id,allowed:filter["#p"],send};
+            subscriptions.set(ws,sub);
+            for (const event of gifts.values()) deliver(sub,event);
+            send(["EOSE",id]);
+        } else if (type === "EVENT") {
+            assert(id.kind === 1059 && verifyEvent(id));
+            gifts.set(id.id,id);
+            for (const sub of subscriptions.values()) deliver(sub,id);
+            send(["OK",id.id,true,""]);
+        } else if (type === "CLOSE") subscriptions.delete(ws);
+        else throw new Error("Unexpected relay method");
+    });
+}
+
+const until = async condition => {
+    for (let n=0;n<120;n++) {
+        if (await condition()) return;
+        await pause(75);
+    }
+    throw new Error("expected transition missing");
+};
+const text = (page,selector) => page.locator("#"+selector).textContent();
+const click = (page,id) => page.locator("#"+id).click();
+const view = (page,name) => page.evaluate(hash=>{location.hash=hash;},name);
+
+async function run() {
+    const cert = readFileSync(root+"/server.crt");
+    server = createServer({cert,key:readFileSync(root+"/server.key")});
+    server.listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const authority = "127.0.0.1:"+server.address().port;
+    const host = bundle ? "wallet-agent.example.invalid" : authority;
+    // Isolated TLS proxy fixture. Only the SDK connects at our loopback
+    // listener name. Chromium uses the bundle's actual WSS name and Host.
+    if (bundle) server.on("request",req=>{
+        if (req.headers.host === authority) req.headers.host = host;
+    });
+    const {privateKey,publicKey} = await generateKeyPair("ES256");
+    const settings = {issuer:"https://issuer.invalid/",resource:"https://"+host+"/mcp",
+        subject:crypto.randomUUID(),clientId:"fixture-app",walletOrigin,allowReturn:true,
+        jwks:{keys:[{...await exportJWK(publicKey),alg:"ES256",kid:"test",use:"sig"}]}};
+    binaryProcess = spawn(binary,["serve"],{stdio:"ignore",env:{
+        CAS_DB_SOCKET:root,CAS_DB_NAME:"cashu_address",CAS_DB_USER:"cas_web",CAS_EDGE_ENDPOINT:socketPath,
+        CAS_ORIGIN:cas,CAS_MINT_URL:mint,CAS_APPROVED_RELAYS:relay,CAS_ROUTE_KEY_ID:"test",
+        CREDENTIALS_DIRECTORY:credentials,CAS_FIXED_FREE_OWNER:ids[0],CAS_FIXED_FREE_ALIAS:names[0],
+        CAS_GUEST_FREE_OWNER:ids[1],CAS_GUEST_FREE_ALIAS:names[1],CAS_GUEST_SINCE_UNIX:String(Math.floor(Date.now()/1000)-2),
+        CAS_ENROLLMENT_ENABLED:"yes",CAS_DIRECT_CASHU_ENABLED:"yes",CAS_WALLET_API_ORIGIN:walletOrigin,
+    }});
+    await until(()=>existsSync(socketPath));
+    stage = "wallet build and disposable browser";
+    if (!bundle) execFileSync(process.execPath,["build.mjs"],{cwd:"wallet",stdio:"pipe",env:{
+        PATH:process.env.PATH,WALLET_FIXTURE:"yes",WALLET_FIXTURE_CANONICAL:"yes",
+        WALLET_MULTIPLE_ACCOUNTS:"yes",WALLET_CAS_RECEIVE:"yes",WALLET_OWNER_PUBKEY:ids[0],
+        WALLET_INTERNAL_ONLY:"yes",WALLET_DIRECT_CASHU:"yes",WALLET_RECEIVE_RELAY:relay,
+        WALLET_DELIVERY_RELAY:relay,WALLET_DELIVERY_SIGNER_PUBKEY:getPublicKey(generateSecretKey()),
+        WALLET_AGENT_BRIDGE:"wss://"+authority+"/wallet-link",
+    }});
+    const funding = await rpc({op:"fund",sats:1});
+    const before = await rpc({op:"snapshot"});
+    // Only the fixture funds a new, real encrypted vault. The wallet build has
+    // no test entry point, balance override or access to fixture controls.
+    const bootstrap = (await build({stdin:{contents:
+        "import {createVault} from './vault.js';import {newWallet} from './wallet.js';"+
+        "window.fixtureFund=async(context,password,proofs)=>{await createVault(context,password,{...newWallet(),proofs})};",
+        resolveDir:process.cwd()+"/wallet/src"},bundle:true,write:false})).outputFiles[0].text;
+    const spki = new X509Certificate(cert).publicKey.export({type:"spki",format:"der"});
+    browser = await chromium.launch({headless:true,executablePath:process.env.CAS_CHROMIUM,
+        args:["--disable-background-networking","--host-resolver-rules="+
+            (bundle?"MAP "+host+" "+authority+", ":"")+"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+            "--ignore-certificate-errors-spki-list="+createHash("sha256").update(spki).digest("base64")]});
+    const dist = bundle ? bundle+"/wallet/dist/" : "wallet/dist-fixture/";
+    const runtime = {owner:ids[0],relay,multipleAccounts:true,directCashu:true,internalOnly:true,privateAgent:true,
+        automaticInbox:false,deliverySigner:getPublicKey(generateSecretKey())};
+    let feePreview = false, runtimeMatch = true;
+    const csp = readFileSync(dist+"CONTENT-SECURITY-POLICY.txt","utf8").trim();
+    const profiles = [];
+    const fingers = [];
+    for (const index of [0,1]) {
+        stage = "profile "+index;
+        const context = await browser.newContext({serviceWorkers:"block",
+            viewport:index ? {width:390,height:845} : {width:1280,height:890}});
+        await context.routeWebSocket(relay+"/**",relaySocket);
+        await context.route("**/*",async route=>{
+            const op = route.request(), url = new URL(op.url());
+            try {
+                if (url.origin === walletOrigin) {
+                    const path = url.pathname.slice(1) || "index.html";
+                    if (path === "wallet-config.json" && bundle) return route.fulfill({
+                        json:runtimeMatch ? runtime : {...runtime,internalOnly:false}});
+                    if (path === "seed-fixture") return route.fulfill({contentType:"text/html",body:"<!doctype html>"});
+                    if (!/^[a-z0-9.-]+$/.test(path) || !existsSync(dist+path)) return route.fulfill({status:404});
+                    return route.fulfill({path:dist+path,headers:{"content-security-policy":csp,"cache-control":"no-store"}});
+                }
+                if (url.origin === cas && /^\/api\/v1\/(account\/|direct-cashu\/)/.test(url.pathname)) {
+                    const reply = await localRequest(url,op,op.postDataBuffer());
+                    return route.fulfill(reply);
+                }
+                if (url.origin === mint && /^\/v1\/(info|keys|keysets|keys\/[a-f0-9]+|swap|restore|checkstate)$/.test(url.pathname)) {
+                    const headers = {"access-control-allow-origin":walletOrigin,"access-control-allow-methods":"GET, POST",
+                        "access-control-allow-headers":"content-type"};
+                    if (op.method()==="OPTIONS") return route.fulfill({status:204,headers});
+                    const result = await rpc({op:"http",method:op.method(),path:url.pathname,body:op.postDataJSON()});
+                    if (feePreview && url.pathname === "/v1/keysets") {
+                        for (const key of result.keysets) key.input_fee_ppk = 100;
+                    }
+                    return route.fulfill({json:result,headers});
+                }
+                forbidden.push("unexpected request");
+            } catch { forbidden.push("request failure"); }
+            return route.abort();
+        });
+        await context.grantPermissions(["local-network-access"],{origin:walletOrigin});
+        const page = await context.newPage();
+        page.on("console",msg=>{
+            const code = /net::(ERR_[A-Z_]+)/.exec(msg.text())?.[1];
+            if (code) errors.push(["transport",code]);
+        });
+        page.setDefaultTimeout(9000);
+        page.on("pageerror",err=>errors.push(["page",err.name]));
+        await page.exposeFunction("signSynthetic", event=>{
+            assert.equal(event.kind,27235);
+            return finalizeEvent(event,owners[index]);
+        });
+        await page.addInitScript(owner=>{
+            window.nostr={getPublicKey:async()=>owner, signEvent:event=>window.signSynthetic(event)};
+        },ids[index]);
+        if (index === 0) {
+            await page.goto(walletOrigin+"/seed-fixture");
+            await page.addScriptTag({content:bootstrap});
+            await page.evaluate(({config,pw,proofs})=>window.fixtureFund(config,pw,proofs),
+                {config:{owner:ids[0],mint,multipleAccounts:true},pw:passwords[0],proofs:funding});
+        }
+        if (index === 0 && bundle) {
+            stage = "refuse mismatched runtime";
+            runtimeMatch = false;
+            await page.goto(walletOrigin+"/#receive");
+            await until(async()=> (await text(page,"status")).includes("configuration is unavailable"));
+            assert.equal(await page.isVisible("#open"),false);
+            assert.deepEqual(errors.splice(0),[["page","Error"]]);
+            runtimeMatch = true;
+            await page.goto(walletOrigin+"/seed-fixture");
+        }
+        stage = "open "+index;
+        feePreview = index === 0;
+        await page.goto(walletOrigin+"/#receive");
+        await click(page,"select-owner");
+        await page.fill("#passphrase",passwords[index]);
+        await click(page,"open");
+        if (feePreview) {
+            await until(async()=>await text(page,"balance")==="0" && (await text(page,"internal-balance")).includes("1 other"));
+            feePreview=false;
+            await view(page,"settings");
+            await click(page,"lock");
+            await page.waitForSelector("#open");
+            await page.fill("#passphrase",passwords[index]);
+            await click(page,"open");
+            await view(page,"receive");
+        }
+        await until(async()=>await text(page,"balance")===String(1-index) && await page.isVisible("#load-address"));
+        stage = "address review "+index;
+        await click(page,"load-address");
+        await page.waitForSelector("#save-address");
+        assert((await text(page,"address-status")).includes(addresses[index]));
+        fingers.push(await text(page,"wallet-fingerprint"));
+        stage = "bind "+index;
+        await click(page,"save-address");
+        await until(async()=>await text(page,"address-status")===addresses[index]);
+        await page.click("#direct-consent summary");
+        await click(page,"enable-direct");
+        await until(async()=>(await text(page,"direct-consent-state")).includes("are allowed"));
+        profiles.push(page);
+    }
+    assert.notEqual(fingers[0],fingers[1]);
+    if (bundle) console.log("PASS fixed runtime bundle and private bridge, rejected incompatible configuration");
+    console.log("PASS positive-rate value held separately, desktop and mobile-sized Chromium, two independent profiles, review and signed enrollment, two explicit opt-ins on packaged CAS");
+
+    const [first,second] = profiles;
+    stage = "read-only pairing";
+    settings.walletBinding = await text(second,"agent-binding");
+    assert.notEqual(settings.walletBinding,await text(first,"agent-binding"));
+    const bridge = privateBridge(settings);
+    bridge.attach(privateServer(settings,bridge.call,server));
+    const access = await new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
+        client_id:settings.clientId,scope:"wallet:read wallet:prepare wallet:execute"})
+        .setIssuedAt().setExpirationTime("10m").setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"test"}).sign(privateKey);
+    client = new Client({name:"test-browser-peer",version:"1.0.0"});
+    await client.connect(new StreamableHTTPClientTransport(new URL("https://"+authority+"/mcp"),{
+        requestInit:{redirect:"error",headers:{authorization:"Bearer "+access}},
+    }));
+    const call = async (name,args={},fail=false) => {
+        const r = await client.callTool({name,arguments:args});
+        if (fail) return assert(r.isError);
+        assert(!r.isError);
+        return r.structuredContent;
+    };
+    const file = {name:"pairing.json",mimeType:"application/json",
+        buffer:Buffer.from(JSON.stringify(bridge.createPairing()))};
+    await view(first,"settings");
+    await first.setInputFiles("#agent-file",file);
+    await click(first,"agent-connect");
+    await until(async()=> (await text(first,"status")).includes("another wallet"));
+    await call("wallet_info",{},true);
+    console.log("PASS refused the same pairing file in the wrong browser profile");
+    await view(second,"settings");
+    await second.setInputFiles("#agent-file",file);
+    await click(second,"agent-connect");
+    await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+    assert.equal((await call("wallet_balance")).spendable_sat,0);
+    const request = {request_id:crypto.randomUUID(),address:addresses[0],amount_sat:1};
+    await call("prepare_payment",request,true);
+    stage = "ordinary address review";
+    await view(first,"send");
+    await first.fill("#address",addresses[1]);
+    await first.fill("#address-amount","1");
+    await click(first,"review-address");
+    await first.waitForSelector("#confirm-direct");
+    assert.equal(await text(first,"direct-address"),addresses[1]);
+    for (const [key,expected] of [["direct-total","1"],["direct-net","1"],["direct-fee","0"]]) {
+        assert.equal(await text(first,key),expected);
+    }
+    stage = "consent revoked at commitment";
+    await view(second,"receive");
+    await click(second,"disable-direct");
+    await until(async()=>(await text(second,"direct-consent-state")).includes("disabled"));
+    await click(first,"confirm-direct");
+    await until(async()=>!await first.isVisible("#confirm-direct") && await first.isEnabled("#review-address"));
+    assert.deepEqual(before,await rpc({op:"snapshot"}));
+    assert.equal(gifts.size,0);
+    await click(second,"enable-direct");
+    await until(async()=>(await text(second,"direct-consent-state")).includes("are allowed"));
+    await view(second,"settings");
+    stage = "verified ordinary Send and claim";
+    await click(first,"review-address");
+    await click(first,"confirm-direct");
+    await until(async()=>await text(first,"balance")==="0" && await text(second,"balance")==="1");
+    assert.equal((await call("wallet_balance")).spendable_sat,1);
+    const history = await call("wallet_history");
+    assert.equal(history.entries.length,1);
+    const credited = await call("wallet_receipt",{operation_id:history.entries[0].operation_id});
+    assert.deepEqual([credited.status,credited.amount_sat,credited.fee_sat],["credited",1,0]);
+    console.log("PASS real consent revoked at commitment, no fallback or mutation; ordinary Send 1 debit, 1 spendable by authenticated MCP");
+    if (process.env.CAS_MCP_PYTHON) {
+        stage = "independent Python reader";
+        const reader = await new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
+            client_id:settings.clientId,scope:"wallet:read"}).setIssuedAt().setExpirationTime("1m")
+            .setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"test"}).sign(privateKey);
+        const child = spawn(process.env.CAS_MCP_PYTHON,["-sB","wallet/agent/test-reader.py"],{
+            stdio:["pipe","ignore","ignore"],
+            env:{PATH:process.env.PATH,PYTHONPATH:process.env.CAS_MCP_PYTHONPATH??""},
+            timeout:25000,
+        });
+        const finished = once(child,"close");
+        child.stdin.on("error",()=>{});
+        child.stdin.end(JSON.stringify({reader,url:"https://"+authority+"/mcp",ca:root+"/server.crt"}));
+        assert.equal((await finished)[0],0);
+        console.log("PASS Python MCP SDK read-only discovery, spendable receipt and execution denial");
+    }
+    stage = "wallet approval";
+    await second.click("#agent-allowance summary");
+    await second.fill("#agent-destination",addresses[0]);
+    await second.fill("#agent-fingerprint","0000000000000000");
+    await click(second,"agent-review");
+    await until(async()=>await second.isEnabled("#agent-review"));
+    assert(!await second.isVisible("#agent-grant"));
+    await second.fill("#agent-fingerprint",fingers[0]);
+    await click(second,"agent-review");
+    await click(second,"agent-grant");
+    await until(async()=> (await text(second,"agent-state")).includes("1 sat allowed"));
+    stage = "private typed tool execution";
+    const reviewed = await call("prepare_payment",request);
+    assert.deepEqual([reviewed.debit_sat,reviewed.expected_credit_sat,reviewed.fee_sat],[1,1,0]);
+    const prepared = {operation_id:reviewed.operation_id};
+    const result = await call("execute_payment",prepared);
+    assert(["redeemed","pending_collection","reconcile"].includes(result.status));
+    await until(async()=>await text(first,"balance")==="1" && await text(second,"balance")==="0");
+    assert.equal((await call("payment_status",prepared)).status,"redeemed");
+    assert.equal((await call("wallet_balance")).reserved_sat,0);
+    await click(second,"agent-revoke");
+    await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+    await call("execute_payment",prepared,true);
+    await click(second,"agent-disconnect");
+    await until(async()=>await text(second,"agent-state")==="Disconnected" && !await second.isVisible("#agent-disconnect"));
+    await call("wallet_info",{},true);
+    stage = "reopen and reconcile";
+    await rpc({op:"reopen"});
+    for (const [index,page] of profiles.entries()) {
+        await view(page,"settings");
+        await click(page,"lock");
+        await page.waitForSelector("#open");
+        await page.reload();
+        await click(page,"select-owner");
+        await page.fill("#passphrase",passwords[index]);
+        await click(page,"open");
+        await until(async()=>await page.isVisible("#lock") && await text(page,"balance")===String(1-index));
+        assert.equal(await page.locator("#activity-list li").count(),2);
+        for (const row of await page.locator("#activity-list li").allTextContents()) {
+            assert(row.includes("Direct Cashu") && row.includes("0 sats fee"));
+        }
+    }
+    assert.equal(gifts.size,2);
+    assert.equal(forbidden.length,0);
+    assert(errors.every(([kind,n])=>kind==="second" && n===404));
+    const end = await rpc({op:"snapshot"});
+    assert.deepEqual(end,{...before,swaps:4});
+    console.log("PASS one-use MCP return and revocation, one debit and credit each after reopening, no reservations, 4 swaps, 0 fees, unchanged backing, no external dispatch");
+}
+
+try { await run(); } catch (error) {
+    failure(stage,error);
+    console.error("Sanitized request diagnostics",JSON.stringify(errors.slice(-4)),forbidden.length);
+} finally {
+    if (browser) await browser.close();
+    if (client) await client.close();
+    if (server) {server.closeAllConnections();server.close();}
+    if (binaryProcess?.exitCode===null) {
+        const done = once(binaryProcess,"exit");
+        binaryProcess.kill("SIGTERM");
+        await done;
+    }
+    await close().catch(error=>failure("issuer close",error));
+}

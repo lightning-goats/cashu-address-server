@@ -1,0 +1,317 @@
+// Real Streamable HTTP SDK client and TLS wallet link. The issuer uses only a
+// disposable database. Relay loss, token issuer, identities and funds are fixtures.
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {readFileSync} from "node:fs";
+import {createServer} from "node:https";
+import {SignJWT, generateKeyPair, exportJWK} from "jose";
+import {WebSocket} from "ws";
+import {Client} from "@modelcontextprotocol/sdk/client/index.js";
+import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {privateServer,identity} from "./mcp.mjs";
+import {privateBridge} from "./bridge.mjs";
+import {linkAgent} from "../src/agent-link.js";
+import {authorizeReturn, revokeAgent, walletBinding} from "../src/agent-wallet.js";
+import {reviewCashuSend, confirmCashuSend} from "../src/cashu-send.js";
+import {findDirectRecipient} from "../src/direct-cashu.js";
+import {deliverDirectCashu} from "../src/direct-delivery.js";
+import {reviewSpend} from "../src/spend.js";
+import {balance, receiveRequest, newWallet, reconcileRestored} from "../src/wallet.js";
+import {restoreVault} from "../src/vault.js";
+
+const read = "wallet:read", write = "wallet:read wallet:prepare wallet:execute";
+
+export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,configure}) {
+    const stage = name => configure({stage:name});
+    stage("private TLS setup");
+    const tls = process.env.CAS_FIXTURE_TLS;
+    const server = createServer({cert:readFileSync(tls+"/server.crt"),key:readFileSync(tls+"/server.key")});
+    server.listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const origin = "https://127.0.0.1:"+server.address().port;
+    const {privateKey,publicKey} = await generateKeyPair("ES256");
+    const guest = await account("second");
+    const settings = {walletBinding:await walletBinding((await guest.session.read()).box),issuer:"https://issuer.invalid/",resource:origin+"/mcp",clientId:"fixture",
+        subject:crypto.randomUUID(),walletOrigin:"https://wallet.example.org",allowReturn:true,
+        browserOrigins:["https://approved.example.org"],
+        jwks:{keys:[{...await exportJWK(publicKey),kid:"fixture",alg:"ES256",use:"sig"}]}};
+    const principal = identity(settings);
+    const bridge = privateBridge(settings);
+    bridge.attach(privateServer(settings,bridge.call,server));
+    class Socket extends WebSocket {
+        constructor(url) { super(url,{origin:settings.walletOrigin}); }
+    }
+    const token = (scope,overrides={}) => new SignJWT({
+        aud:settings.resource,iss:settings.issuer,sub:settings.subject,client_id:settings.clientId,
+        scope,exp:Math.floor(Date.now()/1000)+1800,...overrides,
+    }).setIssuedAt().setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"fixture"}).sign(privateKey);
+    const clients = [];
+    let link;
+    const boundedFetch = (url,options) => {
+        assert.equal(new URL(url).origin,origin);
+        return localFetch(url,{...options,redirect:"error"});
+    };
+    async function connect(scope) {
+        const client = new Client({name:"independent-test",version:"1.0.0"});
+        const transport = new StreamableHTTPClientTransport(new URL(settings.resource),{
+            requestInit:{headers:{Authorization:"Bearer "+await token(scope)}},fetch:boundedFetch,
+        });
+        await client.connect(transport);
+        clients.push(client);
+        return client;
+    }
+    const call = async (client,name,args={},failure=false) => {
+        const result = await client.callTool({name,arguments:args});
+        // All tool output is a public projection of this dedicated wallet.
+        assert(!/Bearer|cashuA|cashuB|secret|nsec1|preimage|invoice|transportKey|spendingKey|ciphertext|proofs|access_token/.test(JSON.stringify(result)));
+        if (failure) {
+            assert.equal(result.isError,true);
+            return result.content[0].text;
+        }
+        assert(!result.isError);
+        assert.deepEqual(result.structuredContent,JSON.parse(result.content[0].text));
+        return result.structuredContent;
+    };
+    let linked = true;
+    try {
+        stage("discovery and authorization");
+        const response = await boundedFetch(settings.resource,{method:"POST"});
+        assert.equal(response.status,401);
+        assert(response.headers.get("www-authenticate").includes("resource_metadata"));
+        const metadata = await boundedFetch(origin+"/.well-known/oauth-protected-resource/mcp");
+        assert.equal((await metadata.json()).resource,settings.resource);
+        for (const changed of [{aud:origin},{iss:origin},{sub:"other"},{client_id:"foreign"},{exp:1}]) {
+            const res = await boundedFetch(settings.resource,{method:"POST",headers:{Authorization:"Bearer "+await token(read,changed)}});
+            assert.equal(res.status,401);
+        }
+        assert.equal((await boundedFetch(settings.resource,{method:"POST",headers:{Origin:"https://other.invalid"}})).status,403);
+        assert.equal((await boundedFetch(settings.resource,{method:"POST",headers:{Authorization:"Bearer "+await token("wallet:execute")}})).status,403);
+        const allowed = settings.browserOrigins[0];
+        const preflight = await boundedFetch(settings.resource,{method:"OPTIONS",headers:{
+            Origin:allowed, "Access-Control-Request-Method":"POST",
+            "Access-Control-Request-Headers":"authorization,content-type,mcp-protocol-version"}});
+        assert.equal(preflight.status,204);
+        assert.equal(preflight.headers.get("access-control-allow-origin"),allowed);
+        assert.equal(preflight.headers.get("access-control-allow-credentials"),null);
+        const reader = await connect(read);
+        const writer = await connect(write);
+        assert.deepEqual((await reader.listTools()).tools.map(t => t.name).sort(),
+            ["payment_status","wallet_balance","wallet_history","wallet_info","wallet_receipt"]);
+        assert.equal((await writer.listTools()).tools.length,7);
+        assert.equal(await call(reader,"wallet_balance",{},true),"unavailable");
+        const sender = await account("first",await rpc({op:"fund",sats:1}));
+        guest.config.agentBridge = "wss://"+server.address().address+":"+server.address().port+"/wallet-link";
+        const attach = async () => {
+            const pairing = bridge.createPairing();
+            const session = guest.session;
+            link = await linkAgent({session,config:guest.config,pairing,Socket,unlocked:()=>linked && guest.session===session});
+            assert(link.connected());
+            await assert.rejects(linkAgent({session,config:guest.config,pairing,Socket,unlocked:()=>true}));
+        };
+        const detach = async () => {
+            link.close();
+            for (let i=0;i<80;i++) {
+                try { bridge.createPairing();return; } catch { await new Promise(resolve=>setTimeout(resolve,10)); }
+            }
+            throw new Error("Link did not close");
+        };
+        const unopened = (await guest.session.read()).box.revision;
+        const pairing = bridge.createPairing();
+        sender.config.agentBridge = guest.config.agentBridge;
+        const other = await walletBinding((await sender.session.read()).box);
+        for (const file of [pairing,{...pairing,walletBinding:other}]) {
+            await assert.rejects(linkAgent({session:sender.session,config:sender.config,pairing:file,Socket,unlocked:()=>true}));
+            assert.equal((await sender.state()).agentAccess,undefined);
+        }
+        const invalid = {...pairing,secret:"f".repeat(64)};
+        await assert.rejects(linkAgent({session:guest.session,config:guest.config,pairing:invalid,Socket,unlocked:()=>true}));
+        assert.equal((await guest.session.read()).box.revision,unopened);
+        await attach();
+        const get = () => call(reader,"wallet_balance");
+        assert.equal((await get()).spendable_sat,0);
+        assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
+        const args = {request_id:crypto.randomUUID(),amount_sat:1,address:sender.address};
+        const exec = (client,id,fail=false) => call(client,"execute_payment",{operation_id:id},fail);
+        const status = id => call(reader,"payment_status",{operation_id:id});
+        const review = (request=args,fail=false) => call(writer,"prepare_payment",request,fail);
+        await review(args,true);
+        await call(reader,"prepare_payment",args,true);
+        await call(writer,"export_keys",{},true);
+        await call(writer,"wallet_history",{owner:"other"},true);
+        console.log("PASS SDK discovery, real HTTPS and WSS, audience, subject, issuer, expiry, client, scopes, one-time pairing, read-only and disconnected denials");
+
+        stage("ordinary outbound address payment");
+        const routeFor = async wallet => ({address:wallet.address,direct_request:receiveRequest(await wallet.state(),wallet.config)});
+        const destination = await routeFor(guest);
+        const home = await routeFor(sender);
+        configure({directory:destination,relayMode:"accept"});
+        const {mint,...outbound} = await findDirectRecipient(guest.address,sender.config);
+        assert.equal(mint,sender.config.mint);
+        const before = await snapshot();
+        const outboundReview = await reviewCashuSend(sender.session,sender.config,1,outbound);
+        assert.equal(outboundReview.pending.fees,0);
+        assert.equal(outboundReview.recipientFee,0);
+        await assert.rejects(reviewSpend(sender.session,sender.config,"invalid"),/internal/);
+        for (const rateFault of ["missing","positive"]) {
+            configure({rateFault});
+            await assert.rejects(confirmCashuSend(sender.session,sender.config,outboundReview));
+        }
+        configure({rateFault:undefined});
+        assert.deepEqual(before,await snapshot());
+        const sent = await confirmCashuSend(sender.session,sender.config,outboundReview);
+        assert.equal(sent.kind,"ready");
+        await deliverDirectCashu(sender.session,sender.config,sent.id);
+        assert.equal((await get()).spendable_sat,0);
+        assert.deepEqual(await claim(guest),{kind:"credited",sats:1});
+        assert.equal(balance(await sender.state()),0);
+        assert.equal((await get()).spendable_sat,1);
+        assert.equal((await get()).zero_rate_ready,true);
+        for (const rateFault of ["missing","positive"]) {
+            configure({rateFault});
+            const held = await get();
+            assert.deepEqual([held.spendable_sat,held.other_sat,held.zero_rate_ready],[0,1,false]);
+        }
+        configure({rateFault:undefined});
+        const incoming = (await call(reader,"wallet_history")).entries;
+        assert.equal(incoming.length,1);
+        const receipt = await call(reader,"wallet_receipt",{operation_id:incoming[0].operation_id});
+        assert.equal(receipt.status,"credited");
+        assert.equal(receipt.amount_sat,1);
+        await call(reader,"wallet_receipt",{operation_id:sent.id},true);
+        console.log("PASS ordinary Direct Cashu 1 -> 0 and 0 -> 1, zero receipt fee, wrong-wallet receipt denied");
+
+        stage("private permission controls");
+        configure({directory:home});
+        const verified = await findDirectRecipient(sender.address,guest.config);
+        const grant = () => authorizeReturn(guest.session,guest.config,principal,verified,Date.now()+240000);
+        await grant();
+        assert.equal((await call(writer,"wallet_info")).remaining_sat,1);
+        await assert.rejects(grant());
+        await review({...args,address:guest.address},true);
+        await review({...args,amount_sat:2},true);
+        await review({...args,fee_sat:1},true);
+        await review({...args,amount_sat:"1"},true);
+        await review({...args,external:true},true);
+        const firstQuote = await review();
+        await revokeAgent(guest.session,principal);
+        await exec(writer,firstQuote.operation_id,true);
+        await review({...args,request_id:crypto.randomUUID()},true);
+        await revokeAgent(guest.session,principal,true);
+        await detach();
+        await attach();
+        await grant();
+        const quote = await review();
+        const id = quote.operation_id;
+        assert.deepEqual(quote,await review());
+        assert.equal(quote.address,sender.address);
+        assert.deepEqual([quote.debit_sat,quote.expected_credit_sat,quote.fee_sat],[1,1,0]);
+        await review({...args,request_id:crypto.randomUUID()},true);
+        await exec(reader,id,true);
+        await exec(writer,crypto.randomUUID(),true);
+        const now = Date.now;
+        try {
+            Date.now = () => quote.expires_at_ms+1;
+            await exec(writer,id,true);
+            Date.now = () => quote.expires_at_ms+300000;
+            await exec(writer,id,true);
+        } finally { Date.now = now; }
+        const atReview = await snapshot();
+        configure({directory:{...home,direct_request:receiveRequest(newWallet(),sender.config)}});
+        await exec(writer,id,true);
+        configure({directory:home});
+        assert.deepEqual(atReview,await snapshot());
+        const stale = (await guest.session.read()).box;
+        const clear = await guest.state();
+        assert.equal(balance(clear),1);
+        await detach();
+        await rpc({op:"reopen"});
+        await guest.reopen();
+        await attach();
+        assert.equal((await status(id)).status,"reviewed");
+        console.log("PASS changed recipient, cap, route, method, replay, expiry and revocation; approved quote survives restart");
+
+        stage("reserved under contention and interrupted swap");
+        const {mint:ignored,...direct} = verified;
+        const competing = await reviewCashuSend(guest.session,guest.config,1,direct);
+        let contender,lockedBalance;
+        configure({loseSwap:true,relayMode:"lost",async duringSwap() {
+            lockedBalance = await get();
+            contender = assert.rejects(confirmCashuSend(guest.session,guest.config,competing));
+        }});
+        const pending = await exec(writer,id);
+        assert.equal(pending.status,"reserved");
+        await contender;
+        assert.equal(lockedBalance.spendable_sat,0);
+        assert.equal(lockedBalance.reserved_sat,1);
+        assert.equal((await status(id)).status,"reserved");
+        assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
+        await review({...args,request_id:crypto.randomUUID()},true);
+        await detach();
+        await rpc({op:"reopen"});
+        await guest.reopen();
+        await attach();
+        stage("restore and lost delivery acknowledgment");
+        const restored = await exec(writer,id);
+        assert.equal(restored.status,"pending_delivery");
+        assert.equal(gifts.size,2);
+        configure({relayMode:"accept"});
+        assert.equal((await exec(writer,id)).status,"pending_collection");
+        assert.equal(attempts.at(-1),attempts.at(-2));
+        assert.equal((await get()).reserved_sat,0);
+        assert.equal(balance(await sender.state()),0);
+        assert.deepEqual(await claim(sender),{kind:"credited",sats:1});
+        assert.equal((await status(id)).status,"redeemed");
+        assert.equal((await exec(writer,id)).status,"redeemed");
+        await exec(writer,crypto.randomUUID(),true);
+        await review({...args,request_id:crypto.randomUUID()},true);
+        await revokeAgent(guest.session,principal);
+        await exec(writer,id,true);
+        assert.equal((await status(id)).status,"redeemed");
+        assert.equal((await get()).spendable_sat,0);
+        assert.equal(balance(await sender.state()),1);
+        assert.equal((await call(reader,"wallet_history")).entries.length,2);
+        console.log("PASS MCP one-use 1 sat return, competing Send denied, lost swap restored under same ID, identical delivery replay, status survives revocation");
+        stage("post-revocation, stale backup, durable histories");
+        await detach();
+        await rpc({op:"reopen"});
+        for (const user of [sender,guest]) {
+            await user.reopen();
+            const state = await user.state();
+            assert.equal(state.pending,null);
+            assert.equal(state.outbox.length,1);
+            assert.equal(state.activity.length,2);
+            assert.deepEqual(state.activity.map(e => e.direction).sort(),["received","sent"]);
+            assert(state.activity.every(e => e.amount === 1 && e.fee === 0 && e.direct));
+            assert.equal(new Set(state.activity.map(e=>e.operation)).size,2);
+            assert.equal(balance(state),user===sender ? 1 : 0);
+        }
+        const live = globalThis.indexedDB;
+        globalThis.indexedDB = new IDBFactory();
+        try {
+            const restored = await restoreVault(guest.config,guest.password,new Blob([JSON.stringify(stale)]));
+            assert.equal((await restored.read()).state.agentAccess,undefined);
+            assert.deepEqual(await reconcileRestored(restored,guest.config),{kind:"checked",spent:1});
+            assert.equal(balance((await restored.read()).state),0);
+        } finally { globalThis.indexedDB=live; }
+        await attach();
+        await exec(writer,id,true);
+        linked = false;
+        await call(reader,"wallet_balance",{},true);
+        await detach();
+        await call(reader,"wallet_info",{},true);
+        const end = await snapshot();
+        assert.equal(end.outstanding,1);
+        assert.equal(end.fees,0);
+        assert.equal(end.backing,1);
+        assert.equal(end.swaps,4);
+        assert.equal(end.restores,1);
+        assert.deepEqual(end.calls,before.calls);
+        assert.equal(gifts.size,2);
+        console.log("PASS balances 1/0 -> 0/1 -> 1/0, two entries per wallet, no reservations, fees 0, 4 swaps, 1 restore, 2 gifts, unchanged backing and reserve calls");
+    } finally {
+        link?.close();
+        await Promise.allSettled(clients.map(client => client.close()));
+        server.closeAllConnections();
+        server.close();
+    }
+}

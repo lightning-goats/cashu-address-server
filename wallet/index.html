@@ -54,7 +54,7 @@
             </section>
             <section id="home" data-wallet-view aria-label="Home">
                 <div class="balance">
-                    <span>Available balance</span>
+                    <span id="balance-label">Available balance</span>
                     <p><output id="balance">0</output> <span>sats</span></p>
                     <div class="home-actions">
                         <a href="#send" aria-label="Send from wallet"><span aria-hidden="true">↗</span> Send</a>
@@ -68,6 +68,7 @@
                     <ul id="recent-list" class="payment-list" aria-label="Recent wallet payments"></ul>
                 </section>
             </section>
+            <p id="internal-balance" class="muted" hidden></p>
             <p id="pending-balance" class="operation-status" hidden></p>
             <section id="receive" data-wallet-view aria-labelledby="receive-heading" hidden>
             <h2 class="view-title" id="receive-heading" tabindex="-1">Receive</h2>
@@ -143,6 +144,7 @@
             <button class="secondary scan-payment" type="button" data-scan>Scan QR</button>
             <section class="panel">
                 <h2>Pay a Lightning address</h2>
+                <p class="muted" id="internal-note" hidden>Direct Cashu only. A payment needs a verified route and zero fees for both wallets.</p>
                 <form id="address-form">
                     <p class="muted">Enter a Lightning Goats address, such as name@lightning-goats.com.</p>
                     <label for="address">Lightning Address</label>
@@ -186,7 +188,7 @@
                     </div>
                 </form>
                 <div id="direct-review" hidden>
-                    <p>Cashu transfer to <strong id="direct-address"></strong></p>
+                    <p>Direct Cashu transfer to <strong id="direct-address"></strong></p>
                     <dl>
                         <dt>Transfer amount</dt><dd><output id="direct-amount"></output> sats</dd>
                         <dt>Mint input fee</dt><dd><output id="direct-fee"></output> sats</dd>
@@ -219,7 +221,7 @@
                 </div>
             </section>
             <section class="panel">
-                <h2>Send Cashu</h2>
+                <h2 id="cashu-send-title">Send Cashu</h2>
                 <form id="cashu-send-form">
                     <label for="send-amount">Cashu token amount (sats)</label>
                     <input id="send-amount" type="number" min="1" step="1" required>
@@ -276,6 +278,34 @@
                         <button id="install-wallet" type="button" class="secondary" hidden>Install wallet</button>
                     </div>
                     <p class="muted">To install manually, open your browser menu and look for Install app or Add to Home Screen. Wallet payments and sync need a connection.</p>
+                </section>
+                <section class="panel" id="agent-panel" hidden>
+                    <h2>Private wallet access</h2>
+                    <p class="muted">Pair a dedicated wallet only. Keep the one-time file private. Your agent can read spendable balances and the last 20 Direct Cashu entries for one hour while connected.</p>
+                    <details id="agent-identity">
+                        <summary>Wallet binding for the operator</summary>
+                        <p class="muted">Keep this identifier private. It selects this wallet for pairing.</p>
+                        <code id="agent-binding"></code>
+                    </details>
+                    <p id="agent-state" role="status">Disconnected</p>
+                    <label for="agent-file">One-time pairing file</label>
+                    <input id="agent-file" type="file" accept=".json,application/json">
+                    <div class="actions">
+                        <button type="button" class="secondary" id="agent-connect">Connect wallet</button>
+                        <button type="button" class="secondary" id="agent-disconnect">Revoke all access</button>
+                    </div>
+                    <details id="agent-allowance" hidden>
+                        <summary>Allow one internal return</summary>
+                        <p>Verify the destination with its owner independently. Approval permits exactly 1 sat, no fees, for up to five minutes.</p>
+                        <label for="agent-destination">Recipient address</label>
+                        <input id="agent-destination" type="text" inputmode="email" autocomplete="off" maxlength="254" spellcheck="false">
+                        <label for="agent-fingerprint">Recipient wallet fingerprint (16 hex digits)</label>
+                        <input id="agent-fingerprint" type="text" maxlength="16" autocomplete="off" spellcheck="false">
+                        <button type="button" id="agent-review" class="secondary">Review allowance</button>
+                        <p id="agent-summary"></p>
+                        <button type="button" id="agent-grant" hidden>Allow one 1 sat payment</button>
+                    </details>
+                    <button type="button" id="agent-revoke" class="secondary" hidden>Revoke spending</button>
                 </section>
                 <section class="panel" id="backup">
                 <h2>Wallet backup</h2>

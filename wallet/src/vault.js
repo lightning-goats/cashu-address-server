@@ -201,6 +201,9 @@ export function restoreVault(context, passphrase, backup) {
         const key = await derive(passphrase, box.salt);
         const state = await unseal(box, key);
         if (box.revision === Number.MAX_SAFE_INTEGER) throw new Error("The wallet revision is invalid.");
+        // Old backups must never recreate access or an unused grant. Preserve
+        // pending plans, prior decisions, outbox and history for reconciliation.
+        delete state.agentAccess;
         const restored = await seal({...box, revision: box.revision + 1}, {...state, restoreCheck: true}, key);
         await replaceEnvelope(context, undefined, restored);
         return new Session(key, box.id, context);
