@@ -129,7 +129,7 @@ def start_cas(stack, binary, pg_bin, adapter, mint, edge, origin, mint_url, rela
     return processes
 
 
-def signed_post(client, key, challenge, data, challenge_data=None):
+def signed_post(client, key, challenge, data, challenge_data=None, *, expected_error=None):
     response = client.post(challenge, json=challenge_data)
     assert response.is_success, "challenge rejected"
     url = response.json()["sign_url"]
@@ -146,6 +146,10 @@ def signed_post(client, key, challenge, data, challenge_data=None):
     response = client.post(f"{path.path}?{path.query}", content=body, headers={
         "Authorization": f"Nostr {authorization}", "Content-Type": "application/json",
     })
+    if expected_error:
+        assert response.status_code == expected_error, f"unexpected status ({response.status_code})"
+        assert "token" not in response.json()
+        return None
     assert response.is_success, f"signed POST rejected ({response.status_code})"
     return response.json()
 

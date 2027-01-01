@@ -39,6 +39,53 @@ pub struct PublicMintStatus {
 
 impl PublicMintStatus {
     pub fn new(origin: Url) -> Result<Self, ObservingError> {
+        Self::build(
+            origin,
+            crate::http_client::builder().dns_resolver(Arc::new(PublicDns)),
+        )
+    }
+
+    /// Use the configured mint's HTTPS identity over an operator-owned local
+    /// socket. Only the inbox can select this transport. Never fall back to
+    /// DNS on an error or forward credentials to the public NUT-07 endpoint.
+    pub fn local_tls(
+        origin: Url,
+        socket: std::path::PathBuf,
+        certificate: &[u8],
+    ) -> Result<Self, ObservingError> {
+        Self::check_socket(&socket)?;
+        let [root]: [_; 1] = reqwest::Certificate::from_pem_bundle(certificate)
+            .map_err(|_| ObservingError)?
+            .try_into()
+            .map_err(|_| ObservingError)?;
+        Self::build(
+            origin,
+            crate::http_client::private_builder(root).unix_socket(socket),
+        )
+    }
+
+    fn check_socket(socket: &std::path::Path) -> Result<(), ObservingError> {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let metadata = socket.symlink_metadata().map_err(|_| ObservingError)?;
+        let parent = socket.parent().ok_or(ObservingError)?;
+        if !socket.is_absolute()
+            || !metadata.file_type().is_socket()
+            || metadata.permissions().mode() & 0o007 != 0
+            || parent
+                .metadata()
+                .map_err(|_| ObservingError)?
+                .permissions()
+                .mode()
+                & 0o027
+                != 0
+            || socket.canonicalize().map_err(|_| ObservingError)? != socket
+        {
+            return Err(ObservingError);
+        }
+        Ok(())
+    }
+
+    fn build(origin: Url, builder: reqwest::ClientBuilder) -> Result<Self, ObservingError> {
         if origin.scheme() != "https"
             || origin.domain().is_none()
             || origin.port_or_known_default() != Some(443)
@@ -49,12 +96,11 @@ impl PublicMintStatus {
         {
             return Err(ObservingError);
         }
-        let client = crate::http_client::builder()
+        let client = builder
             .https_only(true)
             .no_proxy()
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(PublicDns))
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(8))
             .build()
@@ -155,4 +201,52 @@ pub(crate) async fn checked_proofs(
     ids.iter()
         .map(|id| states.get(id).copied().ok_or(ObservingError))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::{
+        fs::{PermissionsExt, symlink},
+        net::UnixListener,
+    };
+
+    #[test]
+    fn status_requires_a_fixed_https_mint() {
+        for url in [
+            "http://mint.example.com",
+            "https://127.0.0.1",
+            "https://mint.example.com:8443/",
+            "https://mint.example.com/quote?other",
+            "https://mint.example.com/#other",
+            "https://user@mint.example.com/",
+        ] {
+            assert!(PublicMintStatus::new(Url::parse(url).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn local_status_requires_a_restricted_socket_and_pinned_certificate() {
+        let dir = std::env::temp_dir().join(format!("cas-status-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mode = |path: &std::path::Path, bits| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(&dir, 0o700);
+        let origin = Url::parse("https://mint.example.com/").unwrap();
+        let socket = dir.join("status.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let link = dir.join("link.sock");
+        symlink(&socket, &link).unwrap();
+        assert!(PublicMintStatus::check_socket(&link).is_err());
+        mode(&socket, 0o666);
+        assert!(PublicMintStatus::check_socket(&socket).is_err());
+        mode(&socket, 0o600);
+        mode(&dir, 0o755);
+        assert!(PublicMintStatus::check_socket(&socket).is_err());
+        mode(&dir, 0o700);
+        assert!(PublicMintStatus::check_socket(&socket).is_ok());
+        assert!(PublicMintStatus::local_tls(origin, socket, b"invalid").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

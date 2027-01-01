@@ -912,8 +912,14 @@ async fn inbox_service() -> Result<(), &'static str> {
         Err(env::VarError::NotPresent) => None,
         Err(env::VarError::NotUnicode(_)) => return Err("invalid CAS_FIXED_FREE_OWNER for inbox"),
     };
-    let status = PublicMintStatus::new(url("CAS_MINT_URL")?)
-        .map_err(|_| "invalid proof-status mint origin")?;
+    let mint = url("CAS_MINT_URL")?;
+    let status = match env::var_os("CAS_INBOX_STATUS_SOCKET") {
+        Some(path) => {
+            PublicMintStatus::local_tls(mint, PathBuf::from(path), &credential("inbox-status-ca")?)
+        }
+        None => PublicMintStatus::new(mint),
+    }
+    .map_err(|_| "invalid proof-status mint origin or local TLS transport")?;
     let recovery_relays = match env::var("CAS_INBOX_RETARGET_ENABLED").as_deref() {
         Ok("yes") => relay_policy("CAS_APPROVED_RELAYS")?,
         Ok("no") | Err(env::VarError::NotPresent) => Vec::new(),

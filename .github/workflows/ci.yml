@@ -98,9 +98,9 @@ jobs:
           WALLET_RUNTIME_CONFIG=yes npm run build
       - name: Install fixture host tools
         run: |
-          if ! command -v nginx >/dev/null || [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
+          if ! command -v nginx >/dev/null || ! command -v age >/dev/null || [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then
             sudo apt-get update
-            sudo apt-get install -y nginx postgresql-16
+            sudo apt-get install -y age nginx postgresql-16
           fi
           nginx -v
           /usr/lib/postgresql/16/bin/postgres --version
@@ -136,6 +136,10 @@ jobs:
       - name: Run the native payment and redemption fixture
         run: |
           tools/protocol-harness/run.sh fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin
+      - name: Require authenticated guest history and original-proof recovery
+        run: |
+          bash tools/postgres/test-admission-boundary.sh /usr/lib/postgresql/16/bin
+          tools/protocol-harness/run.sh --guest-recovery fixture/lightning-goats fixture/nutshell /usr/lib/postgresql/16/bin
       - name: Rehearse the attended disposable mint
         run: tools/protocol-harness/run.sh --attended-smoke fixture/lightning-goats fixture/nutshell
       - name: Rehearse signed enrollment and issuance through the attended CAS stack
