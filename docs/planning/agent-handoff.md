@@ -87,6 +87,29 @@ include two negative controls at each checkpoint. Substitute a spent
 input or cross signed outputs without changing amounts. The independent
 exchange witness must reject either change before starting an issuer.
 
+The [#108 inbox and rollback drill](https://github.com/lightning-goats/cashu-address-server/blob/bc6f25607c7befd338e1f28849e2addb72393438/docs/planning/inbox-continuity.md)
+at `bc6f25607c7befd338e1f28849e2addb72393438` keeps the same two
+identities and CAS cluster throughout. Use `--inbox` with the Goats
+checkout and arguments from `--paired`. Set `CAS_TEST_WALLET_ROOT`
+to the clean #107 driver at `81ed158ead7d4281bff307b61f961eae4dd7f2c9`.
+The guide pins the linked and restricted wallet file inventories,
+retirement worker and SDK dependencies. Both wallet variants are
+unsigned isolated builds. The earlier #103 archive supplies the unchanged
+listener. Its original frontend lacks automatic inbox support.
+
+[HOME results](https://github.com/lightning-goats/cashu-address-server/issues/99#issuecomment-8293216667)
+on both majors showed a single automatic fixed-owner credit with no
+automatic guest access. Direct went 15/0 → 14/1 → 15/0 with the guest
+manual receipt untouched. Each checkpoint reconciled 45 test sats
+backing, 45 outstanding, zero fees and no external payment. After
+revocation the manual claim lost its reply. On locked profiles the
+browser served only the offline message while disconnected. Reconnect
+before retiring the worker. Both mismatched combinations of assets and
+settings refused to open. The compatible restricted pair preserved both
+histories and restored the pending 15 sats with the original four
+signatures and no new swap. The separate zap remained unspent. This
+is a functional inbox test. Host capacity still needs measurement.
+
 **LG1** needs trusted access to both exact packages, then an independent
 isolated repeat with owner isolation, role denials, recovery, pending
 and spent controls, grant checks, positive inbox load and restricted
@@ -218,8 +241,11 @@ and any change to default pricing separate in the operator decision.
    the original operation. Freeze admission and new dispatch, revoke wallet
    access and retain both vaults and all financial obligations. The tested
    restricted rollback keeps schema 31, the new inbox and both owners while
-   serving the previous compatible web package. Never rewind to a one-owner
-   database. Obtain LG1 review of aggregate evidence before closing.
+   serving the previous compatible web package. Retain multi-account
+   wallet support even after removing the private bridge. Check the
+   browser policy, runtime config, worker and encrypted state together.
+   Never rewind to a one-owner database. Obtain LG1 review of aggregate
+   evidence before closing.
 
 ## Separate work
 
