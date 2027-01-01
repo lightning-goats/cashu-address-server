@@ -18,7 +18,9 @@ nor iOS behavior has been tested on a device. The harness exercises the existing
 project endpoint only inside the disposable reference mint. CAS requires its own
 reviewed contract before staging.
 
-The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wallet receipt, relay catch-up and repeat payments. Primal NWC requires a separate device run.
+The [stock-device checklist](wallet.md#stock-android-acceptance) covers live-wallet receipt, relay catch-up and repeat payments. The historical Android check is optional.
+
+Use the [versioned NIP-47 matrix](wallet-acceptance.md) for the integrated wallet. No particular client is required.
 
 ## Native CAS payments against disposable Nutshell
 

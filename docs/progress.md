@@ -6,6 +6,14 @@
 4. Run protocol, crash recovery, security, capacity and stock wallet tests. Produce pinned native artifacts and rehearse them with the lg1 and HOME mint owners.
 5. Finish the membership milestones and gate activation on the operator's approval and deployment evidence.
 
+## Integrated wallet acceptance
+
+Use the [versioned NIP-47 matrix](wallet-acceptance.md) for the integrated wallet. No particular client is required.
+
+- [ ] Exercise two independent clients with NIP-44 v2, all six product methods including transaction history, and QR and same-device pairing.
+- [ ] Verify one balance and one reservation writer across Send and app grants, including interruption and revocation.
+- [ ] Keep standalone Free, a second invitation, authenticated agent access and public rollout separate. Historical native-device examples are optional.
+
 ## Evidence
 
 For independent installations, start with the [self-hosting guide](self-hosting.md).

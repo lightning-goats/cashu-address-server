@@ -244,8 +244,14 @@ completed rows during the replay window to verify it added no credit. Enter
 `quit` to stop the fixture and discard its stored gifts. Keep any ingress
 records that contain test IP addresses private.
 
-## Primal and Nostr Wallet Connect
+## Wallet Connect acceptance
+
+Use the [versioned NIP-47 matrix](wallet-acceptance.md) for the integrated wallet. No particular client is required.
+
+Pair two independent clients using QR and same-device handoff. Test the foreground, locked, hidden, disconnected and closed states. Reconcile any unknown outcome before retry. Never expose the connection URI.
+
+### Historical Android example (optional)
 
 On Android open **Settings → Nostr → Wallet Connect** in Cashu Wallet, enable it and set a payment limit. Transfer the private connection QR or code directly to Primal's external wallet setup. In Primal Web this is under **Settings → Connected Wallets**. Keep the connection credentials in the wallet and client, and clear the clipboard after pairing. Use **Reset connection** in Cashu Wallet to replace the code and revoke the old pairing. [Primal external wallet instructions](https://nostr.com/nprofile1qqs9xtvrphl7p8qnua0gk9zusft33lqjkqqr7cwkr6g8wusu0lle8jcpr4mhxue69uhkummnw3ezucnfw33k76twv4ezuum0vd5kzmp0v9s4jy)
 
-Use a disposable funded wallet and the authorized cap. Pay two distinct invoices or zaps and verify each reported preimage hashes to its own invoice payment hash with an independent wallet or verifier. Attempt a payment above the configured limit, cancel another at the client confirmation screen, and confirm neither settles. Repeat a bounded payment while Cashu Wallet is backgrounded, then again with the phone disconnected, and record whether and when each finishes. Reset the connection and confirm the old pairing can no longer pay. Reconcile any ambiguous attempt before retrying it. These are device acceptance steps. Offline receipt of locked ecash and NWC spending have different requirements.
+Use a disposable funded wallet and the authorized cap. Pay two distinct invoices or zaps and verify each reported preimage hashes to its own invoice payment hash with an independent wallet or verifier. Attempt a payment above the configured limit, cancel another at the client confirmation screen, and confirm neither settles. Repeat a bounded payment while Cashu Wallet is backgrounded, then again with the phone disconnected, and record whether and when each finishes. Reset the connection and confirm the old pairing can no longer pay. Reconcile any ambiguous attempt before retrying it. These are optional historical device checks. Offline receipt of locked ecash and NWC spending have different requirements.
