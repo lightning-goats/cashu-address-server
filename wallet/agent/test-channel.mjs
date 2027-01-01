@@ -6,8 +6,7 @@ import {readFileSync} from "node:fs";
 import {createServer} from "node:https";
 import {SignJWT, generateKeyPair, exportJWK} from "jose";
 import {WebSocket} from "ws";
-import {Client} from "@modelcontextprotocol/sdk/client/index.js";
-import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {authorizationFixture} from "./test-oauth.mjs";
 import {privateServer,identity} from "./mcp.mjs";
 import {privateBridge} from "./bridge.mjs";
 import {linkAgent} from "../src/agent-link.js";
@@ -25,13 +24,16 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
     const stage = name => configure({stage:name});
     stage("private TLS setup");
     const tls = process.env.CAS_FIXTURE_TLS;
-    const server = createServer({cert:readFileSync(tls+"/server.crt"),key:readFileSync(tls+"/server.key")});
+    const keys = {cert:readFileSync(tls+"/server.crt"),key:readFileSync(tls+"/server.key")};
+    const server = createServer(keys);
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
     const origin = "https://127.0.0.1:"+server.address().port;
     const {privateKey,publicKey} = await generateKeyPair("ES256");
     const guest = await account("second");
-    const settings = {walletBinding:await walletBinding((await guest.session.read()).box),issuer:"https://issuer.invalid/",resource:origin+"/mcp",clientId:"fixture",
+    const resource = origin+"/mcp", clientId = "fixture";
+    const oauth = await authorizationFixture(keys,localFetch,resource,clientId,scope=>token(scope));
+    const settings = {walletBinding:await walletBinding((await guest.session.read()).box),issuer:oauth.issuer,resource,clientId,
         subject:crypto.randomUUID(),walletOrigin:"https://wallet.example.org",allowReturn:true,
         browserOrigins:["https://approved.example.org"],
         jwks:{keys:[{...await exportJWK(publicKey),kid:"fixture",alg:"ES256",use:"sig"}]}};
@@ -52,11 +54,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         return localFetch(url,{...options,redirect:"error"});
     };
     async function connect(scope) {
-        const client = new Client({name:"independent-test",version:"1.0.0"});
-        const transport = new StreamableHTTPClientTransport(new URL(settings.resource),{
-            requestInit:{headers:{Authorization:"Bearer "+await token(scope)}},fetch:boundedFetch,
-        });
-        await client.connect(transport);
+        const client = await oauth.connect(scope);
         clients.push(client);
         return client;
     }
@@ -94,10 +92,8 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal(preflight.headers.get("access-control-allow-origin"),allowed);
         assert.equal(preflight.headers.get("access-control-allow-credentials"),null);
         const reader = await connect(read);
-        const writer = await connect(write);
         assert.deepEqual((await reader.listTools()).tools.map(t => t.name).sort(),
             ["payment_status","wallet_balance","wallet_history","wallet_info","wallet_receipt"]);
-        assert.equal((await writer.listTools()).tools.length,7);
         assert.equal(await call(reader,"wallet_balance",{},true),"unavailable");
         const sender = await account("first",await rpc({op:"fund",sats:1}));
         guest.config.agentBridge = "wss://"+server.address().address+":"+server.address().port+"/wallet-link";
@@ -129,15 +125,9 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await attach();
         const get = () => call(reader,"wallet_balance");
         assert.equal((await get()).spendable_sat,0);
-        assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
+        assert.equal((await call(reader,"wallet_info")).remaining_sat,0);
         const args = {request_id:crypto.randomUUID(),amount_sat:1,address:sender.address};
-        const exec = (client,id,fail=false) => call(client,"execute_payment",{operation_id:id},fail);
-        const status = id => call(reader,"payment_status",{operation_id:id});
-        const review = (request=args,fail=false) => call(writer,"prepare_payment",request,fail);
-        await review(args,true);
         await call(reader,"prepare_payment",args,true);
-        await call(writer,"export_keys",{},true);
-        await call(writer,"wallet_history",{owner:"other"},true);
         console.log("PASS SDK discovery, real HTTPS and WSS, audience, subject, issuer, expiry, client, scopes, one-time pairing, read-only and disconnected denials");
 
         stage("ordinary outbound address payment");
@@ -182,6 +172,20 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal(receipt.receipt_reference,(await sender.state()).activity.at(-1).reference);
         await call(reader,"wallet_receipt",{operation_id:sent.id},true);
         console.log("PASS ordinary Direct Cashu 1 -> 0 and 0 -> 1, zero receipt fee, wrong-wallet receipt denied");
+
+        stage("separate consent after verified credit");
+        const writer = await connect(write);
+        oauth.verify();
+        assert.equal((await writer.listTools()).tools.length,7);
+        assert.equal((await reader.listTools()).tools.length,5);
+        assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
+        const exec = (client,id,fail=false) => call(client,"execute_payment",{operation_id:id},fail);
+        const status = id => call(reader,"payment_status",{operation_id:id});
+        const review = (request=args,fail=false) => call(writer,"prepare_payment",request,fail);
+        await review(args,true);
+        await call(reader,"prepare_payment",args,true);
+        await call(writer,"export_keys",{},true);
+        await call(writer,"wallet_history",{owner:"other"},true);
 
         stage("private permission controls");
         configure({directory:home});
@@ -335,6 +339,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
     } finally {
         link?.close();
         await Promise.allSettled(clients.map(client => client.close()));
+        oauth.close();
         server.closeAllConnections();
         server.close();
     }

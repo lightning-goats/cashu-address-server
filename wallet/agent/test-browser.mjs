@@ -12,8 +12,7 @@ import {chromium} from "playwright";
 import {build} from "esbuild";
 import {getPublicKey, generateSecretKey, finalizeEvent, verifyEvent} from "nostr-tools/pure";
 import {generateKeyPair,exportJWK,SignJWT} from "jose";
-import {Client} from "@modelcontextprotocol/sdk/client/index.js";
-import {StreamableHTTPClientTransport} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {authorizationFixture} from "./test-oauth.mjs";
 import {pathToFileURL} from "node:url";
 import {fixture,failure} from "../tests/offline/fixture.mjs";
 
@@ -34,7 +33,7 @@ const ids = owners.map(key=>getPublicKey(key));
 const names = ["first","second"];
 const addresses = names.map(n=>n+"@lightning-goats.com");
 const {rpc,close} = fixture(python);
-let stage = "setup", binaryProcess,browser,server,client;
+let stage = "setup", binaryProcess,browser,server,client,oauth;
 const forbidden = [], errors = [], gifts = new Map(), subscriptions = new Map();
 
 function localRequest(url,operation,body) {
@@ -101,7 +100,8 @@ const view = (page,name) => page.evaluate(hash=>{location.hash=hash;},name);
 
 async function run() {
     const cert = readFileSync(root+"/server.crt");
-    server = createServer({cert,key:readFileSync(root+"/server.key")});
+    const tls = {cert,key:readFileSync(root+"/server.key")};
+    server = createServer(tls);
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
     const authority = "127.0.0.1:"+server.address().port;
@@ -112,7 +112,7 @@ async function run() {
         if (req.headers.host === authority) req.headers.host = host;
     });
     const {privateKey,publicKey} = await generateKeyPair("ES256");
-    const settings = {issuer:"https://issuer.invalid/",resource:"https://"+host+"/mcp",
+    const settings = {resource:"https://"+host+"/mcp",
         subject:crypto.randomUUID(),clientId:"fixture-app",walletOrigin,allowReturn:true,
         jwks:{keys:[{...await exportJWK(publicKey),alg:"ES256",kid:"test",use:"sig"}]}};
     binaryProcess = spawn(binary,["serve"],{stdio:"ignore",env:{
@@ -254,15 +254,23 @@ async function run() {
     stage = "read-only pairing";
     settings.walletBinding = await text(second,"agent-binding");
     assert.notEqual(settings.walletBinding,await text(first,"agent-binding"));
+    const issue = scope=>new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
+        client_id:settings.clientId,scope}).setIssuedAt().setExpirationTime("10m")
+        .setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"test"}).sign(privateKey);
+    const localFetch = (input,init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        // Preserve the exact packaged resource indicator even when the TLS
+        // fixture routes the SDK's request to a disposable loopback port.
+        if (url.host===host) url.host=authority;
+        assert(url.protocol==="https:" && url.hostname==="127.0.0.1");
+        return fetch(input instanceof Request ? new Request(url,input) : url,init);
+    };
+    oauth = await authorizationFixture(tls,localFetch,settings.resource,settings.clientId,issue);
+    settings.issuer = oauth.issuer;
     const bridge = privateBridge(settings);
     bridge.attach(privateServer(settings,bridge.call,server));
-    const access = await new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
-        client_id:settings.clientId,scope:"wallet:read wallet:prepare wallet:execute"})
-        .setIssuedAt().setExpirationTime("10m").setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"test"}).sign(privateKey);
-    client = new Client({name:"test-browser-peer",version:"1.0.0"});
-    await client.connect(new StreamableHTTPClientTransport(new URL("https://"+authority+"/mcp"),{
-        requestInit:{redirect:"error",headers:{authorization:"Bearer "+access}},
-    }));
+    client = await oauth.connect("wallet:read");
+    assert.equal((await client.listTools()).tools.length,5);
     const call = async (name,args={},fail=false) => {
         const r = await client.callTool({name,arguments:args});
         if (fail) return assert(r.isError);
@@ -321,9 +329,7 @@ async function run() {
     async function independentReader(count) {
         if (!process.env.CAS_MCP_PYTHON) return;
         stage = "independent Python reader";
-        const reader = await new SignJWT({iss:settings.issuer,aud:settings.resource,sub:settings.subject,
-            client_id:settings.clientId,scope:"wallet:read"}).setIssuedAt().setExpirationTime("1m")
-            .setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"test"}).sign(privateKey);
+        const verifyReader = oauth.approveReader();
         const child = spawn(process.env.CAS_MCP_PYTHON,["-sB","wallet/agent/test-reader.py"],{
             stdio:["pipe","ignore","ignore"],
             env:{PATH:process.env.PATH,PYTHONPATH:process.env.CAS_MCP_PYTHONPATH??""},
@@ -331,11 +337,20 @@ async function run() {
         });
         const finished = once(child,"close");
         child.stdin.on("error",()=>{});
-        child.stdin.end(JSON.stringify({reader,url:"https://"+authority+"/mcp",ca:root+"/server.crt",reference,count}));
+        child.stdin.end(JSON.stringify({url:"https://"+authority+"/mcp",resource:settings.resource,
+            issuer:settings.issuer,client:settings.clientId,ca:root+"/server.crt",reference,count}));
         assert.equal((await finished)[0],0);
-        console.log("PASS Python MCP SDK read-only discovery, spendable receipt and execution denial");
+        verifyReader();
+        console.log("PASS Python MCP SDK 401, read-only OAuth, S256, spendable receipt and execution denial");
     }
     await independentReader(1);
+    stage = "explicit OAuth return consent";
+    await client.close();
+    client = await oauth.connect("wallet:read wallet:prepare wallet:execute");
+    oauth.verify();
+    assert.equal((await client.listTools()).tools.length,7);
+    assert.equal((await call("wallet_info")).remaining_sat,0);
+    await call("prepare_payment",request,true);
     stage = "wallet approval";
     await second.click("#agent-allowance summary");
     await second.fill("#agent-destination",addresses[0]);
@@ -450,6 +465,7 @@ try { await run(); } catch (error) {
 } finally {
     if (browser) await browser.close();
     if (client) await client.close();
+    oauth?.close();
     if (server) {server.closeAllConnections();server.close();}
     if (binaryProcess?.exitCode===null) {
         const done = once(binaryProcess,"exit");

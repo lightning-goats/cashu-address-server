@@ -96,11 +96,28 @@ return. Compare archive hashes from two independent clean builds and with
 the pinned handoff before extraction. A checksum alone gives no signing
 authority. Never trust a manifest supplied by an untrusted archive.
 
-The protocol test uses ephemeral locally signed OAuth access tokens, the
-official TypeScript SDK, TLS and WSS over loopback, the encrypted vault on a
-temporary IndexedDB implementation and a disconnected mint. It simulates
-delivery loss and forces same-operation recovery. The browser run uses
-separate desktop and mobile-sized Chromium profiles, the packaged web
+The protocol test uses the official TypeScript SDK, TLS and WSS over
+loopback, the encrypted vault on a temporary IndexedDB implementation
+and a disconnected mint. It simulates delivery loss and forces
+same-operation recovery.
+
+The SDK starts without a token. Its first POST receives a 401 challenge.
+The TypeScript and optional independent Python readers use their own
+[OAuth clients](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+to discover protected-resource and authorization metadata. A separate
+test-only HTTPS issuer simulates pre-registration and user consent. Both
+clients must present the exact resource, callback, state and S256 proof
+for an authorization code. The issuer accepts no reusable client secret.
+Only the read scope is requested initially, even if the resource advertises
+return capabilities. The reader verifies the credited receipt before a
+separate TypeScript authorization requests the two additional scopes.
+That consent alone leaves the wallet allowance at zero. An independent
+approval inside the encrypted wallet is still required. No token or
+pairing file is printed. Keep the real authorization server independent
+of this disposable test double.
+
+The browser run uses separate desktop and mobile-sized Chromium profiles,
+the packaged web
 service over a local socket, actual database grants, signed route enrollment,
 opt-in, revoked consent, automatic claims, local pairing and the private
 resource from the staged bundle. The local proxy substitutes the expected

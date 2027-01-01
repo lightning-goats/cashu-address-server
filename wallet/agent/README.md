@@ -57,6 +57,25 @@ process, wallet origin and device. Local JWT verification cannot see an
 issuer-side revocation until expiry. Revoke in the wallet and close the link
 immediately when access must stop. Stop the private listener if needed.
 
+## Client compatibility
+
+A compatible remote agent needs Streamable HTTP, a pre-registered OAuth
+client with an exact callback and support for the selected issuer. A user
+agent may complete the redirect in a different process. The MCP client must
+check state, use PKCE S256 and request the exact resource in both exchanges.
+Use the service address only in the approved connector settings. Configure
+no credential in the model prompt. Do not configure the public MCP as a
+wallet proxy.
+
+The [offline exercise](../tests/offline/README.md#private-mcp-and-ordinary-send)
+uses the TypeScript and Python SDKs. Both start without a token and discover
+the read-only scope. A client that cannot discover metadata, use the
+registered callback or request the exact audience must stop at that step.
+A reader can use read-only access until expiry, disconnection or
+revocation. It never needs a return grant to verify a receipt. No
+specific chat product, client brand or participant is required to rehearse
+these checks.
+
 ## Operator attendance
 
 1. Verify the approved wallet build and runtime settings together. The staged
@@ -104,7 +123,10 @@ immediately when access must stop. Stop the private listener if needed.
 
 This is a test card for a future attended session. It grants no permission.
 
-- Use only your private configured wallet connection. Start with `wallet_info`,
+- Use only your private configured wallet connection. Verify that the initial
+  tools are `wallet_info`, `wallet_balance`, `wallet_history`, `wallet_receipt`
+  and `payment_status`. Stop if spend tools are available before separate
+  consent. Start with `wallet_info`,
   `wallet_balance` and `wallet_history`. A locked or disconnected wallet is
   unavailable. Never ask for a seed, credential, connection URI, pairing
   file or signing material.
