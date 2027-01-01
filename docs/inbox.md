@@ -89,6 +89,23 @@ discard the token and report that a fresh signed session is required.
 An out-of-scope export returns 404. An in-scope
 export with zero confirmed unspent proofs returns 409.
 
+The wallet keeps the unprocessed operation IDs from at most one page in
+unlocked memory. Each 11-second turn starts up to two signed-session
+requests, including the poll. A rate limit or failed cross-origin request
+delays the next turn by 22 seconds. Resume at the interrupted ID. Treat
+404 and 409 as deferrals for this pass, then reconsider them on a later
+pass. Follow only the returned cursor after finishing the page. A slow
+delivery observer can leave many spent rows in the listing. Restarting
+from the top after each throttle can hide older receipts indefinitely.
+
+Queued IDs confer no spending authority. Each export still requires the
+live session, the original proof-state check and the wallet's normal
+import checks. Pending work and restore checks take priority. Locking
+stops polling and drops the page. Reopening requires fresh authorization.
+Expired or denied sessions stop with a notice. A backlog can require a
+further signed session. This leaves the server limits and manual recovery
+paths intact. Run `npm --prefix wallet test` for the two-page regression.
+
 Polling and export are limited to original, paid, issued ordinary Lightning
 admissions at or after the inclusive cutoff. For the existing single-owner pilot, use the
 signed manual inbox for older payments, reconstructed admissions and zaps.
