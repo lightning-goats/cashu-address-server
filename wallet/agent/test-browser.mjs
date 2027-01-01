@@ -20,6 +20,8 @@ const [root,binary,python] = process.argv.slice(2);
 const walletOrigin = "https://wallet.lightning-goats.com";
 const cas = "https://lightning-goats.com";
 const bundle = process.env.CAS_MCP_BUNDLE;
+const deliveryTest = process.env.CAS_TEST_DELIVERY === "yes";
+let dropAfterCommit = -1;
 const pkg = bundle ? pathToFileURL(bundle+"/wallet/agent/") : new URL("./",import.meta.url);
 const {privateServer} = await import(new URL("mcp.mjs",pkg));
 const {privateBridge} = await import(new URL("bridge.mjs",pkg));
@@ -35,6 +37,7 @@ const addresses = names.map(n=>n+"@lightning-goats.com");
 const {rpc,close} = fixture(python);
 let stage = "setup", binaryProcess,browser,server,client,oauth;
 const forbidden = [], errors = [], gifts = new Map(), subscriptions = new Map();
+const publications = [];
 
 function localRequest(url,operation,body) {
     const headers = {host:url.host,origin:walletOrigin};
@@ -79,6 +82,7 @@ function relaySocket(ws) {
             send(["EOSE",id]);
         } else if (type === "EVENT") {
             assert(id.kind === 1059 && verifyEvent(id));
+            publications.push(createHash("sha256").update(message).digest("hex"));
             gifts.set(id.id,id);
             for (const sub of subscriptions.values()) deliver(sub,id);
             send(["OK",id.id,true,""]);
@@ -97,6 +101,99 @@ const until = async condition => {
 const text = (page,selector) => page.locator("#"+selector).textContent();
 const click = (page,id) => page.locator("#"+id).click();
 const view = (page,name) => page.evaluate(hash=>{location.hash=hash;},name);
+
+// A separate ordinary Send run. No MCP spend authority or additional scopes.
+// Withhold each response only after the real fixture ledger committed the swap.
+async function deliveryTrial(pages,before) {
+    const balances = [122,0], references = [];
+    const lock = async page => {
+        await view(page,"settings");
+        await click(page,"lock");
+        await page.waitForSelector("#open");
+        await page.reload();
+    };
+    const unlock = async i => {
+        const page = pages[i];
+        await click(page,"select-owner");
+        await page.fill("#passphrase",passwords[i]);
+        await click(page,"open");
+        await page.waitForSelector("#wallet");
+    };
+    assert.equal(before.backing,122);
+    for (const sats of [1,21,100]) {
+        for (const i of [0,1]) {
+            const j = 1-i, sender = pages[i], recipient = pages[j];
+            const count = references.length;
+            stage = "recipient offline "+sats;
+            await lock(recipient);
+            await until(()=>subscriptions.size===1);
+            await view(sender,"send");
+            await sender.fill("#address",addresses[j]);
+            await sender.fill("#address-amount",String(sats));
+            await click(sender,"review-address");
+            await sender.waitForSelector("#confirm-direct");
+            assert.equal(await text(sender,"direct-address"),addresses[j]);
+            for (const [key,value] of [["direct-fee",0],["direct-total",sats],["direct-net",sats]]) {
+                assert.equal(await text(sender,key),String(value));
+            }
+            stage = "sender reply unavailable "+sats;
+            dropAfterCommit = i;
+            await click(sender,"confirm-direct");
+            await sender.waitForSelector("#send-check");
+            assert.equal(dropAfterCommit,-1);
+            assert((await text(sender,"pending-balance")).includes("reserved"));
+            assert(!await sender.isVisible("#review-address"));
+            assert.equal(gifts.size,count);
+            await lock(sender);
+            await rpc({op:"reopen"});
+            await unlock(i);
+            await view(sender,"send");
+            await click(sender,"send-check");
+            balances[i] -= sats;
+            await until(async()=>gifts.size===count+1 && await text(sender,"balance")===String(balances[i]));
+            const reference = await sender.locator("#activity-list code").first().textContent();
+            assert.match(reference,/^[a-f0-9]{32}$/);
+            assert(!references.includes(reference));
+            references.unshift(reference);
+            // Acknowledgment and repeat delivery cannot change the offline balance.
+            stage = "offline delivery replay "+sats;
+            await click(sender,"retry-direct");
+            await until(async()=>await sender.isEnabled("#retry-direct"));
+            assert.equal(gifts.size,count+1);
+            assert.equal(publications.length,2*(count+1));
+            assert.equal(publications.at(-1),publications.at(-2));
+            assert.equal(new Set(publications).size,count+1);
+            const offline = count*2+1;
+            assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:offline,restores:offline});
+            stage = "recipient reply unavailable "+sats;
+            dropAfterCommit = j;
+            await unlock(j);
+            await until(async()=>dropAfterCommit===-1 && (await text(recipient,"pending-balance")).includes("expected"));
+            await lock(recipient);
+            await rpc({op:"reopen"});
+            await unlock(j);
+            balances[j] += sats;
+            await until(async()=>await text(recipient,"balance")===String(balances[j]));
+            stage = "reconcile both histories "+sats;
+            for (const page of pages) {
+                assert(!await page.isVisible("#pending-balance"));
+                assert.deepEqual(await page.locator("#activity-list code").allTextContents(),references);
+                const row = await page.locator("#activity-list li").first().textContent();
+                assert(row.includes("Direct Cashu") && row.includes("0 sats fee"));
+                assert(row.startsWith((page===sender?"Sent ":"Received ")+sats+" sats"));
+            }
+            assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:offline+1,restores:offline+1});
+        }
+        assert.deepEqual(balances,[122,0]);
+        console.log("PASS ordinary Send both ways at",sats,sats===1 ? "sat" : "sats",
+            "with offline recipient, identical retry, restart and original output recovery on each side");
+    }
+    assert.equal(gifts.size,6);
+    assert.equal(forbidden.length,0);
+    assert(errors.every(([kind,n])=>kind==="second" && n===404));
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:12,restores:12});
+    console.log("PASS 122 backed, 6 unique gifts, 12 swaps, 12 original restores, no pending balance, fees or external dispatch");
+}
 
 async function run() {
     const cert = readFileSync(root+"/server.crt");
@@ -131,7 +228,11 @@ async function run() {
         WALLET_DELIVERY_RELAY:relay,WALLET_DELIVERY_SIGNER_PUBKEY:getPublicKey(generateSecretKey()),
         WALLET_AGENT_BRIDGE:"wss://"+authority+"/wallet-link",
     }});
-    const funding = await rpc({op:"fund",sats:1});
+    const funding = [];
+    for (const sats of deliveryTest ? [1,21,100] : [1]) {
+        funding.push(...await rpc({op:"fund",sats}));
+    }
+    const initial = deliveryTest ? 122 : 1;
     const before = await rpc({op:"snapshot"});
     // Only the fixture funds a new, real encrypted vault. The wallet build has
     // no test entry point, balance override or access to fixture controls.
@@ -176,6 +277,10 @@ async function run() {
                         "access-control-allow-headers":"content-type"};
                     if (op.method()==="OPTIONS") return route.fulfill({status:204,headers});
                     const result = await rpc({op:"http",method:op.method(),path:url.pathname,body:op.postDataJSON()});
+                    if (dropAfterCommit === index && url.pathname === "/v1/swap") {
+                        dropAfterCommit = -1;
+                        return route.fulfill({status:502,json:{},headers});
+                    }
                     if (feePreview && url.pathname === "/v1/keysets") {
                         for (const key of result.keysets) key.input_fee_ppk = 100;
                     }
@@ -223,7 +328,7 @@ async function run() {
         await page.fill("#passphrase",passwords[index]);
         await click(page,"open");
         if (feePreview) {
-            await until(async()=>await text(page,"balance")==="0" && (await text(page,"internal-balance")).includes("1 other"));
+            await until(async()=>await text(page,"balance")==="0" && (await text(page,"internal-balance")).includes(initial+" other"));
             feePreview=false;
             await view(page,"settings");
             await click(page,"lock");
@@ -232,7 +337,7 @@ async function run() {
             await click(page,"open");
             await view(page,"receive");
         }
-        await until(async()=>await text(page,"balance")===String(1-index) && await page.isVisible("#load-address"));
+        await until(async()=>await text(page,"balance")===String(index ? 0 : initial) && await page.isVisible("#load-address"));
         stage = "address review "+index;
         await click(page,"load-address");
         await page.waitForSelector("#save-address");
@@ -251,6 +356,7 @@ async function run() {
     console.log("PASS positive-rate value held separately, desktop and mobile-sized Chromium, two independent profiles, review and signed enrollment, two explicit opt-ins on packaged CAS");
 
     const [first,second] = profiles;
+    if (deliveryTest) return deliveryTrial(profiles,before);
     stage = "read-only pairing";
     settings.walletBinding = await text(second,"agent-binding");
     assert.notEqual(settings.walletBinding,await text(first,"agent-binding"));

@@ -65,7 +65,7 @@ namespace with only loopback enabled, a private temporary home, PostgreSQL
 16 or 18, GNU tar, git, OpenSSL and a new `OUT` directory name. No other
 interfaces, service credentials, user profile, environment files or real
 backups should be available. `CAS_BIN` is the verified, schema-31-capable
-guest recovery executable under [#102](https://github.com/lightning-goats/cashu-address-server/pull/102).
+guest recovery executable under [#104](https://github.com/lightning-goats/cashu-address-server/pull/104).
 Use `PG_BIN` for the PostgreSQL bin directory.
 
 ```sh
@@ -136,6 +136,33 @@ with two unique encrypted gifts and four swaps. Both profiles retain one
 debit and one credit on reopen. Expect no reservations, zero fees, unchanged
 backing and zero additional reserve calls. Check external pricing and the
 invoice guard separately with the issuer and protocol controls below.
+
+### Separate offline delivery run
+
+Use a fresh fixture for the ordinary Send fault tests. The executable
+wallet and private service from [the staged candidate](https://github.com/lightning-goats/cashu-address-server/commit/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2)
+can also be tested unchanged. Verify that package against the
+[pinned inventory](https://github.com/lightning-goats/cashu-address-server/pull/103#issuecomment-8291730162)
+before setting `CAS_MCP_BUNDLE`. The same test works with the
+[Goats #223](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c)
+patches on the pinned Nutshell source. Use the corresponding tests and
+collector files from that same commit.
+
+```sh
+CAS_TEST_DELIVERY=yes bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+```
+
+The sender starts with 122 backed test sats. For each of 1, 21 and 100
+sats run ordinary Send and the reverse transfer with the recipient locked.
+Drop the result of the committed sender swap. Reopen the wallet and ledger,
+check the pending send and retry delivery. Require identical encrypted
+publication bytes. Reconnect the recipient, replay the relay history twice,
+lose its committed swap result and reopen both wallet and issuer. Check
+matching receipt references, exact debit and credit, zero fee and no pending
+reservation on both sides after each leg. Expect six unique gifts, 12 swaps,
+12 restores of the original outputs, unchanged backing, zero invoice rows,
+zero profile changes and no external dispatch. This mode never pairs an MCP
+client. The separate agent return remains capped at one sat.
 
 After the measured round trip the browser harness runs a separate equal-value
 control. It adds another 1 sat credit, finds the **older** receipt from the
