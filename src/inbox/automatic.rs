@@ -35,7 +35,7 @@ const SESSION_ABSOLUTE_LIMIT: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_SESSIONS: usize = 32;
 
 pub struct AutomaticInbox {
-    alias: String,
+    pub(super) alias: String,
     since: i64,
 }
 
@@ -189,7 +189,13 @@ impl<S: ProofStatus + Send + Sync + 'static> Automatic<S> {
         .map_err(|_| InboxError::Unavailable)?
         .ok_or(InboxError::Missing)?;
         self.inbox
-            .export_proofs(operation, nonce, ciphertext, retained.then_some(gross_msat))
+            .export_proofs(
+                operation,
+                nonce,
+                ciphertext,
+                retained.then_some(gross_msat),
+                None,
+            )
             .await
     }
 }

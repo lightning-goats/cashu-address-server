@@ -449,7 +449,11 @@ fn payment_store(
     database: PgPool,
     receipt: Option<(PublicationKey, secp256k1::XOnlyPublicKey)>,
 ) -> Result<PaymentStore, &'static str> {
-    let enrollment = Arc::new(enrollment(database.clone())?);
+    let enrollment = Arc::new(if guest_configuration()?.is_some() {
+        web_enrollment(database.clone())?
+    } else {
+        enrollment(database.clone())?
+    });
     let key: [u8; 32] = credential("payment-key")?
         .try_into()
         .map_err(|_| "payment-key must contain 32 bytes")?;
@@ -927,7 +931,7 @@ async fn inbox_service() -> Result<(), &'static str> {
     } else {
         None
     };
-    let router = inbox::Inbox::router_with_automatic(
+    let router = inbox::Inbox::router_for_pilot(
         database().await?,
         url("CAS_ORIGIN")?,
         publication_key(PublicationKind::Delivery, "delivery-handoff-key")?,
@@ -935,6 +939,7 @@ async fn inbox_service() -> Result<(), &'static str> {
         recovery_relays,
         fixed_owner,
         automatic,
+        guest_configuration()?,
     )?;
     axum::serve(bind("CAS_INBOX_ENDPOINT")?, router)
         .await
@@ -1003,9 +1008,34 @@ fn integer(name: &'static str) -> Result<u64, &'static str> {
         .ok_or(name)
 }
 
+fn guest_configuration() -> Result<Option<cashu_address_server::guest::Guest>, &'static str> {
+    let keys = [
+        "CAS_GUEST_FREE_OWNER",
+        "CAS_GUEST_FREE_ALIAS",
+        "CAS_GUEST_SINCE_UNIX",
+    ];
+    if keys.iter().all(|key| env::var_os(key).is_none()) {
+        return Ok(None);
+    }
+    if organization_origin() {
+        return Err("guest binding requires the primary domain");
+    }
+    let read = |key: &'static str| env::var(key).map_err(|_| key);
+    let parse = |name| read(name)?.parse().map_err(|_| name);
+    cashu_address_server::guest::Guest::new(
+        parse("CAS_FIXED_FREE_OWNER")?,
+        read("CAS_FIXED_FREE_ALIAS")?,
+        parse(keys[0])?,
+        read(keys[1])?,
+        read(keys[2])?.parse().map_err(|_| keys[2])?,
+    )
+    .map(Some)
+}
+
 fn web_enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {
     let enrollment = enrollment(db)?;
-    match (
+    let guest = guest_configuration()?;
+    let enrollment = match (
         env::var("CAS_FIXED_FREE_OWNER"),
         env::var("CAS_FIXED_FREE_ALIAS"),
     ) {
@@ -1014,6 +1044,12 @@ fn web_enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {
             .with_fixed_free(&owner, name)
             .map_err(|_| "invalid fixed Free enrollment configuration"),
         _ => Err("CAS_FIXED_FREE_OWNER and CAS_FIXED_FREE_ALIAS must be set together"),
+    }?;
+    match guest {
+        Some(binding) => enrollment
+            .with_guest(binding)
+            .map_err(|_| "guest binding mismatch"),
+        None => Ok(enrollment),
     }
 }
 

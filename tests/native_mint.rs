@@ -38,6 +38,8 @@ use sqlx::PgPool;
 use tokio::net::UnixListener;
 use url::Url;
 
+#[path = "support/guest_recovery.rs"]
+mod guest_recovery;
 #[path = "support/roles.rs"]
 mod roles;
 
@@ -182,8 +184,13 @@ async fn check_legacy_retirement(
 }
 
 async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool) -> PgPool {
+    enrollment_checkpoint(root, database, pool, "restored").await
+}
+
+async fn enrollment_checkpoint(root: &Path, database: &str, pool: &PgPool, name: &str) -> PgPool {
+    assert!(matches!(name, "restored" | "bound"));
     let binaries = PathBuf::from(std::env::var_os("CAS_TEST_PG_BIN").unwrap());
-    let snapshot = root.join("before-payments.dump");
+    let snapshot = root.join(format!("before-payments-{name}.dump"));
     assert!(
         Command::new(binaries.join("pg_dump"))
             .args([
@@ -204,12 +211,16 @@ async fn restore_enrollment_snapshot(root: &Path, database: &str, pool: &PgPool)
             .unwrap()
             .success()
     );
-    sqlx::query("CREATE DATABASE restored")
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(match name {
+        "restored" => "CREATE DATABASE restored",
+        "bound" => "CREATE DATABASE bound",
+        _ => unreachable!(),
+    })
+    .execute(pool)
+    .await
+    .unwrap();
     let mut restored_url: Url = database.parse().unwrap();
-    restored_url.set_path("/restored");
+    restored_url.set_path(&format!("/{name}"));
     let restored = PgPool::connect(restored_url.as_str()).await.unwrap();
     sqlx::migrate!().run(&restored).await.unwrap();
     assert!(
@@ -743,6 +754,18 @@ async fn native_application_against_disposable_mint() {
         .unwrap()
         .parse()
         .unwrap();
+    if std::env::var("CAS_TEST_GUEST_RECOVERY").as_deref() == Ok("1") {
+        return guest_recovery::run(
+            root,
+            &database,
+            &pool,
+            mint,
+            mint_lookup,
+            journal_client,
+            invoice_key,
+        )
+        .await;
+    }
     let claimant = QuoteService::new(
         store,
         mint.clone(),

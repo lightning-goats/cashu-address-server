@@ -12,7 +12,7 @@ root=${1:?Pass the disposable credential directory}
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
             -subj "/CN=cas-fixture-$name" -keyout "$name.key" -out "$name.csr"
         if [[ "$name" == server ]]; then
-            printf '%s\n' 'subjectAltName=IP:127.0.0.1' 'extendedKeyUsage=serverAuth' > "$name.ext"
+            printf '%s\n' 'subjectAltName=IP:127.0.0.1,DNS:addresses.example.com' 'extendedKeyUsage=serverAuth' > "$name.ext"
         else
             printf '%s\n' 'extendedKeyUsage=clientAuth' > "$name.ext"
         fi

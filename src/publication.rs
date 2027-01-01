@@ -67,7 +67,7 @@ impl PublicationKey {
         self.kind
     }
 
-    fn aad(&self, purpose: &'static [u8], operation: Uuid) -> Vec<u8> {
+    fn aad(&self, purpose: &[u8], operation: Uuid) -> Vec<u8> {
         let mut aad = purpose.to_vec();
         aad.extend(operation.as_bytes());
         aad.extend(self.kind.as_str().as_bytes());
@@ -76,7 +76,7 @@ impl PublicationKey {
 
     pub(crate) fn seal<T: Serialize + ?Sized>(
         &self,
-        purpose: &'static [u8],
+        purpose: &[u8],
         operation: Uuid,
         input: &T,
     ) -> Result<([u8; 12], Vec<u8>), PublicationError> {
@@ -94,7 +94,7 @@ impl PublicationKey {
 
     pub(crate) fn open<T: DeserializeOwned>(
         &self,
-        purpose: &'static [u8],
+        purpose: &[u8],
         operation: Uuid,
         mut bytes: Vec<u8>,
         nonce: Vec<u8>,
@@ -117,13 +117,25 @@ impl PublicationKey {
         operation: Uuid,
         input: &PublicationInput,
     ) -> Result<(), PublicationError> {
-        if self.kind != input.kind() {
+        self.enqueue_bound(tx, operation, input, None).await
+    }
+
+    pub(crate) async fn enqueue_bound(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        operation: Uuid,
+        input: &PublicationInput,
+        manual: Option<&[u8]>,
+    ) -> Result<(), PublicationError> {
+        if self.kind != input.kind() || (manual.is_some() && self.kind != PublicationKind::Delivery)
+        {
             return Err(PublicationError::Configuration);
         }
-        let (nonce, bytes) = self.seal(PUBLICATION_INPUT_AAD, operation, input)?;
+        let (nonce, bytes) =
+            self.seal(manual.unwrap_or(PUBLICATION_INPUT_AAD), operation, input)?;
         // The primary key is the only unique constraint. Targetless DO NOTHING
         // lets the claimant retry without SELECT on the publication inputs.
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO personal_publication_input (operation, kind, nonce, ciphertext)
              VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
         )
@@ -134,6 +146,9 @@ impl PublicationKey {
         .execute(&mut **tx)
         .await
         .map_err(|_| PublicationError::Storage)?;
+        if manual.is_some() && inserted.rows_affected() != 1 {
+            return Err(PublicationError::Invalid);
+        }
         Ok(())
     }
 }

@@ -2,7 +2,12 @@
 set -euo pipefail
 
 mode=
+guest=0
 case "${1:-}" in
+  --guest-recovery)
+    guest=1
+    shift
+    ;;
   --attended|--attended-smoke|--attended-cas|--attended-cas-smoke)
     mode=$1
     shift
@@ -12,6 +17,10 @@ esac
 goats=${1:?Pass the pinned Lightning Goats reference checkout}
 nutshell=${2:?Pass the patched, disposable Nutshell reference checkout}
 fixture_arg=${3:-}
+if [[ "$guest" == 1 && -z "$fixture_arg" ]]; then
+    echo 'Guest recovery requires a PostgreSQL bin directory.' >&2
+    exit 2
+fi
 goats=$(realpath -- "$goats")
 nutshell=$(realpath -- "$nutshell")
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -76,6 +85,7 @@ print(next(item["executable"] for item in artifacts
     env -i PATH="$PATH" HOME="$support" PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
         CAS_TEST_ISSUANCE_FIXTURE="$fixture" \
         CAS_TEST_ZAP_OBSERVER="$target/debug/examples/staging_zap" \
+        CAS_TEST_GUEST_RECOVERY="$guest" \
         CAS_CHROMIUM="${CAS_CHROMIUM:-}" \
         CAS_TEST_ANDROID_RECEIVE_CLASSPATH="${CAS_TEST_ANDROID_RECEIVE_CLASSPATH:-}" \
         CAS_TEST_STOCK_WALLET_REQUEST_FILE="${CAS_TEST_STOCK_WALLET_REQUEST_FILE:-}" \

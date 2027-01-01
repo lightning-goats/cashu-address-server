@@ -51,6 +51,7 @@ pub struct Enrollment {
     route_key: LessSafeKey,
     organization_only: bool,
     fixed_free: Option<(XOnlyPublicKey, String)>,
+    pub(crate) guest: Option<crate::guest::Guest>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -99,6 +100,7 @@ impl Enrollment {
             route_key: LessSafeKey::new(key),
             organization_only: false,
             fixed_free: None,
+            guest: None,
         })
     }
 
@@ -109,12 +111,34 @@ impl Enrollment {
 
     /// Restrict this web enrollment instance to one owner and Free address.
     pub fn with_fixed_free(mut self, owner: &str, name: String) -> Result<Self, EnrollmentError> {
-        if self.organization_only || !crate::lnurl::valid_name(&name) {
+        if self.organization_only || self.guest.is_some() || !crate::lnurl::valid_name(&name) {
             return Err(EnrollmentError::Configuration);
         }
         let owner = owner.parse().map_err(|_| EnrollmentError::Configuration)?;
         self.fixed_free = Some((owner, name));
         Ok(self)
+    }
+
+    pub fn with_guest(mut self, guest: crate::guest::Guest) -> Result<Self, EnrollmentError> {
+        if self.organization_only
+            || self.fixed_free.as_ref().is_none_or(|(owner, name)| {
+                *owner != guest.incumbent || name != &guest.incumbent_alias
+            })
+        {
+            return Err(EnrollmentError::Configuration);
+        }
+        self.guest = Some(guest);
+        Ok(self)
+    }
+
+    fn fixed_name(&self, signer: XOnlyPublicKey) -> Option<&String> {
+        if let Some(guest) = self.guest.as_ref().filter(|g| g.owner == signer) {
+            return Some(&guest.alias);
+        }
+        self.fixed_free
+            .as_ref()
+            .filter(|(owner, _)| *owner == signer)
+            .map(|(_, name)| name)
     }
 
     /// Issue a URL to sign as the NIP-98 `u` tag. The caller must apply HTTP
@@ -172,6 +196,13 @@ impl Enrollment {
         let proposal = crate::profile::propose(event, address, replace, now)
             .map_err(|_| EnrollmentError::Request)?;
         let owner = hex::decode(&proposal.author).map_err(|_| EnrollmentError::Request)?;
+        if self
+            .guest
+            .as_ref()
+            .is_some_and(|g| g.owner.to_byte_array().as_slice() == owner)
+        {
+            return Err(EnrollmentError::Authorization);
+        }
         let owned: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM payable_address a JOIN account u ON u.pubkey = a.owner
                WHERE a.name=$1 AND a.domain=$2 AND a.owner=$3 AND u.suspended_at IS NULL
@@ -213,6 +244,10 @@ impl Enrollment {
             .consume_account_challenge(SETTINGS_PATH, challenge, header, body, now)
             .await?;
         let generated = generated_name(owner)?;
+        let fixed = self.fixed_name(owner);
+        if self.guest.is_some() && fixed.is_none() {
+            return Err(EnrollmentError::Authorization);
+        }
         let owner = owner.to_byte_array();
         let route: Option<(i64, bool)> = sqlx::query_as(
             "SELECT version, public_request IS NOT NULL FROM wallet_route WHERE owner = $1 AND domain = $2
@@ -222,7 +257,7 @@ impl Enrollment {
             .await
             .map_err(|_| EnrollmentError::Storage)?;
         let (version, disclose) = route.unwrap_or((0, false));
-        let name = if let Some((_, name)) = &self.fixed_free {
+        let name = if let Some(name) = fixed {
             sqlx::query_scalar(
                 "SELECT name FROM address
                  WHERE domain = $1 AND owner = $2 AND name = $3 AND kind = 'free'",
@@ -238,8 +273,7 @@ impl Enrollment {
         };
         let proposed_address = if version == 0 {
             match &self.fixed_free {
-                Some((allowed, name)) if allowed.to_byte_array() == owner => Some(name.clone()),
-                Some(_) => None,
+                Some(_) => fixed.cloned(),
                 None => name.clone(),
             }
             .map(|name| format!("{name}@{}", self.domain()))
@@ -302,6 +336,9 @@ impl Enrollment {
         let owner = self
             .consume_account_challenge(crate::nutzap::PATH, challenge, header, body, now)
             .await?;
+        if self.guest.as_ref().is_some_and(|g| g.owner == owner) {
+            return Err(EnrollmentError::Authorization);
+        }
         let action: crate::nutzap::Action =
             serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
         let enrolled: bool = sqlx::query_scalar(
@@ -346,15 +383,21 @@ impl Enrollment {
         url.query_pairs_mut().append_pair("challenge", challenge);
         let owner = authorize(authorization, url.as_str(), body, current_unix_seconds)
             .ok_or(EnrollmentError::Authorization)?;
-        if self
-            .fixed_free
-            .as_ref()
-            .is_some_and(|(allowed, _)| *allowed != owner)
-        {
+        let fixed = self.fixed_name(owner);
+        if self.fixed_free.is_some() && fixed.is_none() {
             return Err(EnrollmentError::Authorization);
         }
         let mut form: RouteForm =
             serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
+        if let Some(guest) = self.guest.as_ref().filter(|g| g.owner == owner)
+            && (form.expected_address.as_deref()
+                != Some(format!("{}@{}", guest.alias, self.domain()).as_str())
+                || form.profile.is_some()
+                || form.disclose_direct_request
+                || current_unix_seconds < guest.since as u64)
+        {
+            return Err(EnrollmentError::Authorization);
+        }
         if let Some(profile) = &mut form.profile {
             profile.validate().map_err(|_| EnrollmentError::Request)?;
         }
@@ -414,7 +457,7 @@ impl Enrollment {
             return Err(EnrollmentError::Suspended);
         }
 
-        let name = if let Some((_, name)) = &self.fixed_free {
+        let name = if let Some(name) = fixed {
             let organization_domain: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM organization_routing_domain WHERE domain = $1)",
             )
@@ -447,14 +490,21 @@ impl Enrollment {
         {
             return Err(EnrollmentError::StaleVersion);
         }
+        let guest_since = self
+            .guest
+            .as_ref()
+            .filter(|g| g.owns(&owner))
+            .map(|g| g.since);
         if self.fixed_free.is_some() && version > 1 {
             let owns_fixed_address: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM address
-                 WHERE domain = $1 AND name = $2 AND owner = $3 AND kind = 'free')",
+                 WHERE domain = $1 AND name = $2 AND owner = $3 AND kind = 'free'
+                   AND guest_since IS NOT DISTINCT FROM $4::bigint)",
             )
             .bind(domain)
             .bind(&name)
             .bind(owner.as_slice())
+            .bind(guest_since)
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| EnrollmentError::Storage)?;
@@ -464,12 +514,13 @@ impl Enrollment {
         }
         if version == 1 && (self.fixed_free.is_some() || name == generated) {
             let inserted = sqlx::query(
-                "INSERT INTO address (domain, name, owner, kind) VALUES ($1, $2, $3, 'free')
+                "INSERT INTO address (domain, name, owner, kind, guest_since) VALUES ($1, $2, $3, 'free', $4)
                  ON CONFLICT DO NOTHING",
             )
             .bind(domain)
             .bind(&name)
             .bind(owner.as_slice())
+            .bind(guest_since)
             .execute(&mut *tx)
             .await
             .map_err(|_| EnrollmentError::Storage)?;
@@ -538,19 +589,24 @@ impl Enrollment {
         }
 
         let form: Consent = serde_json::from_slice(body).map_err(|_| EnrollmentError::Request)?;
-        let Some((fixed_owner, fixed_name)) = &self.fixed_free else {
+        if self.fixed_free.is_none() {
             return Err(EnrollmentError::Configuration);
-        };
+        }
         let owner = self
             .consume_account_challenge(DIRECT_CASHU_CONSENT_PATH, challenge, header, body, now)
             .await?;
-        if &owner != fixed_owner {
-            return Err(EnrollmentError::Authorization);
-        }
+        let fixed_name = self
+            .fixed_name(owner)
+            .ok_or(EnrollmentError::Authorization)?;
         if &form.alias != fixed_name {
             return Err(EnrollmentError::AddressUnavailable);
         }
         let owner = owner.to_byte_array();
+        let guest_since = self
+            .guest
+            .as_ref()
+            .filter(|g| g.owns(&owner))
+            .map(|g| g.since);
         let domain = self.domain();
         let mut tx = self
             .db
@@ -575,6 +631,7 @@ impl Enrollment {
             "SELECT r.version FROM address a
              JOIN wallet_route r USING (owner, domain)
              WHERE (a.domain, a.name, a.owner) = ($1, $2, $3) AND a.kind = 'free'
+                 AND (NOT $4 OR a.guest_since IS NOT DISTINCT FROM $5::bigint)
                  AND (NOT $4 OR (a.active AND NOT EXISTS (
                      SELECT 1 FROM organization_routing_domain od WHERE od.domain = a.domain
                  )))
@@ -584,6 +641,7 @@ impl Enrollment {
         .bind(fixed_name)
         .bind(owner.as_slice())
         .bind(form.enabled)
+        .bind(guest_since)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| EnrollmentError::Storage)?
@@ -622,28 +680,43 @@ impl Enrollment {
         &self,
         name: &str,
     ) -> Result<Option<String>, EnrollmentError> {
-        let Some((owner, fixed_name)) = &self.fixed_free else {
+        let Some((first, alias)) = &self.fixed_free else {
             return Ok(None);
         };
-        if name != fixed_name {
+        let guest = self.guest.as_ref().filter(|g| g.alias == name);
+        if name != alias && guest.is_none() {
             return Ok(None);
         }
-        let selected = sqlx::query_as::<_, RouteRow>(
-            "SELECT owner, version, key_id, nonce, encrypted_request
-             FROM direct_cashu_route WHERE (domain, name, owner) = ($1, $2, $3)",
+        // For a guest, require both current consents in the same snapshot.
+        // Revocation by the guest never changes the incumbent's route.
+        let mut rows = sqlx::query_as::<_, RouteRow>(
+            "SELECT r.owner, r.version, r.key_id, r.nonce, r.encrypted_request
+             FROM direct_cashu_route r JOIN address a USING (domain, name, owner)
+             WHERE r.domain=$1 AND (
+               (r.name=$2 AND r.owner=$3 AND a.guest_since IS NULL)
+               OR (r.name=$4 AND r.owner=$5 AND a.guest_since=$6))
+             ORDER BY a.guest_since NULLS FIRST",
         )
         .bind(self.domain())
+        .bind(alias)
+        .bind(first.to_byte_array().as_slice())
         .bind(name)
-        .bind(owner.to_byte_array().as_slice())
-        .fetch_optional(&self.db)
+        .bind(guest.map(|g| g.owner.to_byte_array().to_vec()))
+        .bind(guest.map(|g| g.since))
+        .fetch_all(&self.db)
         .await
         .map_err(|_| EnrollmentError::Storage)?;
-        selected
-            .map(|row| {
-                self.open_route(row)
-                    .map(|r| r.request.direct_request().to_owned())
-            })
-            .transpose()
+        if rows.len() != 1 + usize::from(guest.is_some()) {
+            return Ok(None);
+        }
+        let selected = self.open_route(rows.pop().ok_or(EnrollmentError::Storage)?)?;
+        if let Some(g) = guest {
+            let incumbent = self.open_route(rows.pop().ok_or(EnrollmentError::Storage)?)?;
+            if !g.independent(&selected.request, &incumbent.request) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(selected.request.direct_request().to_owned()))
     }
 
     /// Resolve a currently payable address into an immutable wallet snapshot.
@@ -666,6 +739,27 @@ impl Enrollment {
         .map_err(|_| EnrollmentError::Storage)?
         .ok_or(EnrollmentError::AddressUnavailable)?;
         self.open_route(selected)
+    }
+
+    /// Read the immutable historic route using the claimant role, never the latest alias.
+    pub(crate) async fn original_route(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        owner: &[u8; 32],
+        version: i64,
+    ) -> Result<LockedRequest, EnrollmentError> {
+        let row = sqlx::query_as::<_, RouteRow>(
+            "SELECT owner, version, key_id, nonce, encrypted_request FROM wallet_route
+             WHERE (owner, domain, version) = ($1, $2, $3)",
+        )
+        .bind(owner.as_slice())
+        .bind(self.domain())
+        .bind(version)
+        .fetch_optional(tx)
+        .await
+        .map_err(|_| EnrollmentError::Storage)?
+        .ok_or(EnrollmentError::AddressUnavailable)?;
+        Ok(self.open_route(row)?.request)
     }
 
     fn open_route(&self, selected: RouteRow) -> Result<PaymentRoute, EnrollmentError> {

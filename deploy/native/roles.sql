@@ -50,6 +50,7 @@ GRANT INSERT ON account TO cas_web;
 GRANT SELECT (pubkey, suspended_at), UPDATE (created_at) ON account TO cas_web, cas_claimant;
 GRANT INSERT ON address TO cas_web;
 GRANT SELECT (owner, domain, name, active) ON address TO cas_web, cas_claimant;
+GRANT SELECT (guest_since) ON address TO cas_web, cas_claimant;
 GRANT SELECT (kind) ON address TO cas_web;
 GRANT SELECT, INSERT, DELETE ON direct_cashu_consent TO cas_web;
 GRANT UPDATE (route_version) ON direct_cashu_consent TO cas_web;
