@@ -12,6 +12,9 @@ cas=$(realpath "${3:?packaged CAS executable}")
 : "${PYTHONPATH:?pass pinned issuer and fixture sources}"
 root=$(mktemp -d /tmp/cas-browser.XXXXXXXX)
 cleanup() {
+    if [[ -f "$root/recovered/postmaster.pid" ]]; then
+        "$bin/pg_ctl" -D "$root/recovered" -m immediate -w stop >/dev/null 2>&1 || true
+    fi
     "$bin/pg_ctl" -D "$root/db" -m immediate -w stop >/dev/null 2>&1 || true
     rm -rf -- "$root"
 }
@@ -28,7 +31,7 @@ openssl rand -out "$root/creds/route-key" 32
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1' \
     -keyout "$root/server.key" -out "$root/server.crt" 2>"$root/openssl.log"
-NODE_EXTRA_CA_CERTS="$root/server.crt" node wallet/agent/test-browser.mjs "$root" "$cas" "$python"
+CAS_TEST_PG_BIN="$bin" NODE_EXTRA_CA_CERTS="$root/server.crt" node wallet/agent/test-browser.mjs "$root" "$cas" "$python"
 counts=$("$bin/psql" -XqAt -h "$root" -U cas_migrate -d cashu_address -c "
   SELECT (SELECT count(*) FROM address WHERE kind='free'),
          (SELECT count(*) FROM address WHERE guest_since IS NOT NULL),

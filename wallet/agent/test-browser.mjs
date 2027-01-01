@@ -14,6 +14,7 @@ import {getPublicKey, generateSecretKey, finalizeEvent, verifyEvent} from "nostr
 import {generateKeyPair,exportJWK,SignJWT} from "jose";
 import {authorizationFixture} from "./test-oauth.mjs";
 import {pathToFileURL} from "node:url";
+import {inheritedMint,restoreRoutes} from "./test-recovery.mjs";
 import {fixture,failure} from "../tests/offline/fixture.mjs";
 
 const [root,binary,python] = process.argv.slice(2);
@@ -21,6 +22,8 @@ const walletOrigin = "https://wallet.lightning-goats.com";
 const cas = "https://lightning-goats.com";
 const bundle = process.env.CAS_MCP_BUNDLE;
 const deliveryTest = process.env.CAS_TEST_DELIVERY === "yes";
+const coupled = process.env.CAS_TEST_COUPLED_FD;
+if (coupled) assert(bundle && !deliveryTest && /^[1-9][0-9]*$/.test(coupled) && Number(coupled)>2);
 let dropAfterCommit = -1;
 const pkg = bundle ? pathToFileURL(bundle+"/wallet/agent/") : new URL("./",import.meta.url);
 const {privateServer} = await import(new URL("mcp.mjs",pkg));
@@ -28,16 +31,162 @@ const {privateBridge} = await import(new URL("bridge.mjs",pkg));
 const mint = bundle ? "https://mint.lightning-goats.com" : "https://mint.example.com";
 const relay = "wss://relay.example.com";
 const credentials = root+"/creds";
-const socketPath = root+"/edge.sock";
+let socketPath = root+"/edge.sock";
 const owners = [generateSecretKey(),generateSecretKey()];
 const passwords = owners.map(()=>crypto.randomUUID());
 const ids = owners.map(key=>getPublicKey(key));
 const names = ["first","second"];
 const addresses = names.map(n=>n+"@lightning-goats.com");
-const {rpc,close} = fixture(python);
+const {rpc,close} = coupled ? inheritedMint(Number(coupled)) : fixture(python);
 let stage = "setup", binaryProcess,browser,server,client,oauth;
 const forbidden = [], errors = [], gifts = new Map(), subscriptions = new Map();
 const publications = [];
+
+async function backup(page) {
+    await view(page,"settings");
+    const [file] = await Promise.all([page.waitForEvent("download"),click(page,"download")]);
+    const buffer = readFileSync(await file.path());
+    await file.delete();
+    return {name:"wallet.caswallet",mimeType:"application/json",buffer};
+}
+
+const invited = String(Math.floor(Date.now()/1000)-2);
+
+async function startCAS() {
+    binaryProcess = spawn(binary,["serve"],{stdio:"ignore",env:{
+        CAS_DB_SOCKET:root,CAS_DB_NAME:"cashu_address",CAS_DB_USER:"cas_web",CAS_EDGE_ENDPOINT:socketPath,
+        CAS_ORIGIN:cas,CAS_MINT_URL:mint,CAS_APPROVED_RELAYS:relay,CAS_ROUTE_KEY_ID:"test",
+        CREDENTIALS_DIRECTORY:credentials,CAS_FIXED_FREE_OWNER:ids[0],CAS_FIXED_FREE_ALIAS:names[0],
+        CAS_GUEST_FREE_OWNER:ids[1],CAS_GUEST_FREE_ALIAS:names[1],CAS_GUEST_SINCE_UNIX:invited,
+        CAS_ENROLLMENT_ENABLED:"yes",CAS_DIRECT_CASHU_ENABLED:"yes",CAS_WALLET_API_ORIGIN:walletOrigin,
+    }});
+    await until(()=>existsSync(socketPath));
+}
+
+async function stopCAS() {
+    if (binaryProcess?.exitCode===null) {
+        const done = once(binaryProcess,"exit");
+        binaryProcess.kill("SIGTERM");
+        await done;
+    }
+}
+
+async function coupledRestore({profiles,profile,staleFirst,staleSecond,call,bridge,file,prepared,reference,before}) {
+    stage = "coupled backup with one reserved return";
+    const latest = [];
+    for (const p of profiles) latest.push(await backup(p));
+    assert.equal(gifts.size,1);
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:3});
+    for (const p of profiles) {
+        await click(p,"lock");
+        await p.waitForSelector("#open");
+        await p.context().close();
+    }
+    await call("wallet_info",{},true);
+    stage = "restore browser CAS routes from verified WAL";
+    await stopCAS();
+    restoreRoutes(root);
+    socketPath = root+"/recovered.sock";
+    await startCAS();
+    await rpc({op:"reopen"});
+    async function restore(i,checkpoint) {
+        const page = await profile(i);
+        await page.goto(walletOrigin+"/#settings");
+        await click(page,"select-owner");
+        await page.fill("#passphrase",passwords[i]);
+        await page.setInputFiles("#backup-file",checkpoint);
+        await click(page,"restore-button");
+        await page.waitForSelector("#restore-proof-check");
+        await view(page,"settings");
+        await page.waitForSelector("#agent-connect");
+        assert.equal(await text(page,"agent-state"),"Disconnected");
+        assert(!await page.isVisible("#agent-revoke") && !await page.isVisible("#agent-disconnect"));
+        return page;
+    }
+    async function check(page,removed,balance="0") {
+        await click(page,"check-restored-proofs");
+        await until(async()=>!await page.isVisible("#restore-proof-check") && await text(page,"balance")===balance);
+        assert((await text(page,"status")).includes("Removed "+removed+" spent"));
+    }
+    stage = "stale snapshots after issuer recovery";
+    for (const [i,checkpoint] of [staleFirst,staleSecond].entries()) {
+        const page = await restore(i,checkpoint);
+        await check(page,1);
+        await page.context().close();
+    }
+    await call("execute_payment",prepared,true);
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:3});
+    console.log("PASS stale copies excluded both spent inputs, no live link or restored allowance");
+
+    stage = "two fresh profiles and original pending inputs";
+    const first = await restore(0,latest[0]);
+    const second = await restore(1,latest[1]);
+    await check(first,0);
+    assert((await text(second,"pending-balance")).includes("1 sats reserved"));
+    await view(second,"send");
+    await click(second,"send-check");
+    await until(async()=>!await second.isVisible("#send-pending") && await second.isEnabled("#check-restored-proofs"));
+    await check(second,0);
+    for (const [i,p] of [first,second].entries()) {
+        await view(p,"receive");
+        await click(p,"load-address");
+        await until(async()=>await text(p,"address-status")===addresses[i]);
+        assert(!await p.isVisible("#save-address"));
+    }
+    assert.equal(gifts.size,1);
+    console.log("PASS restored WAL copy preserves both addresses, encrypted routes and consents with authenticated reads");
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:3,restores:1});
+    stage = "manual release of restored return";
+    await view(second,"send");
+    await click(second,"retry-direct");
+    await until(async()=>await text(first,"balance")==="1" && gifts.size===2);
+    await click(second,"retry-direct");
+    await until(async()=>await second.isEnabled("#retry-direct"));
+    assert.equal(publications.length,3);
+    assert.equal(publications[1],publications[2]);
+    assert.equal(gifts.size,2);
+
+    stage = "fresh link can only read the existing status";
+    await view(second,"settings");
+    await second.setInputFiles("#agent-file",{...file,buffer:Buffer.from(JSON.stringify(bridge.createPairing()))});
+    await click(second,"agent-connect");
+    await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+    assert.equal((await call("wallet_info")).remaining_sat,0);
+    await call("execute_payment",prepared,true);
+    const result = await call("payment_status",prepared);
+    assert.equal(result.status,"redeemed");
+    assert.notEqual(result.receipt_reference,reference);
+    assert.equal((await call("wallet_balance")).reserved_sat,0);
+    await click(second,"agent-disconnect");
+    await until(async()=>await text(second,"agent-state")==="Disconnected");
+    await call("wallet_info",{},true);
+
+    stage = "coupled final issuer and wallet reopen";
+    const final = [];
+    for (const p of [first,second]) {
+        final.push(await backup(p));
+        await click(p,"lock");
+        await p.waitForSelector("#open");
+        await p.context().close();
+    }
+    await rpc({op:"reopen"});
+    for (const [i,checkpoint] of final.entries()) {
+        const page = await restore(i,checkpoint);
+        await check(page,0,String(1-i));
+        assert(!await page.isVisible("#pending-balance"));
+        assert.deepEqual(await page.locator("#activity-list code").allTextContents(),[result.receipt_reference,reference]);
+        const rows = await page.locator("#activity-list li").allTextContents();
+        assert.equal(rows.length,2);
+        assert(rows.every(r=>r.includes("Direct Cashu") && r.includes("0 sats fee")));
+        assert.equal(rows.filter(r=>r.startsWith("Sent ")).length,1);
+        assert.equal(rows.filter(r=>r.startsWith("Received ")).length,1);
+    }
+    assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:4,restores:1});
+    assert.equal(forbidden.length,0);
+    assert(errors.every(([kind,n])=>kind==="second" && n===404));
+    console.log("PASS coupled interrupted return, fresh encrypted wallet restores, one exact restore and byte-identical manual replay");
+    console.log("PASS 1/0 to 0/1 to 1/0, each history reconciled, no grant, zero fees and no extra dispatch");
+}
 
 function localRequest(url,operation,body) {
     const headers = {host:url.host,origin:walletOrigin};
@@ -212,14 +361,7 @@ async function run() {
     const settings = {resource:"https://"+host+"/mcp",
         subject:crypto.randomUUID(),clientId:"fixture-app",walletOrigin,allowReturn:true,
         jwks:{keys:[{...await exportJWK(publicKey),alg:"ES256",kid:"test",use:"sig"}]}};
-    binaryProcess = spawn(binary,["serve"],{stdio:"ignore",env:{
-        CAS_DB_SOCKET:root,CAS_DB_NAME:"cashu_address",CAS_DB_USER:"cas_web",CAS_EDGE_ENDPOINT:socketPath,
-        CAS_ORIGIN:cas,CAS_MINT_URL:mint,CAS_APPROVED_RELAYS:relay,CAS_ROUTE_KEY_ID:"test",
-        CREDENTIALS_DIRECTORY:credentials,CAS_FIXED_FREE_OWNER:ids[0],CAS_FIXED_FREE_ALIAS:names[0],
-        CAS_GUEST_FREE_OWNER:ids[1],CAS_GUEST_FREE_ALIAS:names[1],CAS_GUEST_SINCE_UNIX:String(Math.floor(Date.now()/1000)-2),
-        CAS_ENROLLMENT_ENABLED:"yes",CAS_DIRECT_CASHU_ENABLED:"yes",CAS_WALLET_API_ORIGIN:walletOrigin,
-    }});
-    await until(()=>existsSync(socketPath));
+    await startCAS();
     stage = "wallet build and disposable browser";
     if (!bundle) execFileSync(process.execPath,["build.mjs"],{cwd:"wallet",stdio:"pipe",env:{
         PATH:process.env.PATH,WALLET_FIXTURE:"yes",WALLET_FIXTURE_CANONICAL:"yes",
@@ -252,7 +394,7 @@ async function run() {
     const csp = readFileSync(dist+"CONTENT-SECURITY-POLICY.txt","utf8").trim();
     const profiles = [];
     const fingers = [];
-    for (const index of [0,1]) {
+    async function profile(index) {
         stage = "profile "+index;
         const context = await browser.newContext({serviceWorkers:"block",
             viewport:index ? {width:390,height:845} : {width:1280,height:890}});
@@ -305,6 +447,10 @@ async function run() {
         await page.addInitScript(owner=>{
             window.nostr={getPublicKey:async()=>owner, signEvent:event=>window.signSynthetic(event)};
         },ids[index]);
+        return page;
+    }
+    for (const index of [0,1]) {
+        const page = await profile(index);
         if (index === 0) {
             await page.goto(walletOrigin+"/seed-fixture");
             await page.addScriptTag({content:bootstrap});
@@ -419,6 +565,8 @@ async function run() {
     await click(second,"enable-direct");
     await until(async()=>(await text(second,"direct-consent-state")).includes("are allowed"));
     await view(second,"settings");
+    const staleFirst = coupled ? await backup(first) : null;
+    if (coupled) await view(first,"send");
     stage = "verified ordinary Send and claim";
     await click(first,"review-address");
     await click(first,"confirm-direct");
@@ -472,6 +620,14 @@ async function run() {
     const reviewed = await call("prepare_payment",request);
     assert.deepEqual([reviewed.debit_sat,reviewed.expected_credit_sat,reviewed.fee_sat],[1,1,0]);
     const prepared = {operation_id:reviewed.operation_id};
+    if (coupled) {
+        const staleSecond = await backup(second);
+        dropAfterCommit = 1;
+        const interrupted = await call("execute_payment",prepared);
+        assert.equal(interrupted.status,"reserved");
+        assert.equal(dropAfterCommit,-1);
+        return coupledRestore({profiles,profile,staleFirst,staleSecond,call,bridge,file,prepared,reference,before});
+    }
     const result = await call("execute_payment",prepared);
     assert(["redeemed","pending_collection","reconcile"].includes(result.status));
     await until(async()=>await text(first,"balance")==="1" && await text(second,"balance")==="0");
@@ -573,10 +729,6 @@ try { await run(); } catch (error) {
     if (client) await client.close();
     oauth?.close();
     if (server) {server.closeAllConnections();server.close();}
-    if (binaryProcess?.exitCode===null) {
-        const done = once(binaryProcess,"exit");
-        binaryProcess.kill("SIGTERM");
-        await done;
-    }
+    await stopCAS();
     await close().catch(error=>failure("issuer close",error));
 }

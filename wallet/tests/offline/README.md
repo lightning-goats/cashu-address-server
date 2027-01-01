@@ -171,6 +171,34 @@ interfaces withdraw the allowance, then manually returns the extra sat.
 Expect four additional swaps in that control only. No payment references,
 proofs or wallet identifiers belong in evidence logs.
 
+### Recover both backups against the same issuer
+
+Use the [paired rehearsal driver](https://github.com/lightning-goats/cashu-address-server/pull/106)
+with `--coupled` in a loopback-only test environment. Build the wallet from
+the earlier pinned archive revision above. Use this checkout solely as
+the test driver. The harness supplies the mint over an inherited socket
+and requires both SDKs. No application setting selects the control socket.
+
+This run uses **one existing test sat** from the recovered guest receipt.
+Its browser profiles use two fresh synthetic enrollments and a separate
+temporary CAS database. Keep the OAuth and relay fixtures running. Lose
+the mint reply after commitment of the authorized return. Close the two
+profiles, stop the browser CAS web process, verify a base backup plus WAL,
+stop its source database and start the same web binary against a verified
+copy. Compare the exact owners, addresses, encrypted routes and opt-ins.
+Recover the issuer and load six fresh profiles from encrypted downloads.
+
+| Pair of backups | Required result |
+| --- | --- |
+| Before each respective spend | Remove one spent input from each. No inherited connection or unused allowance. |
+| Return reserved | Authenticate both addresses. Restore the one original output, review pending state and manually replay the identical gift twice. Count one collection. A fresh connection may inspect the original status with zero allowance. |
+| After collection and disconnection | Reopen the advanced issuer. Check restored proofs, 1/0 spendable, no reservations, one debit and one credit per wallet with matching receipt references. |
+
+Expect exactly four swaps, one output restore and two unique gifts. No
+additional issuance, fees, outgoing reserve payments or automatic retries.
+This is a financial and browser recovery test with disposable local signers.
+It does not establish recoverability of live owners or real reserve history.
+
 ## NIP-47 and external pricing control
 
 The protocol harness is an isolated experiment, outside the app build.
