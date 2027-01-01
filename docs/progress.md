@@ -1,5 +1,7 @@
 # Implementation checklist
 
+**Next milestone** — Shane and Mitra each send one sat to the other via Direct Cashu with zero fees. Start with the [HOME agent prompt](planning/HOME-CAS-Mitra-Prompt.txt) and follow the [master goal and LG1 verification plan](planning/CAS-Master-Goal-Mitra.md). The live trial requires separate approval.
+
 1. Bootstrap the organization repository, coordination issue and disposable development environment.
 2. Pin and compare upstream code. Prove locked requests, direct mint issuance, NIP-17 delivery and redemption against disposable infrastructure.
 3. Build registration, route versioning, invoice and zap handling, durable reconciliation, delivery and recovery as an end-to-end slice.
