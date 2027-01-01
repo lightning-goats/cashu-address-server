@@ -14,6 +14,7 @@ import {getPublicKey, generateSecretKey, finalizeEvent, verifyEvent} from "nostr
 import {generateKeyPair,exportJWK,SignJWT} from "jose";
 import {authorizationFixture} from "./test-oauth.mjs";
 import {pathToFileURL} from "node:url";
+import {pythonClient,stagedGateway} from "./test-gateway.mjs";
 import {inheritedMint,restoreRoutes} from "./test-recovery.mjs";
 import {fixture,failure} from "../tests/offline/fixture.mjs";
 
@@ -23,6 +24,10 @@ const cas = "https://lightning-goats.com";
 const bundle = process.env.CAS_MCP_BUNDLE;
 const deliveryTest = process.env.CAS_TEST_DELIVERY === "yes";
 const coupled = process.env.CAS_TEST_COUPLED_FD;
+const pythonReturn = process.env.CAS_TEST_MCP_EDGE==="python";
+const edgeTest = pythonReturn || process.env.CAS_TEST_MCP_EDGE==="yes";
+if (edgeTest) assert(bundle && !coupled && !deliveryTest && process.env.CAS_MCP_PYTHON);
+let gateway,writer;
 if (coupled) assert(bundle && !deliveryTest && /^[1-9][0-9]*$/.test(coupled) && Number(coupled)>2);
 let dropAfterCommit = -1;
 const pkg = bundle ? pathToFileURL(bundle+"/wallet/agent/") : new URL("./",import.meta.url);
@@ -347,14 +352,18 @@ async function deliveryTrial(pages,before) {
 async function run() {
     const cert = readFileSync(root+"/server.crt");
     const tls = {cert,key:readFileSync(root+"/server.key")};
-    server = createServer(tls);
-    server.listen(0,"127.0.0.1");
-    await once(server,"listening");
-    const authority = "127.0.0.1:"+server.address().port;
+    if (edgeTest) {
+        gateway = await stagedGateway(root,bundle);
+    } else {
+        server = createServer(tls);
+        server.listen(0,"127.0.0.1");
+        await once(server,"listening");
+    }
+    const authority = gateway?.authority ?? "127.0.0.1:"+server.address().port;
     const host = bundle ? "wallet-agent.example.invalid" : authority;
     // Isolated TLS proxy fixture. Only the SDK connects at our loopback
     // listener name. Chromium uses the bundle's actual WSS name and Host.
-    if (bundle) server.on("request",req=>{
+    if (bundle && !gateway) server.on("request",req=>{
         if (req.headers.host === authority) req.headers.host = host;
     });
     const {privateKey,publicKey} = await generateKeyPair("ES256");
@@ -513,24 +522,30 @@ async function run() {
         const url = new URL(input instanceof Request ? input.url : input);
         // Preserve the exact packaged resource indicator even when the TLS
         // fixture routes the SDK's request to a disposable loopback port.
+        if (gateway && url.host===host) return gateway.forward(input,init);
         if (url.host===host) url.host=authority;
         assert(url.protocol==="https:" && url.hostname==="127.0.0.1");
         return fetch(input instanceof Request ? new Request(url,input) : url,init);
     };
     oauth = await authorizationFixture(tls,localFetch,settings.resource,settings.clientId,issue);
     settings.issuer = oauth.issuer;
-    const bridge = privateBridge(settings);
-    bridge.attach(privateServer(settings,bridge.call,server));
+    const bridge = gateway ? null : privateBridge(settings);
+    if (bridge) bridge.attach(privateServer(settings,bridge.call,server));
+    const pairing = gateway ? await gateway.start(settings,false) : bridge.createPairing();
     client = await oauth.connect("wallet:read");
     assert.equal((await client.listTools()).tools.length,5);
     const call = async (name,args={},fail=false) => {
         const r = await client.callTool({name,arguments:args});
-        if (fail) return assert(r.isError);
+        if (fail) {
+            assert(r.isError);
+            if (typeof fail==="string") assert.equal(r.content[0].text,fail);
+            return;
+        }
         assert(!r.isError);
         return r.structuredContent;
     };
     const file = {name:"pairing.json",mimeType:"application/json",
-        buffer:Buffer.from(JSON.stringify(bridge.createPairing()))};
+        buffer:Buffer.from(JSON.stringify(pairing))};
     await view(first,"settings");
     await first.setInputFiles("#agent-file",file);
     await click(first,"agent-connect");
@@ -598,11 +613,44 @@ async function run() {
         console.log("PASS Python MCP SDK 401, read-only OAuth, S256, spendable receipt and execution denial");
     }
     await independentReader(1);
+    if (gateway) {
+        stage = "operator restarts the reader for the return";
+        assert(!await second.isVisible("#agent-allowance"));
+        await click(second,"lock");
+        await second.waitForSelector("#open");
+        await call("wallet_balance",{},"unavailable");
+        await second.fill("#passphrase",passwords[1]);
+        await click(second,"open");
+        await view(second,"settings");
+        await second.waitForSelector("#agent-connect");
+        await call("wallet_info",{},"unavailable");
+        await click(second,"agent-disconnect");
+        await until(async()=>await text(second,"agent-state")==="Disconnected");
+        await call("wallet_info",{},true);
+        const next = await gateway.start(settings,true);
+        assert(next.principal===pairing.principal && next.secret!==pairing.secret);
+        await call("wallet_info",{},"unavailable");
+        await second.setInputFiles("#agent-file",{...file,buffer:Buffer.from(JSON.stringify(next))});
+        await click(second,"agent-connect");
+        await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+        assert.equal((await client.listTools()).tools.length,5);
+        assert.equal((await call("wallet_info")).remaining_sat,0);
+        await call("prepare_payment",request,true);
+        console.log("PASS packaged reader over nginx TLS and WSS, unavailable while locked and after unlock, fresh pairing and no inherited allowance");
+    }
     stage = "explicit OAuth return consent";
-    await client.close();
-    client = await oauth.connect("wallet:read wallet:prepare wallet:execute");
+    if (pythonReturn) {
+        oauth.approvePythonReturn();
+        writer = pythonClient({url:"https://"+authority+"/mcp",resource:settings.resource,
+            issuer:settings.issuer,client:settings.clientId,ca:root+"/server.crt",reference});
+        await writer.ready();
+        assert.equal((await client.listTools()).tools.length,5);
+    } else {
+        await client.close();
+        client = await oauth.connect("wallet:read wallet:prepare wallet:execute");
+        assert.equal((await client.listTools()).tools.length,7);
+    }
     oauth.verify();
-    assert.equal((await client.listTools()).tools.length,7);
     assert.equal((await call("wallet_info")).remaining_sat,0);
     await call("prepare_payment",request,true);
     stage = "wallet approval";
@@ -617,9 +665,17 @@ async function run() {
     await click(second,"agent-grant");
     await until(async()=> (await text(second,"agent-state")).includes("1 sat allowed"));
     stage = "private typed tool execution";
-    const reviewed = await call("prepare_payment",request);
-    assert.deepEqual([reviewed.debit_sat,reviewed.expected_credit_sat,reviewed.fee_sat],[1,1,0]);
-    const prepared = {operation_id:reviewed.operation_id};
+    let prepared;
+    if (writer) {
+        // The TypeScript session still has read scope only.
+        assert.equal((await call("wallet_info")).remaining_sat,0);
+        await call("prepare_payment",request,true);
+        prepared = await writer.review();
+    } else {
+        const reviewed = await call("prepare_payment",request);
+        assert.deepEqual([reviewed.debit_sat,reviewed.expected_credit_sat,reviewed.fee_sat],[1,1,0]);
+        prepared = {operation_id:reviewed.operation_id};
+    }
     if (coupled) {
         const staleSecond = await backup(second);
         dropAfterCommit = 1;
@@ -628,20 +684,45 @@ async function run() {
         assert.equal(dropAfterCommit,-1);
         return coupledRestore({profiles,profile,staleFirst,staleSecond,call,bridge,file,prepared,reference,before});
     }
-    const result = await call("execute_payment",prepared);
-    assert(["redeemed","pending_collection","reconcile"].includes(result.status));
+    if (!writer) {
+        const result = await call("execute_payment",prepared);
+        assert(["redeemed","pending_collection","reconcile"].includes(result.status));
+    }
     await until(async()=>await text(first,"balance")==="1" && await text(second,"balance")==="0");
     const paid = await call("payment_status",prepared);
     assert.equal(paid.status,"redeemed");
     assert.equal(paid.receipt_reference,await first.locator("#activity-list code").first().textContent());
     assert.notEqual(paid.receipt_reference,reference);
     assert.equal((await call("wallet_balance")).reserved_sat,0);
+    await writer?.received();
     await click(second,"agent-revoke");
     await until(async()=> (await text(second,"agent-state")).includes("Read only"));
     await call("execute_payment",prepared,true);
+    if (writer) {
+        await writer.revoked();
+        console.log("PASS Python MCP return, separate S256 consent and wallet approval, identical retry, second request and revoked execution denied");
+    }
     await click(second,"agent-disconnect");
     await until(async()=>await text(second,"agent-state")==="Disconnected" && !await second.isVisible("#agent-disconnect"));
     await call("wallet_info",{},true);
+    if (gateway) {
+        stage = "return to read-only after revocation";
+        const closed = await gateway.start(settings,false);
+        assert.equal((await client.listTools()).tools.length,5);
+        await call("wallet_info",{},true);
+        await second.setInputFiles("#agent-file",{...file,buffer:Buffer.from(JSON.stringify(closed))});
+        await click(second,"agent-connect");
+        await until(async()=> (await text(second,"agent-state")).includes("Read only"));
+        assert(!await second.isVisible("#agent-allowance"));
+        assert.equal((await call("wallet_info")).remaining_sat,0);
+        assert.deepEqual(await call("payment_status",prepared),paid);
+        await call("execute_payment",prepared,true);
+        await call("prepare_payment",{...request,request_id:crypto.randomUUID()},true);
+        await click(second,"agent-disconnect");
+        await until(async()=>await text(second,"agent-state")==="Disconnected");
+        await call("wallet_info",{},true);
+        console.log("PASS listener returned to read-only, previous scopes cannot spend, original status available only after fresh pairing");
+    }
     stage = "reopen and reconcile";
     await rpc({op:"reopen"});
     for (const [index,page] of profiles.entries()) {
@@ -666,6 +747,7 @@ async function run() {
     assert.deepEqual(end,{...before,swaps:4});
     console.log("PASS one-use MCP return and revocation, one debit and credit each after reopening, no reservations, 4 swaps, 0 fees, unchanged backing, no external dispatch");
 
+    if (gateway) return;
     // Separate control outside the measured round trip. Make a later
     // unrelated transfer for the same amount and match the *older* one.
     stage = "equal-value receipt after reopening";
@@ -728,6 +810,8 @@ try { await run(); } catch (error) {
     if (browser) await browser.close();
     if (client) await client.close();
     oauth?.close();
+    await writer?.close();
+    await gateway?.close();
     if (server) {server.closeAllConnections();server.close();}
     await stopCAS();
     await close().catch(error=>failure("issuer close",error));

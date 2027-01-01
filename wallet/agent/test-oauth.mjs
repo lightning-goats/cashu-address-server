@@ -22,7 +22,7 @@ export async function authorizationFixture(tls, localFetch, resource, clientId, 
     const issuer = origin+"/";
     const resourceOrigin = new URL(resource).origin;
     assert.notEqual(origin,resourceOrigin);
-    let reading = false, readerCount = 0;
+    let independentScope, readerCount = 0;
     const codes = new Map();
     const observations = {discovery:0,consents:[],exchanges:[]};
     const approved = new Set();
@@ -61,15 +61,15 @@ export async function authorizationFixture(tls, localFetch, resource, clientId, 
                 assert(/^[a-zA-Z0-9_-]{43}$/.test(challenge));
                 // Synthetic attended approval, one scope decision per state.
                 if (independent) {
-                    assert(reading && scope===read && state);
-                    reading=false;
+                    assert(independentScope && scope===independentScope && state);
+                    independentScope=undefined;
                 } else assert(approved.delete(JSON.stringify([state,scope])));
                 const code = randomUUID();
                 codes.set(code,{challenge,scope,target,independent});
                 const redirect = new URL(target);
                 redirect.searchParams.set("code",code);
                 redirect.searchParams.set("state",state);
-                if (!independent) observations.consents.push(scope);
+                if (!independent || scope===write) observations.consents.push(scope);
                 res.writeHead(302,{"Location":redirect.href,"Cache-Control":"no-store"});
                 return res.end();
             }
@@ -87,7 +87,7 @@ export async function authorizationFixture(tls, localFetch, resource, clientId, 
                 check(form,"resource",resource);
                 assert(!form.has("client_secret"));
                 assert(s256(form.get("code_verifier"))===consent.challenge);
-                if (consent.independent) readerCount++;
+                if (consent.independent && consent.scope===read) readerCount++;
                 else observations.exchanges.push(consent.scope);
                 return json(200,{token_type:"Bearer",access_token:await issue(consent.scope),
                     expires_in:1800,scope:consent.scope});
@@ -154,12 +154,18 @@ export async function authorizationFixture(tls, localFetch, resource, clientId, 
     return {
         issuer,connect,
         approveReader() {
-            assert(!reading && codes.size===0);
+            assert(!independentScope && codes.size===0);
             const start = readerCount;
-            reading = true;
-            return () => assert(!reading && codes.size===0 && readerCount===start+1);
+            independentScope = read;
+            return () => assert(!independentScope && codes.size===0 && readerCount===start+1);
+        },
+        approvePythonReturn() {
+            assert(!independentScope && codes.size===0 && readerCount===1);
+            assert.deepEqual(observations.exchanges,[read]);
+            independentScope = write;
         },
         verify() {
+            assert(!independentScope && codes.size===0);
             assert(observations.discovery>=2);
             assert.deepEqual(observations.consents,[read,write]);
             assert.deepEqual(observations.exchanges,[read,write]);

@@ -137,6 +137,65 @@ debit and one credit on reopen. Expect no reservations, zero fees, unchanged
 backing and zero additional reserve calls. Check external pricing and the
 invoice guard separately with the issuer and protocol controls below.
 
+### Run both MCP clients through the packaged listener
+
+For [#100](https://github.com/lightning-goats/cashu-address-server/issues/100),
+also run the following in a loopback-only network, unprivileged, once per
+PostgreSQL major. Use nginx with TLS and WebSocket support and the two
+verified extracted packages. Keep the wallet built at
+[`cb7d1b6`](https://github.com/lightning-goats/cashu-address-server/commit/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2)
+and the native CAS at [`f3e5917`](https://github.com/lightning-goats/cashu-address-server/commit/f3e59179cf5ab6a64ee29619bd00b93b17d2d43a).
+Verify the [pinned archive digest](https://github.com/lightning-goats/cashu-address-server/pull/103#issuecomment-8291730162)
+before extraction. The driver also checks the wallet inventory. Use this
+checkout for the test code only. For the issuer use the pinned Nutshell
+with [Goats #223](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c)
+and its matching tests. Install the staged service dependencies offline
+as above. The independent Python 3.11+ test interpreter needs
+`mcp==1.26.0`, `httpx==0.28.1` and `oauthlib==3.3.1` for the explicit return.
+
+```sh
+export CAS_MCP_PYTHON="$TEST_SDK_VENV/bin/python"
+export CAS_MCP_BUNDLE="$EXTRACTED_CB7D1B6"
+export CAS_CHROMIUM="$ISOLATED_CHROMIUM"
+CAS_TEST_MCP_EDGE=yes bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+CAS_TEST_MCP_EDGE=python bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+```
+
+Each command starts a fresh test cluster and profiles. The staged
+`serve.mjs` runs as a separate process behind a temporary nginx listener.
+The SDKs preserve the resource name and send the original Host through
+HTTPS to loopback. The browser uses the staged WSS route. Test certificates
+are ephemeral. Only the test harness selects the local port. Both
+protected-resource metadata routes must advertise the same exact resource,
+issuer and permitted scopes at each stage.
+
+1. Start in read-only mode. Both SDKs begin without credentials, discover
+   the 401 challenge and use PKCE S256. Verify the incoming spendable sat
+   and the private receipt. Lock the wallet. Require `unavailable` on lock
+   and after unlock until a fresh pairing.
+2. Disconnect, restart the listener for a separately approved test return
+   and pair with a new owner-only file. Check that the original reader
+   retains five tools. The chosen SDK requests separate OAuth consent.
+   Require zero allowance and refused preparation before local approval.
+3. The first command executes via the TypeScript SDK. The second keeps
+   TypeScript read-only and executes via the Python SDK with an explicit
+   OAuthlib authorization code exchange. In the Python case, repeat the
+   same preparation, compare the complete terms and use `payment_status`
+   to check only the allowed fields. Reject other addresses and excess
+   amounts. After independent receipt confirmation require the same result
+   on repeat execution. Refuse a fresh request and execution after revocation.
+4. Restart in read-only mode and reconnect locally. Verify five tools,
+   original status, zero allowance, denied preparation and execution, and
+   no read access after disconnection. Reopen both wallets and the issuer.
+   Require balances 1/0 → 0/1 → 1/0 with four swaps and two gifts, one
+   debit and one credit per profile, no fees, reservation or external payment.
+
+The registered clients, OAuth consent, relay, signer, wallet HTTP delivery,
+CAS and mint request routing and funding remain test fixtures. No real
+client account, live endpoint, production gateway acceptance, identity
+provisioning or spending permission follows from the result. Do not use
+the private files, trust roots or nginx fixture in a deployment.
+
 ### Separate offline delivery run
 
 Use a fresh fixture for the ordinary Send fault tests. The executable
