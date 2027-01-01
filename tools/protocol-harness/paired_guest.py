@@ -1,4 +1,4 @@
-"""Disposable, zero-rate, coupled recovery. Invoke packaged-guest.sh --paired only.
+"""Disposable, zero-rate, coupled recovery. Run packaged-guest.sh --paired or --coupled.
 
 The reserve and private quote bridge are fixtures. Use an empty network
 namespace. Nothing from either disposable identity or store may be printed.
@@ -19,6 +19,7 @@ import uuid
 from coincurve import PrivateKey
 
 import packaged_guest as guest
+import proof_history
 from application_mint import background, fixture_credentials, prepare_mint_support, private_adapter
 from attended_mint import AttendedAdapter, claimant_credentials, start_journal, stop_process
 from mint_acceptance import Fixture, TEST_SIGNER, start_mint, wallet_state
@@ -51,7 +52,7 @@ def inventory(root):
     return guest.commitment(files)
 
 
-def reconcile(db, registry, reserve, spent=0):
+def reconcile(db, registry, reserve, history, spent=0):
     # Reconcile identity *and* amounts. Matching aggregates can hide a lost
     # operation and a different payment of exactly the same denomination.
     assert len(registry["issued"]) == len(set(registry["issued"])) == 3
@@ -88,6 +89,7 @@ def reconcile(db, registry, reserve, spent=0):
         assert conn.execute("SELECT sum(amount) FROM promises WHERE c_ IS NOT NULL").fetchone() == (45+spent,)
         for table in ("proofs_pending", "melt_quotes"):
             assert conn.execute("SELECT count(*) FROM "+table).fetchone() == (0,)
+        proof_history.compare(conn, history)
 
 
 def refuse(label, *inputs):
@@ -97,6 +99,39 @@ def refuse(label, *inputs):
         print("PASS", label, "refused")
     else:
         raise AssertionError("inconsistent checkpoint accepted")
+
+
+def substitute(root, db, credit, registry, funding, history, spent=30):
+    # Never open a changed copy as an issuer. Use a real equal-value unspent
+    # output as the replacement. This preserves counts, amount and keyset.
+    for kind in ("spent", "promise"):
+        altered = root / (kind+"-changed.sqlite3")
+        snapshot(db, altered)
+        with closing(sqlite3.connect(altered)) as conn, conn:
+            if kind == "spent":
+                changed = conn.execute(
+                    "UPDATE proofs_used SET y=?, secret=?, c=?, witness=NULL WHERE y=("
+                    "SELECT y FROM proofs_used WHERE id=? AND amount=? LIMIT 1)",
+                    (proof_history.spent(credit)[0], credit["secret"], credit["C"],
+                     credit["id"], credit["amount"]))
+                assert changed.rowcount == 1
+            else:
+                # Transpose equal-value signed outputs. The set of signature
+                # bytes is unchanged, but the blinded-message bindings differ.
+                a, b = conn.execute(
+                    "SELECT b_,c_ FROM promises WHERE id=? AND amount=? AND mint_quote IS NULL LIMIT 2",
+                    (credit["id"], credit["amount"])).fetchall()
+                assert a[1] != b[1]
+                changed = conn.executemany("UPDATE promises SET c_=? WHERE b_=?",
+                                           [(b[1], a[0]), (a[1], b[0])])
+                assert changed.rowcount == 2
+        try:
+            reconcile(altered, registry, funding, history, spent)
+        except AssertionError as error:
+            assert error.args == (kind+" membership",)
+            print("PASS equal-amount", kind, "substitution refused after totals matched")
+        else:
+            raise AssertionError("substituted membership accepted")
 
 
 def save_state(adapter):
@@ -149,6 +184,15 @@ def services(root, binary, fallback, restore=None):
         process, mint = start_mint(state, root / "mint.sock", root / "reserve.sock", root, input_fee_ppk=0)
         stack.callback(stop_process, process)
         stack.callback(mint.close)
+        history = read(restore / "history.json") if restore else {"spent": [], "promises": []}
+
+        def observe(response):
+            request = response.request
+            if response.is_success and request.url.path in ("/v1/mint/bolt11", "/v1/swap"):
+                response.read()
+                proof_history.observe(history, json.loads(request.content), response.json())
+
+        mint.event_hooks["response"].append(observe)
         adapter = stack.enter_context(private_adapter(root, mint, reserve, FundedAdapter))
         adapter.exact_issuer = False
         adapter.settlement_requests = Queue(maxsize=1)
@@ -163,7 +207,7 @@ def services(root, binary, fallback, restore=None):
                       CAS_INVOICE_KEY=PrivateKey(bytes.fromhex(TEST_SIGNER)).public_key.format().hex(),
                       claimant_provider_credentials=str(claimant_credentials(root)))
         trial = Paired(adapter, config, binary, fallback, binary.parent / "tools/postgres")
-        yield trial, db
+        yield trial, db, history
 
 
 KEYS = ("owner", "guest", "signer", "first_key", "original", "latest")
@@ -173,7 +217,7 @@ HISTORY = ("backup", "signers", "snapshot.age", "snapshot.age.sig", "pinned")
 
 def capture(root, dest, binary, fallback):
     guest.step("zero-rate capture")
-    with services(root, binary, fallback) as (trial, db):
+    with services(root, binary, fallback) as (trial, db, history):
         with guest.disposable_postgres(root, guest.PG, binary.parent), \
                 guest.ingress(root, binary.parent) as endpoint, guest.local_status(root, trial.adapter.mint):
             trial.initial(endpoint)
@@ -181,15 +225,15 @@ def capture(root, dest, binary, fallback):
         registry, funding = save_state(trial.adapter)
     guest.step("cold checkpoint")
     snapshot(db, dest / "issuer.sqlite3")
-    reconcile(dest / "issuer.sqlite3", registry, funding)
-    refuse("intact stale issuer", root / "old.sqlite3", registry, funding)
-    refuse("short backing", dest / "issuer.sqlite3", registry, {**funding, "balance": 44})
+    reconcile(dest / "issuer.sqlite3", registry, funding, history)
+    refuse("intact stale issuer", root / "old.sqlite3", registry, funding, history)
+    refuse("short backing", dest / "issuer.sqlite3", registry, {**funding, "balance": 44}, history)
     crossed = dict(funding["receives"])
     first, second, _ = crossed
     crossed[first], crossed[second] = crossed[second], crossed[first]
     refuse("equal-value mismatched funding", dest / "issuer.sqlite3", registry,
-           {**funding, "receives": crossed})
-    for label, value in (("adapter", registry), ("reserve", funding)):
+           {**funding, "receives": crossed}, history)
+    for label, value in (("adapter", registry), ("reserve", funding), ("history", history)):
         (dest / (label+".json")).write_text(json.dumps(value))
     copyfile(root / "mint-seed", dest / "issuer-seed")
     copytree(root / "journal", dest / "journal")
@@ -215,12 +259,33 @@ def capture(root, dest, binary, fallback):
     )))
 
 
+@contextmanager
+def reopened(root, advanced, funding):
+    with ExitStack() as stack:
+        # Reopen the advanced ledger. Never re-open a second old issuer
+        # against the same operation after either original receipt was spent.
+        for name in ("reserve.sock", "mint.sock"):
+            (root / name).unlink(missing_ok=True)
+        reserve = stack.enter_context(Fixture(root / "reserve.sock"))
+        reserve.receives = dict(funding["receives"])
+        reserve.paid = set(funding["paid"])
+        reserve.balance = funding["balance"]
+        stack.enter_context(background(reserve))
+        process, mint = start_mint(advanced, root / "mint.sock", root / "reserve.sock",
+                                   root, input_fee_ppk=0)
+        stack.callback(stop_process, process)
+        stack.callback(mint.close)
+        yield mint
+        assert reserve.receives == funding["receives"] and reserve.paid == set(funding["paid"])
+        assert reserve.balance == funding["balance"] and not reserve.sends and reserve.pay_attempts == 0
+
+
 def replay(root, src, binary, fallback):
     guest.step("fresh issuer, journal and service credentials")
     registry = read(src / "adapter.json")
     funding = read(src / "reserve.json")
-    reconcile(src / "issuer.sqlite3", registry, funding)
-    with services(root, binary, fallback, src) as (trial, db):
+    reconcile(src / "issuer.sqlite3", registry, funding, read(src / "history.json"))
+    with services(root, binary, fallback, src) as (trial, db, history):
         for name in HISTORY:
             copyfile(src / name, root / name)
         trial.pause.touch()
@@ -245,28 +310,42 @@ def replay(root, src, binary, fallback):
         assert inventory(root / "journal") == inventory(src / "journal")
         assert sum(item["amount"] for item in trial.credits) == 30
     guest.step("post-redemption issuer restart")
-    reconcile(db, registry, funding, spent=30)
+    reconcile(db, registry, funding, history, spent=30)
+    substitute(root, db, trial.credits[0], registry, funding, history)
     refuse("stale spent-proof history despite unchanged totals", src / "issuer.sqlite3",
-           registry, funding, 30)
-    with ExitStack() as stack:
-        # Reopen the advanced ledger. Never re-open a second old issuer
-        # against the same operation after either original receipt was spent.
-        for name in ("reserve.sock", "mint.sock"):
-            (root / name).unlink(missing_ok=True)
-        reserve = stack.enter_context(Fixture(root / "reserve.sock"))
-        reserve.receives = funding["receives"]
-        reserve.paid = set(funding["paid"])
-        reserve.balance = funding["balance"]
-        stack.enter_context(background(reserve))
-        process, mint = start_mint(root / "mint", root / "mint.sock", root / "reserve.sock",
-                                   root, input_fee_ppk=0)
-        stack.callback(stop_process, process)
-        stack.callback(mint.close)
+           registry, funding, history, 30)
+    advanced = root / "advanced"
+    (advanced / "db").mkdir(parents=True)
+    snapshot(db, advanced / "db/mint.sqlite3")
+    db = advanced / "db/mint.sqlite3"
+    reconcile(db, registry, funding, history, spent=30)
+    with reopened(root, advanced, funding) as mint:
         assert all(wallet_state(mint, item) == "UNSPENT" for item in trial.credits)
-        assert len(reserve.receives) == 3 and reserve.pay_attempts == 0
-    reconcile(db, registry, funding, spent=30)
+    reconcile(db, registry, funding, history, spent=30)
     print("PASS issuer restart, 3 original receipts, 30 guest sats spendable and 15 incumbent sats, "
           "45 fixture reserve, 45 issuer liability, 0 fees, 0 external dispatches")
+
+    if "CAS_TEST_WALLET_ROOT" in os.environ:
+        from coupled_wallet import browser_trial
+
+        guest.step("interrupted private wallet return")
+
+        def check(source, swaps):
+            reconcile(source, registry, funding, history, spent=30+swaps)
+
+        def cold(source, swaps):
+            to = root / f"cold-{swaps}"
+            (to / "db").mkdir(parents=True)
+            target = to / "db/mint.sqlite3"
+            snapshot(source, target)
+            check(target, swaps)
+            if swaps == 3:
+                substitute(to, target, spare, registry, funding, history, spent=33)
+            return target
+
+        coin, spare = (item for item in trial.credits if item["amount"] == 1)
+        browser_trial(binary, guest.PG, db, coin, history, check, cold,
+                      lambda path: reopened(root, path.parent.parent, funding))
 
 
 def phase(action, folder, binary, fallback, control):
