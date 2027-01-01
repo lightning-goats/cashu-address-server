@@ -342,7 +342,7 @@ def background(server):
 
 
 @contextmanager
-def disposable_postgres(root, binaries):
+def disposable_postgres(root, binaries, project=PROJECT):
     data = root / "db"
     subprocess.run([binaries / "initdb", "-D", data, "-U", "fixture", "--no-locale",
                     "--encoding=UTF8", "--auth-local=trust"], check=True, stdout=subprocess.DEVNULL)
@@ -352,7 +352,7 @@ def disposable_postgres(root, binaries):
                    check=True, stdout=subprocess.DEVNULL)
     try:
         subprocess.run([binaries / "psql", "-X", "-q", "-h", root, "-U", "fixture",
-                        "-d", "postgres", "-f", PROJECT / "deploy/native/create-db.sql"],
+                        "-d", "postgres", "-f", project / "deploy/native/create-db.sql"],
                        check=True, stdout=subprocess.DEVNULL)
         yield f"postgresql://fixture@localhost/postgres?host={root}"
     finally:
@@ -361,7 +361,7 @@ def disposable_postgres(root, binaries):
 
 
 @contextmanager
-def ingress(root):
+def ingress(root, project=PROJECT):
     guest = os.environ.get("CAS_TEST_GUEST_RECOVERY") == "1"
     tls = " ssl" if guest else ""
     certificates = (f"ssl_certificate {root}/server.crt; ssl_certificate_key {root}/server.key;"
@@ -379,7 +379,7 @@ http {{
     access_log off;
     client_body_temp_path {root}/body;
     proxy_temp_path {root}/proxy;
-    include {PROJECT}/deploy/ingress/http.conf;
+    include {project}/deploy/ingress/http.conf;
     map $uri $cas_legacy_lnurl {{ default 0; }}
     upstream cas_edge_origin {{ server unix:{root}/edge.sock; }}
     upstream cas_legacy_origin {{ server unix:{root}/unused.sock; }}
@@ -387,7 +387,7 @@ http {{
         listen 127.0.0.1:{port}{tls};
         {certificates}
         server_name addresses.example.com;
-        include {PROJECT}/deploy/ingress/server.conf;
+        include {project}/deploy/ingress/server.conf;
     }}
 }}
 """)

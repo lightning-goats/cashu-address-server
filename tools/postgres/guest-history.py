@@ -31,7 +31,7 @@ WHERE a.domain = :'domain' AND a.guest_since IS NOT NULL AND a.kind='free'
                   AND b.domain <> a.domain);
 COMMIT;
 """
-IMPORT = r"""
+IMPORT_START = r"""
 BEGIN;
 LOCK TABLE public.account, public.address, public.wallet_route IN SHARE ROW EXCLUSIVE MODE;
 CREATE TEMP TABLE guest_transfer (encoded text) ON COMMIT DROP;
@@ -40,6 +40,8 @@ COPY guest_transfer FROM STDIN;
 \.
 CREATE TEMP VIEW guest_source AS SELECT
     convert_from(decode(encoded, 'hex'), 'UTF8')::jsonb AS entry FROM guest_transfer;
+"""
+NEW_BINDING = r"""
 -- Plain inserts reject any existing account, conflicting alias or history.
 -- Never overwrite a suspension or silently promote a recovered route.
 INSERT INTO public.account SELECT row.*
@@ -49,6 +51,45 @@ INSERT INTO public.address(domain, name, owner, kind, active, guest_since)
   FROM guest_source, jsonb_populate_record(NULL::public.address, entry->'address') AS r;
 INSERT INTO public.wallet_route SELECT r.* FROM guest_source,
   jsonb_populate_recordset(NULL::public.wallet_route, entry->'routes') AS r ORDER BY r.version;
+COMMIT;
+"""
+COMPLETE_BOUND = r"""
+-- No existing key, ciphertext, identity, suspension or alias may be
+-- replaced. Only an exact, *strict* prefix is eligible for completion.
+DO $restore$
+DECLARE
+    snapshot jsonb;
+    binding public.address;
+    expected public.account;
+    present bigint;
+BEGIN
+    SELECT entry INTO STRICT snapshot FROM guest_source;
+    binding := jsonb_populate_record(NULL::public.address, snapshot->'address');
+    expected := jsonb_populate_record(NULL::public.account, snapshot->'account');
+    IF NOT EXISTS (SELECT FROM public.account u WHERE u = expected)
+       OR NOT EXISTS (SELECT FROM public.address a
+                      WHERE (a.domain,a.name,a.owner,a.kind,a.guest_since) =
+                            (binding.domain,binding.name,binding.owner,binding.kind,binding.guest_since))
+       OR EXISTS (SELECT FROM public.address a WHERE a.owner=binding.owner
+                  AND (a.domain,a.name) <> (binding.domain,binding.name)) THEN
+        RAISE EXCEPTION 'guest binding conflict';
+    END IF;
+    SELECT count(*) INTO present FROM public.wallet_route r WHERE r.owner=binding.owner;
+    IF present < 1 OR present >= jsonb_array_length(snapshot->'routes') OR EXISTS (
+        SELECT FROM public.wallet_route r WHERE r.owner=binding.owner AND
+            (r.domain <> binding.domain OR r.version > present OR NOT EXISTS (
+                SELECT FROM jsonb_populate_recordset(NULL::public.wallet_route, snapshot->'routes') s
+                WHERE r IS NOT DISTINCT FROM s))
+    ) THEN
+        RAISE EXCEPTION 'route sequence conflict';
+    END IF;
+    UPDATE public.address SET active=false
+        WHERE (owner,domain,name)=(binding.owner,binding.domain,binding.name);
+    INSERT INTO public.wallet_route SELECT s.*
+        FROM jsonb_populate_recordset(NULL::public.wallet_route, snapshot->'routes') s
+        WHERE s.version > present ORDER BY s.version;
+END;
+$restore$;
 COMMIT;
 """
 
@@ -95,6 +136,8 @@ def main():
     parser.add_argument("--signature", type=Path)
     parser.add_argument("--expected-sha256")
     parser.add_argument("--fenced-copy", action="store_true")
+    parser.add_argument("--complete-bound-routes", action="store_true",
+                        help="accept only an identical, shorter route history in an already bound copy")
     args = parser.parse_args()
     check(args.socket.is_absolute() and args.socket.is_dir() and args.psql.is_absolute())
     check(all(re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,62}", name)
@@ -106,7 +149,7 @@ def main():
     psql = [args.psql, "-XqAtw", "-h", args.socket, "-d", args.database, "-U", args.user,
             "-v", "ON_ERROR_STOP=1", "-v", "domain=" + args.domain]
     if args.action == "capture":
-        check(args.recipient and not args.fenced_copy)
+        check(args.recipient and not args.fenced_copy and not args.complete_bound_routes)
         data = call(psql, CAPTURE.encode())
         validate(data, args.domain)
         encrypted = call(["age", "-R", args.recipient], data)
@@ -124,7 +167,8 @@ def main():
           "-n", CONTEXT, "-s", args.signature], encrypted)
     data = call(["age", "-d", "-i", args.identity], encrypted)
     validate(data, args.domain)
-    call(psql, IMPORT.format(encoded=data.hex()).encode())
+    finish = COMPLETE_BOUND if args.complete_bound_routes else NEW_BINDING
+    call(psql, (IMPORT_START.format(encoded=data.hex()) + finish).encode())
     print("Restored inactive binding. Admission and Direct Cashu consent remain closed.")
 
 

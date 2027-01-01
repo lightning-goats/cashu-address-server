@@ -75,7 +75,16 @@ independently of the archive. Never trust a key or digest supplied by the archiv
    `--expected-sha256`. The restore inserts one account, its **inactive** address
    and all encrypted route versions in one transaction. It refuses conflicts.
    No direct consent is restored. If binding already exists, use authenticated
-   WAL and compare complete history. Do not replace newer rows with an archive.
+   WAL and compare complete history. If the existing binding has a verified
+   shorter route sequence and WAL cannot supply the missing tail, add
+   `--complete-bound-routes` on the fenced copy only. It requires the same
+   account including suspension, same immutable address and cutoff, and
+   row-for-row equality of the entire existing prefix. It rejects a newer
+   or equal-length sequence. The single transaction deactivates the address
+   and appends only the missing encrypted versions. It never grants consent
+   or updates a historical key. Preserve older consent as evidence and
+   require a new owner review before reactivating any recovered binding.
+   Do not replace newer rows with an archive.
 3. Use the existing offline [recovery workflow](../disaster-recovery.md) for every
    journal obligation with the recovery lookup role. Reconcile mint state,
    restored proofs, settlement time, original zap identity, locks, outstanding
@@ -89,6 +98,11 @@ independently of the archive. Never trust a key or digest supplied by the archiv
    fallback has been approved.
 
 ## Reproduction and handoff
+
+For both physical backups, streamed WAL verification, real service processes,
+a lost route rotation and a restricted two-owner rollback, use
+[the packaged exercise](packaged-guest.md). The source-level test below
+provides additional malformed-history coverage.
 
 Use the [pinned disposable harness](../protocol-tests.md#reproduce), PostgreSQL
 16 or 18, nginx, OpenSSL, age and OpenSSH. Run without production credentials,
