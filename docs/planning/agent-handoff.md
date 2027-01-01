@@ -3,8 +3,9 @@
 **1 January 2027 · Development only · Invitation on hold.** The nearest
 gate is independent verification of the two-owner recovery packages and a
 current paired financial restore. LG1 has reviewed source and run a partial
-database exercise. It has no independently trusted copy of this package
-pair. No existing recovery receipt covers all later activity. Keep the
+database exercise. HOME verified rehearsal signatures on the native
+pair. Independent receipt and verification remain open. No current
+protected recovery receipt covers all later activity. Keep the
 current fixed pilot operating. The [master goal](CAS-Master-Goal-Mitra.md)
 and [invitation hold](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7652570104)
 remain in force.
@@ -21,15 +22,17 @@ remain in force.
 ## Reproducible candidate set
 
 Use a clean checkout at **each indicated commit**. Compare SHA-256 against
-these references after checking the independent trust chain. Test signatures
-and a reproducible checksum alone do not establish operator trust. No
-binaries or signing authority accompany this note.
+these references after checking the independent trust chain. The established
+signer signed the two native checksum files for isolated rehearsal only.
+Verify signature validity, expected signer and target, detached checksum,
+revision, deployment class and inventory before extraction. The MCP package
+has a reproducible checksum only. No installation is authorized.
 
 | Role and commit | Archive SHA-256 | Executable or wallet.js SHA-256 |
 | --- | --- | --- |
 | [CAS #104](https://github.com/lightning-goats/cashu-address-server/commit/f3e59179cf5ab6a64ee29619bd00b93b17d2d43a) | `aa90ec49ea05c0045678661e758bd5c00ba59f2b3a093aee35a16a1f1a8660ce` | `11b6710709b639e97cd98d1edb5b0e5e74966abccbc868f54d3aa8428d0018b1` |
 | [Restricted fallback #102](https://github.com/lightning-goats/cashu-address-server/commit/6501293ce45b1477cb5a1e5fe4780af2f2f2f0fd) | `e373dc065ea5696d0792f6bfafe79e2a410c8b9f43c9263ec2a9c2c0c13f231f` | `aba8174dc41f89753935b535b34844f0a89abf7c6bd7133f52035ae7f576a7d5` |
-| [Generic MCP and wallet #103](https://github.com/lightning-goats/cashu-address-server/commit/ad3f98a670e0efaa47d662a03137f3966ac510b9) | `6234c2c818e7a0329df372a4390dfdf3bbd7387f49a9b9047edce2a46c4c6567` | `04df5a3da1077084d17aabf1b9c9d8033bfe7b3e82b28a8d2aee882bb1933095` |
+| [Generic MCP and wallet #103](https://github.com/lightning-goats/cashu-address-server/commit/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2) | `19abd6dd2d6bcdd7c61b9d03d9d6f75c2941a9b7706bc3110a0a3a66129a7f2d` | `04df5a3da1077084d17aabf1b9c9d8033bfe7b3e82b28a8d2aee882bb1933095` |
 
 ### Admission and recovery · #1 and #91
 
@@ -52,8 +55,37 @@ backups plus WAL preserved the incumbent and allowed owner-only export of
 both original historical guest receipts after rotation. One final redemption
 per guest set across the shared issuer. Each paid 15 gross and credited
 14 at 100 ppk. Three original issuances, zero replacements, zero outgoing
-reserve payments. Distinct positive-rate control. The surviving journal
-and issuer do not prove a disaster restore of the entire system.
+reserve payments. The journal and issuer remained available in this
+positive-rate control.
+
+The [#106 cold recovery drill](https://github.com/lightning-goats/cashu-address-server/blob/1234119d67dda547b4664b297feaabc48595afd7/docs/planning/paired-rehearsal.md)
+uses the same native bytes and the [#223 Goats patches](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c).
+Use the driver at `1234119d67dda547b4664b297feaabc48595afd7` and
+prepend `--paired` to the arguments above with `GOATS_F8B4AD9` as the
+first checkout. The source process exited and the original directory
+disappeared. On both majors the fresh issuer, journal, quote mapping and
+funding fixture recovered both owners and the two historical receipts.
+After the final restart the guest held 30 sats and the incumbent 15,
+against 45 modeled backing and 45 liability. Zero fees or outgoing
+payments. The checks refused stale issuance, a missing sat of backing,
+exchanged funding identities and a stale spent ledger with unchanged totals.
+See [initial results](https://github.com/lightning-goats/cashu-address-server/issues/91#issuecomment-8291942471).
+Reserve settlement, quote adapter and owner keys were synthetic.
+
+The [combined recovery run](https://github.com/lightning-goats/cashu-address-server/blob/1234119d67dda547b4664b297feaabc48595afd7/docs/planning/paired-rehearsal.md#combined-browser-recovery)
+uses `--coupled`, the same native packages, and the [wallet driver](https://github.com/lightning-goats/cashu-address-server/commit/7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd).
+HOME passed both PostgreSQL majors. One recovered guest sat funded a
+fresh browser wallet against the same issuer. The new browser identities
+had their own test CAS cluster. After the return committed and lost its
+reply, a physical backup with streamed WAL preserved both accounts,
+addresses, encrypted routes and consents. In fresh profiles, two stale
+encrypted backups discarded spent inputs and retained no authority.
+The current pair restored the original output once and repeated one
+identical gift. Two final restores showed both histories and 1/0 spendable
+after the second cold restart. [Full results](https://github.com/lightning-goats/cashu-address-server/issues/91#issuecomment-8292531119)
+include two negative controls at each checkpoint. Substitute a spent
+input or cross signed outputs without changing amounts. The independent
+exchange witness must reject either change before starting an issuer.
 
 **LG1** needs trusted access to both exact packages, then an independent
 isolated repeat with owner isolation, role denials, recovery, pending
@@ -66,20 +98,29 @@ of the high-water marks and reconciled obligations off the failed store.
 ### Zero-fee address payment · #89, #99 and #100
 
 Use the [issuer controls](https://github.com/lightning-goats/lightning-goats/blob/43b57eb612cdad644feec2e4ab82ad3a3b98a4ad/deploy/breez-reserve/tests/zero-fee.md)
-and [wallet build and test steps](https://github.com/lightning-goats/cashu-address-server/blob/ad3f98a670e0efaa47d662a03137f3966ac510b9/wallet/tests/offline/README.md#private-mcp-and-ordinary-send).
+and [wallet build and test steps](https://github.com/lightning-goats/cashu-address-server/blob/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2/wallet/tests/offline/README.md#private-mcp-and-ordinary-send).
 Use the CAS binary above as `CAS_BIN`. Supply the optional independent
-Python reader. Do not load any production configuration.
+Python reader. Use the [updated browser driver](https://github.com/lightning-goats/cashu-address-server/blob/7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd/wallet/tests/offline/README.md#separate-offline-delivery-run)
+at `7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd` for the delivery and coupled recovery runs.
+Keep the candidate built from the earlier pinned commit. Do not load any
+production configuration.
 
 ```sh
 bash wallet/tests/offline/mcp.sh "$PYTHON"
 bash wallet/agent/candidate.sh "$OUT"
 # Verify and extract as in the wallet instructions, then set CAS_MCP_BUNDLE.
 bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+CAS_TEST_DELIVERY=yes bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
 ```
 
 HOME passed the extracted wallet with the packaged CAS web role, PostgreSQL
-18, two independent Chromium profiles, the TypeScript SDK and a Python
-read-only SDK. Local HTTPS and WSS, route enrollment, consent, revocation,
+16 and 18, two independent Chromium profiles, TypeScript SDK 1.32.3 and
+Python SDK 1.26.0. Both started unauthenticated, followed the 401
+challenge, discovered metadata, completed authorization with S256 and
+the exact resource, and read the credited receipt. The first in-process
+rehearsal used a TypeScript return. The separate listener test below
+uses each SDK in turn. The wallet allowance stayed zero until local
+approval in every run. Local HTTPS and WSS, route enrollment, consent, revocation,
 a disposable patched mint and actual encrypted wallet writes were exercised.
 Signing devices, public ingress, relay, OAuth issuer, funding and reserve
 were fixtures. These pins describe an isolated staging candidate. Its
@@ -97,11 +138,39 @@ no external dispatch. A separate equal-value transfer tested exact receipt
 matching. A separate interruption test recovered a lost swap reply and
 resent only the original encrypted gift. Both tests rejected stale reviews.
 No agent-specific setup, key or authority is implicit. Use the
-[client-neutral test card](https://github.com/lightning-goats/cashu-address-server/blob/ad3f98a670e0efaa47d662a03137f3966ac510b9/wallet/agent/README.md#instructions-for-an-authorized-agent)
+[client-neutral test card](https://github.com/lightning-goats/cashu-address-server/blob/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2/wallet/agent/README.md#instructions-for-an-authorized-agent)
 when the actual participant is ready. The public MCP stays read-only.
 
+The [#107 gateway trial](https://github.com/lightning-goats/cashu-address-server/blob/81ed158ead7d4281bff307b61f961eae4dd7f2c9/wallet/tests/offline/README.md#run-both-mcp-clients-through-the-packaged-listener)
+uses the unchanged packages and a clean test checkout at
+`81ed158ead7d4281bff307b61f961eae4dd7f2c9`. Start a separate
+`serve.mjs` process behind temporary nginx, plus the test OAuth issuer.
+Run the last browser command without `CAS_TEST_DELIVERY`, once with
+`CAS_TEST_MCP_EDGE=yes` for TypeScript and once with
+`CAS_TEST_MCP_EDGE=python` for Python. Use both SDKs and the pinned
+versions in that guide. Both variants passed on 16 and 18.
+[Locking interrupted access](https://github.com/lightning-goats/cashu-address-server/issues/100#issuecomment-8292696625)
+and unlocking left the reader unavailable. A fresh file, separate consent
+and approval were required. The Python trial retained a read-only
+TypeScript connection throughout. Both paths returned to read-only mode
+and refused further spending. Check the full quote on preparation. A
+reviewed status contains only method, ID, state, amount and fee.
+
+Separately, [ordinary Send with the recipient locked](https://github.com/lightning-goats/cashu-address-server/issues/99#issuecomment-8292008351)
+passed at 1, 21 and 100 sats each way. Without any MCP grant this
+second run recovered both committed swaps on every leg across restarts.
+All retries reused the same encrypted bytes. Both profiles reconciled
+six unique transfers with 12 swaps and 12 original restores. Each round
+returned to 122 / 0, zero fees, no invoices and unchanged backing.
+
 **Funding gate.** HOME ran the mixed-input allocation, swap, melt and
-sponsorship controls on the patched Goats source. A zero-input-fee test
+sponsorship controls on [Goats #223](https://github.com/lightning-goats/lightning-goats/pull/223).
+It also pins the observed state when leasing a pending melt status check.
+Concurrent, delayed and immediate cases preserved one external fixture
+dispatch and one fee posting. [The historical comparison](https://github.com/lightning-goats/lightning-goats/blob/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c/deploy/breez-reserve/tests/fee-evidence.md)
+requires separate complete input and ledger exports. Its synthetic
+discrepancies do not establish any historical production amount.
+A zero-input-fee test
 keyset passed 1, 21 and 100 sats both ways. An independent legacy control
 preserved 122 sats with 3 separately funded sponsor sats. This is not a
 sponsorship budget. Prefer a documented, fully backed 1 sat of fresh
@@ -112,9 +181,21 @@ unreconciled historical fee balances. A new default active keyset can
 change costs and fee income for unrelated wallets. Review scope, service
 pricing, external Lightning fees, capacity and reserve backing first.
 
+The [issuer reconciliation rule](https://github.com/lightning-goats/lightning-goats/blob/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c/deploy/breez-reserve/tests/reconcile_input_fees.py#L55-L70)
+rounds up once per operation after summing each input's ppk. At 100 ppk
+the first 1–10 proofs cost 1 sat, 11–20 cost 2 and 21–30 cost 3.
+With only zero-rate inputs each of those charges falls to zero. On a
+mixed operation, 10 old inputs and 20 zero-rate inputs still cost 1 sat.
+Four separately rounded one-input swaps at 100 ppk would cost 4 sats
+in total if funded, exceeding the one-sat principal. The effect is per
+input, independent of face value. This comparison excludes any routing
+or service fee and holds other terms fixed. Project-wide revenue impact
+requires the actual operation mix. Keep new issuance, sponsored conversion
+and any change to default pricing separate in the operator decision.
+
 ## Decisions, stops and rollback
 
-1. Keep the proposed participant alias unreserved. Verify eligibility,
+1. Keep the [proposed alias](CAS-Master-Goal-Mitra.md#first-working-session) unreserved. Verify eligibility,
    availability and both identities privately. Preserve existing profiles,
    signer roles, balances, rewards and payout addresses. Never infer control
    from the address alone. No changes to the public registration allowlist.
@@ -148,8 +229,13 @@ pricing, external Lightning fees, capacity and reserve backing first.
 - [#101](https://github.com/lightning-goats/cashu-address-server/issues/101) retains the public invoice guard.
   See the [evidence, unsent question and options](invoice-decision.md).
 - [#92](https://github.com/lightning-goats/cashu-address-server/issues/92) keeps existing external recipients
-  and requires one authenticated entitlement with one payout. A Direct
-  payment alone cannot establish a reward or authorize a feeder action.
+  and requires one authenticated entitlement with one payout. The
+  [#224 rehearsal](https://github.com/lightning-goats/lightning-goats/blob/0c5498ab668f7f4d7a2a9a7ffd32cab586276a95/docs/architecture/cyberherd-unclaimed-rehearsal.md)
+  confirms a missing address currently earns zero gross. Two racing
+  claims against an explicitly funded test record made one durable
+  release decision. Actual funding policy, enrollment evidence, protected
+  invitation and spendable payout verification remain open. No feeder
+  action or payment follows from the fixture.
 - Standalone Free, the invitation, an integrated wallet release and public
   launch each need their own decision. No operational approval is requested
   by this record.
