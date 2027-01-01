@@ -209,6 +209,8 @@ class Adapter(BaseHTTPRequestHandler):
         if self.command == "POST" and action == "restore":
             outputs = json.loads(raw)
             assert outputs == original["outputs"]
+            if (server.root / "restore-missing").is_file():
+                return {"outputs": [], "signatures": []}, 200
             promises = expect(mint.post("/v1/restore", json={"outputs": outputs}))
             if server.lost_issuance_reply is not None and operation == server.lost_issuance_reply[0]:
                 restored_outputs = [
@@ -360,6 +362,10 @@ def disposable_postgres(root, binaries):
 
 @contextmanager
 def ingress(root):
+    guest = os.environ.get("CAS_TEST_GUEST_RECOVERY") == "1"
+    tls = " ssl" if guest else ""
+    certificates = (f"ssl_certificate {root}/server.crt; ssl_certificate_key {root}/server.key;"
+                    if guest else "")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -378,7 +384,8 @@ http {{
     upstream cas_edge_origin {{ server unix:{root}/edge.sock; }}
     upstream cas_legacy_origin {{ server unix:{root}/unused.sock; }}
     server {{
-        listen 127.0.0.1:{port};
+        listen 127.0.0.1:{port}{tls};
+        {certificates}
         server_name addresses.example.com;
         include {PROJECT}/deploy/ingress/server.conf;
     }}
@@ -394,7 +401,7 @@ http {{
             except ConnectionRefusedError:
                 assert process.poll() is None and time.monotonic() < deadline, "Nginx failed to start"
                 time.sleep(.05)
-        yield f"http://127.0.0.1:{port}"
+        yield f"{'https' if guest else 'http'}://127.0.0.1:{port}"
     finally:
         if process.poll() is None:
             process.terminate()
@@ -457,7 +464,9 @@ def run(support, test_binary, pg_bin):
     with TemporaryDirectory(prefix="cas-mint-") as raw, ExitStack() as stack:
         root = Path(raw)
         fixture_credentials(root)
-        stack.enter_context(short_first_payment_invoice())
+        guest = os.environ.get("CAS_TEST_GUEST_RECOVERY") == "1"
+        if not guest:
+            stack.enter_context(short_first_payment_invoice())
         reserve = stack.enter_context(Fixture(root / "reserve.sock"))
         stack.enter_context(background(reserve))
         balance_before = reserve.balance
@@ -479,6 +488,12 @@ def run(support, test_binary, pg_bin):
                 if server.errors:
                     raise AssertionError("disposable CAS mint adapter failed") from server.errors[0]
                 result.check_returncode()
+            if guest:
+                assert len(server.quotes) == len(server.issued) == len(reserve.receives) == 3
+                assert set(server.issued) == set(server.quotes)
+                assert reserve.pay_attempts == 0 and reserve.balance == balance_before
+                print("PASS 3 unique original issuances, 0 reissues, 0 reserve payments")
+                return
             payments = json.loads((root / "wallets.json").read_text())
             count = 6 if os.environ.get("CAS_TEST_STOCK_WALLET_REQUEST_FILE") else 4
             assert len(server.quotes) == len(server.issued) == len(reserve.receives) == count

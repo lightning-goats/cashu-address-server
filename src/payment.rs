@@ -72,6 +72,16 @@ struct PaymentRow {
     restore_only: bool,
 }
 
+// Stored under the existing authenticated journal envelope alongside the
+// operation, owner, address, immutable request and exact blinded outputs.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestAdmission {
+    version: u8,
+    admitted_us: i64,
+    since: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 struct JournalCapsule {
     operation: Uuid,
@@ -86,6 +96,8 @@ struct JournalCapsule {
     zap_event: Option<[u8; 32]>,
     #[serde(default)]
     receipt_signer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<GuestAdmission>,
     plan: ClaimPlan,
 }
 
@@ -277,7 +289,7 @@ impl PaymentStore {
         )
         .map_err(|_| PaymentError::Terms)?;
         let fee = plan.redemption_fee();
-        let capsule = JournalCapsule {
+        let mut capsule = JournalCapsule {
             operation: intent.operation,
             domain: route.domain,
             name: intent.name.into(),
@@ -289,10 +301,9 @@ impl PaymentStore {
             exact_description: intent.exact_description.into(),
             zap_event: intent.verified_zap,
             receipt_signer,
+            guest: None,
             plan,
         };
-        let record = self.seal(&capsule)?;
-        let digest = record.digest();
         let terms_hash = Sha256::digest(intent.exact_description.as_bytes());
         let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
         // Serialize with wallet rotation, suspension, and address activation changes.
@@ -321,18 +332,64 @@ impl PaymentStore {
             return Err(PaymentError::Unavailable);
         }
 
+        // Take the admission instant only after rotation and suspension are serialized.
+        if let Some(guest) = self.enrollment.guest.as_ref()
+            && (guest.owns(&capsule.owner) || guest.alias == capsule.name)
+        {
+            if !guest.matches(&capsule.owner, &capsule.name) {
+                return Err(PaymentError::Conflict);
+            }
+            let primary: i64 = sqlx::query_scalar(
+                "SELECT r.version FROM wallet_route r JOIN address a USING (domain,owner)
+                 WHERE a.domain=$1 AND a.name=$2 AND a.owner=$3
+                 ORDER BY r.version DESC LIMIT 1",
+            )
+            .bind(&capsule.domain)
+            .bind(&guest.incumbent_alias)
+            .bind(guest.incumbent.to_byte_array().as_slice())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| PaymentError::Storage)?
+            .ok_or(PaymentError::Unavailable)?;
+            let original = self
+                .enrollment
+                .original_route(&mut tx, &guest.incumbent.to_byte_array(), primary)
+                .await
+                .map_err(|_| PaymentError::Unavailable)?;
+            if !guest.independent(&route.request, &original) {
+                return Err(PaymentError::Conflict);
+            }
+            let admitted_us: i64 = sqlx::query_scalar(
+                "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| PaymentError::Storage)?;
+            if admitted_us < guest.since * 1_000_000 {
+                return Err(PaymentError::Unavailable);
+            }
+            capsule.guest = Some(GuestAdmission {
+                version: 1,
+                admitted_us,
+                since: guest.since,
+            });
+        }
+        let record = self.seal(&capsule)?;
+        let digest = record.digest();
         let inserted = sqlx::query(
             "INSERT INTO personal_payment
              (operation, domain, name, owner, route_version, mint, amount_msat, keyset_id, redemption_fee,
               description_hash, zap_event, journal_key_id, journal_nonce, encrypted_capsule, journal_digest,
-              delivery_admitted_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp())
+              delivery_admitted_at, guest_admitted_us, guest_since)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+                     CASE WHEN $16::bigint IS NULL THEN clock_timestamp() END, $16, $17)
              ON CONFLICT DO NOTHING",
         ).bind(intent.operation).bind(&capsule.domain).bind(&capsule.name).bind(capsule.owner.as_slice())
           .bind(capsule.route_version).bind(&capsule.mint).bind(intent.amount_msat as i64)
           .bind(&keyset.id).bind(fee as i64).bind(terms_hash.as_slice())
           .bind(intent.verified_zap.as_ref().map(<[u8; 32]>::as_slice))
           .bind(&record.key_id).bind(record.nonce.as_slice()).bind(&record.ciphertext).bind(digest.as_slice())
+          .bind(capsule.guest.as_ref().map(|a| a.admitted_us)).bind(capsule.guest.as_ref().map(|a| a.since))
           .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
         tx.commit().await.map_err(|_| PaymentError::Storage)?;
         if inserted.rows_affected() != 1 {
@@ -444,6 +501,19 @@ impl PaymentStore {
             || capsule.mint != self.enrollment.mint_origin().as_str()
         {
             return Err(PaymentError::Durability);
+        }
+        match (&capsule.guest, &self.enrollment.guest) {
+            (Some(a), Some(g))
+                if g.matches(&capsule.owner, &capsule.name)
+                    && a.version == 1
+                    && a.since == g.since
+                    && a.admitted_us >= a.since * 1_000_000
+                    && a.admitted_us <= 253_402_300_799_999_999 => {}
+            (Some(_), _) => return Err(PaymentError::Conflict),
+            (None, Some(g)) if g.owns(&capsule.owner) || capsule.name == g.alias => {
+                return Err(PaymentError::Conflict);
+            }
+            (None, _) => {}
         }
         Ok(PreparedPayment {
             capsule,
@@ -577,6 +647,19 @@ impl PaymentStore {
             .map_err(|_| PaymentError::Terms)?;
         let record = payment.journal_record();
         let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
+        if capsule.guest.is_some() {
+            let original = self
+                .enrollment
+                .original_route(&mut tx, &capsule.owner, capsule.route_version)
+                .await
+                .map_err(|_| PaymentError::Conflict)?;
+            if original.direct_request() != capsule.request
+                || !plan.locked_to(original.spending_key())
+                || plan.face_value().checked_mul(1000) != Some(capsule.amount_msat)
+            {
+                return Err(PaymentError::Conflict);
+            }
+        }
         let already_restore_only: Option<bool> = sqlx::query_scalar(
             "SELECT restore_only FROM personal_payment WHERE operation = $1 FOR UPDATE",
         )
@@ -589,9 +672,9 @@ impl PaymentStore {
                 (operation, domain, name, owner, route_version, mint, amount_msat, keyset_id,
                  redemption_fee, description_hash, zap_event, journal_key_id, journal_nonce,
                  encrypted_capsule, journal_digest, journal_confirmed_at,
-                 quote_id, invoice, payment_hash, invoice_expires_at, restore_only)
+                 quote_id, invoice, payment_hash, invoice_expires_at, restore_only, guest_admitted_us, guest_since)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp(),
-                     $16,$17,$18,$19,$20)
+                     $16,$17,$18,$19,$20,$22,$23)
              ON CONFLICT (operation) DO UPDATE SET
                 journal_confirmed_at = COALESCE(personal_payment.journal_confirmed_at, EXCLUDED.journal_confirmed_at),
                 quote_id = EXCLUDED.quote_id, invoice = EXCLUDED.invoice,
@@ -599,11 +682,23 @@ impl PaymentStore {
                 restore_only = personal_payment.restore_only OR EXCLUDED.restore_only
              WHERE personal_payment.domain = EXCLUDED.domain
                AND personal_payment.journal_digest = EXCLUDED.journal_digest
+               AND (personal_payment.owner, personal_payment.name, personal_payment.route_version,
+                    personal_payment.mint, personal_payment.amount_msat, personal_payment.keyset_id,
+                    personal_payment.redemption_fee,personal_payment.description_hash,
+                    personal_payment.journal_key_id, personal_payment.journal_nonce,personal_payment.encrypted_capsule)
+                 = (EXCLUDED.owner, EXCLUDED.name, EXCLUDED.route_version, EXCLUDED.mint,
+                    EXCLUDED.amount_msat, EXCLUDED.keyset_id, EXCLUDED.redemption_fee,
+                    EXCLUDED.description_hash, EXCLUDED.journal_key_id, EXCLUDED.journal_nonce,
+                    EXCLUDED.encrypted_capsule)
+               AND personal_payment.zap_event IS NOT DISTINCT FROM EXCLUDED.zap_event
+               AND personal_payment.guest_since IS NOT DISTINCT FROM EXCLUDED.guest_since
+               AND personal_payment.guest_admitted_us IS NOT DISTINCT FROM EXCLUDED.guest_admitted_us
                AND (personal_payment.invoice IS NULL OR
                    (personal_payment.quote_id, personal_payment.invoice,
                     personal_payment.payment_hash, personal_payment.invoice_expires_at) =
                    (EXCLUDED.quote_id, EXCLUDED.invoice, EXCLUDED.payment_hash, EXCLUDED.invoice_expires_at))
-               AND (personal_payment.paid_at IS NULL OR $21::boolean)",
+               AND (personal_payment.paid_at IS NULL OR ($21::bigint IS NOT NULL AND
+                     (EXCLUDED.guest_since IS NULL OR personal_payment.paid_at = to_timestamp($21::double precision))))",
         )
         .bind(capsule.operation)
         .bind(&capsule.domain)
@@ -624,8 +719,12 @@ impl PaymentStore {
         .bind(&reply.request)
         .bind(verified.payment_hash.as_slice())
         .bind(expires)
-        .bind(recovered.issued)
-        .bind(settled_at.is_some())
+        // A recovered guest row never authorizes an issuance PUT. An
+        // unissued obligation remains on hold for operator reconciliation.
+        .bind(recovered.issued || capsule.guest.is_some())
+        .bind(settled_at)
+        .bind(capsule.guest.as_ref().map(|a| a.admitted_us))
+        .bind(capsule.guest.as_ref().map(|a| a.since))
         .execute(&mut *tx)
         .await
         .map_err(|error| match error.as_database_error() {
@@ -637,9 +736,30 @@ impl PaymentStore {
         if inserted.rows_affected() != 1 {
             return Err(PaymentError::Conflict);
         }
+        if capsule.guest.is_some() {
+            let busy: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM personal_payment_job
+                 WHERE operation=$1 AND lease_token IS NOT NULL AND finished_at IS NULL)",
+            )
+            .bind(capsule.operation)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| PaymentError::Storage)?;
+            if busy {
+                return Err(PaymentError::Conflict);
+            }
+            sqlx::query(
+                "UPDATE personal_payment_job SET next_attempt_at='infinity'
+                 WHERE operation=$1 AND kind IN ('private_delivery','zap_receipt') AND finished_at IS NULL"
+            ).bind(capsule.operation).execute(&mut *tx).await.map_err(|_|PaymentError::Storage)?;
+        }
         self.enqueue_receipt(&mut tx, payment, &reply.request)
             .await?;
-        if recovered.issued && self.delivery.is_some() && already_restore_only != Some(true) {
+        if capsule.guest.is_none()
+            && recovered.issued
+            && self.delivery.is_some()
+            && already_restore_only != Some(true)
+        {
             sqlx::query(
                 "INSERT INTO personal_delivery_observation (operation, refresh_after)
                  SELECT operation, clock_timestamp() FROM personal_issuance WHERE operation = $1
@@ -684,18 +804,20 @@ impl PaymentStore {
         settled_at: Option<i64>,
     ) -> Result<(), PaymentError> {
         let mut tx = self.db.begin().await.map_err(|_| PaymentError::Storage)?;
-        let zap: Option<bool> = sqlx::query_scalar(
+        let job_flags: Option<(bool, bool)> = sqlx::query_as(
             "UPDATE personal_payment SET paid_at = COALESCE(paid_at, to_timestamp($5::bigint::double precision), clock_timestamp())
-             WHERE operation = $1 AND quote_id = $2 AND payment_hash = $3 AND domain = $4 RETURNING zap_event IS NOT NULL",
+             WHERE operation = $1 AND quote_id = $2 AND payment_hash = $3 AND domain = $4
+             RETURNING zap_event IS NOT NULL, guest_since IS NOT NULL AND restore_only",
         ).bind(operation).bind(quote).bind(hash.as_slice()).bind(self.enrollment.domain())
           .bind(settled_at).fetch_optional(&mut *tx)
           .await.map_err(|_| PaymentError::Storage)?;
-        let zap = zap.ok_or(PaymentError::Conflict)?;
+        let (zap, hold) = job_flags.ok_or(PaymentError::Conflict)?;
         sqlx::query(
-            "INSERT INTO personal_payment_job (operation, kind)
-             SELECT $1, kind FROM (VALUES ('issue', true), ('zap_receipt', $2)) AS jobs(kind, enabled)
+            "INSERT INTO personal_payment_job (operation, kind, next_attempt_at)
+             SELECT $1, kind, CASE WHEN $3 AND kind='zap_receipt' THEN 'infinity'::timestamptz ELSE clock_timestamp() END
+             FROM (VALUES ('issue', true), ('zap_receipt', $2)) AS jobs(kind, enabled)
              WHERE enabled ON CONFLICT DO NOTHING",
-        ).bind(operation).bind(zap).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        ).bind(operation).bind(zap).bind(hold).execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
         tx.commit().await.map_err(|_| PaymentError::Storage)
     }
 
@@ -1042,14 +1164,31 @@ impl PaymentStore {
         ).bind(lease.operation).bind(&self.key_id).bind(nonce.as_slice()).bind(ciphertext)
           .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
         sqlx::query(
-            "INSERT INTO personal_payment_job (operation, kind) VALUES ($1, 'private_delivery')",
+            "INSERT INTO personal_payment_job (operation, kind, next_attempt_at)
+             VALUES ($1, 'private_delivery', CASE WHEN $2 THEN 'infinity'::timestamptz ELSE clock_timestamp() END)",
         )
         .bind(lease.operation)
+        .bind(payment.capsule.guest.is_some())
         .execute(&mut *tx)
         .await
         .map_err(|_| PaymentError::Storage)?;
         if let Some(key) = &self.delivery {
-            key.enqueue(
+            let manual = if let Some(a) = &payment.capsule.guest {
+                let g = self
+                    .enrollment
+                    .guest
+                    .as_ref()
+                    .ok_or(PaymentError::Conflict)?;
+                Some(g.manual_aad(
+                    &payment.capsule.domain,
+                    a.admitted_us,
+                    payment.capsule.route_version,
+                    payment.capsule.amount_msat as i64,
+                ))
+            } else {
+                None
+            };
+            key.enqueue_bound(
                 &mut tx,
                 lease.operation,
                 &PublicationInput::Delivery {
@@ -1057,17 +1196,21 @@ impl PaymentStore {
                     mint: payment.capsule.mint,
                     proofs,
                 },
+                manual.as_deref(),
             )
             .await
             .map_err(|_| PaymentError::Storage)?;
             sqlx::query(
                 "INSERT INTO personal_delivery_observation (operation, next_observation_at, refresh_after)
                  VALUES ($1,
-                   clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '5 minutes' END,
-                   clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '4 days' END)",
+                   CASE WHEN $3 THEN 'infinity'::timestamptz ELSE
+                     clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '5 minutes' END END,
+                   CASE WHEN $3 THEN 'infinity'::timestamptz ELSE
+                     clock_timestamp() + CASE WHEN $2 THEN interval '0 seconds' ELSE interval '4 days' END END)",
             )
             .bind(lease.operation)
             .bind(payment.restore_only)
+            .bind(payment.capsule.guest.is_some())
             .execute(&mut *tx)
             .await
             .map_err(|_| PaymentError::Storage)?;

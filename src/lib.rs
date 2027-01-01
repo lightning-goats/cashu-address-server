@@ -3,6 +3,7 @@
 pub mod request;
 
 pub mod enrollment;
+pub mod guest;
 mod nostr;
 mod nutzap;
 pub mod web;

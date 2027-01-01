@@ -153,6 +153,10 @@ impl ClaimPlan {
         self.outputs.iter().map(|item| &item.output)
     }
 
+    pub(crate) fn locked_to(&self, recipient: PublicKey) -> bool {
+        self.recipient == recipient
+    }
+
     pub fn face_value(&self) -> u64 {
         self.face_value
     }

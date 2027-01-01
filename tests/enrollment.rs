@@ -3988,4 +3988,117 @@ async fn direct_cashu_signed_consent_is_scoped_revocable_and_versioned(pool: PgP
             .unwrap()
             .is_empty()
     );
+    // Opt-in is per owner and per route. The original single-owner
+    // process cannot serve the new alias, even after guest enrollment.
+    use cashu_address_server::guest::Guest;
+    const SECOND: &str = "/api/v1/direct-cashu/second";
+    let since = now() as i64 - 1;
+    let guest = Guest::new(
+        owner.x_only_public_key().0,
+        "fixture-free".into(),
+        other.x_only_public_key().0,
+        "second".into(),
+        since,
+    )
+    .unwrap();
+    let pair = Arc::new(
+        Enrollment::new(
+            role_pool(&pool, "cas_web").await,
+            "https://lightning-goats.com".parse().unwrap(),
+            "https://mint.example.com".parse().unwrap(),
+            vec!["wss://relay.example.com".parse().unwrap()],
+            "fixture-key".into(),
+            &[42; 32],
+        )
+        .unwrap()
+        .with_fixed_free(&owner_hex, "fixture-free".into())
+        .unwrap()
+        .with_guest(guest)
+        .unwrap(),
+    );
+    let both = cashu_address_server::web::direct_cashu_router(pair.clone()).unwrap();
+    let bind_guest = |version, request: String| {
+        let pair = pair.clone();
+        let key = &other;
+        async move {
+            let target = pair.start_challenge().await.unwrap();
+            let body = serde_json::to_vec(&json!({
+                "wallet_request":request, "expected_version":version,
+                "expected_address":"second@lightning-goats.com", "disclose_direct_request":false,
+            }))
+            .unwrap();
+            let time = now();
+            pair.apply_route(
+                &challenge(&target),
+                &authorization(key, &target, "POST", &body, time, false),
+                &body,
+                time,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    bind_guest(0, LOCKED.into()).await;
+    let wrong = signed(&both, &owner, "second", 1, true).await;
+    assert_eq!(submit(&both, &wrong).await, StatusCode::CONFLICT);
+    let duplicate = signed(&both, &other, "second", 1, true).await;
+    assert_eq!(submit(&both, &duplicate).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        lookup(&both, SECOND, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query("UPDATE address SET active=true WHERE name='fixture-free'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup(&both, SECOND, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lookup(&both, RESOLVE, WALLET).await.status(),
+        StatusCode::OK
+    );
+    let relay = b"wss://relay.example.com";
+    let mut profile = vec![0, 32];
+    profile.extend(signer(33).x_only_public_key().0.to_byte_array());
+    profile.extend([1, relay.len() as u8]);
+    profile.extend(relay);
+    let nprofile =
+        bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("nprofile").unwrap(), &profile)
+            .unwrap();
+    let mut bytes = Vec::new();
+    ciborium::into_writer(
+        &json!({"i":"second-fixture","u":"sat",
+        "nut10":{"k":"P2PK","d":signer(34).public_key().to_string()},
+        "t":[{"t":"nostr","a":nprofile,"g":[["n","17"]]}]}),
+        &mut bytes,
+    )
+    .unwrap();
+    let request = format!(
+        "creqA{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    );
+    bind_guest(1, request).await;
+    assert_eq!(
+        lookup(&both, SECOND, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let fresh = signed(&both, &other, "second", 2, true).await;
+    assert_eq!(submit(&both, &fresh).await, StatusCode::NO_CONTENT);
+    assert_eq!(lookup(&both, SECOND, WALLET).await.status(), StatusCode::OK);
+    assert_eq!(
+        lookup(&router, SECOND, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let revoke = signed(&both, &other, "second", 2, false).await;
+    assert_eq!(submit(&both, &revoke).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        lookup(&both, SECOND, WALLET).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lookup(&both, RESOLVE, WALLET).await.status(),
+        StatusCode::OK
+    );
 }

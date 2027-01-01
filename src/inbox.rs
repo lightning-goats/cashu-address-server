@@ -53,6 +53,7 @@ pub struct Inbox<S> {
     retry_enabled: bool,
     recovery_relays: Vec<Url>,
     fixed_owner: Option<XOnlyPublicKey>,
+    guest: Option<crate::guest::Guest>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -246,6 +247,37 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         fixed_owner: Option<XOnlyPublicKey>,
         automatic: Option<AutomaticInbox>,
     ) -> Result<Router, &'static str> {
+        Self::router_for_pilot(
+            db,
+            origin,
+            key,
+            proof_status,
+            recovery_relays,
+            fixed_owner,
+            automatic,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn router_for_pilot(
+        db: PgPool,
+        origin: Url,
+        key: PublicationKey,
+        proof_status: S,
+        recovery_relays: Vec<Url>,
+        fixed_owner: Option<XOnlyPublicKey>,
+        automatic: Option<AutomaticInbox>,
+        guest: Option<crate::guest::Guest>,
+    ) -> Result<Router, &'static str> {
+        if let Some(g) = &guest
+            && (Some(g.incumbent) != fixed_owner
+                || automatic
+                    .as_ref()
+                    .is_some_and(|a| a.alias != g.incumbent_alias))
+        {
+            return Err("guest requires matching incumbent inbox");
+        }
         let domain = origin.domain().ok_or("invalid inbox origin")?.to_owned();
         if origin.scheme() != "https"
             || origin.path() != "/"
@@ -293,6 +325,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             retry_enabled,
             recovery_relays,
             fixed_owner,
+            guest,
         });
         let mut router = router.with_state(inbox.clone());
         if let Some(automatic) = automatic {
@@ -367,7 +400,11 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             .map_err(|_| InboxError::Unavailable)?
             .as_secs();
         let key = authorize(header, url.as_str(), body, now).ok_or(InboxError::Auth)?;
-        if self.fixed_owner.is_some_and(|owner| owner != key) {
+        // A guest can never mint an incumbent session or trigger relay delivery.
+        if self.fixed_owner.is_some_and(|owner| owner != key)
+            && !(matches!(action, Action::List | Action::Export)
+                && self.guest.as_ref().is_some_and(|g| g.owner == key))
+        {
             return Err(InboxError::Auth);
         }
         let updated = sqlx::query(
@@ -382,6 +419,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     }
 
     async fn list(&self, owner: [u8; 32], page: Page) -> Result<serde_json::Value, InboxError> {
+        let guest = self.guest.as_ref().filter(|g| g.owns(&owner));
         let mut items = sqlx::query_as::<_, Item>(
             "SELECT p.operation, p.amount_msat, floor(extract(epoch FROM p.created_at))::bigint AS created_unix,
                p.paid,
@@ -392,13 +430,17 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
                (SELECT count(*) FROM personal_publication_relay WHERE operation = p.operation
                   AND kind = 'private_delivery' AND acknowledged_at IS NOT NULL) AS relay_acknowledgments
              FROM owner_payment_inbox p LEFT JOIN personal_delivery_observation s USING (operation)
-             WHERE p.domain = $1 AND p.owner = $2 AND p.invoice_recorded AND (
+             WHERE p.domain = $1 AND p.owner = $2 AND p.invoice_recorded
+               AND p.guest_since IS NOT DISTINCT FROM $4::bigint
+               AND ($4 IS NULL OR p.name = $5) AND (
                 $3::uuid IS NULL OR (p.created_at, p.operation) < (
                     SELECT c.created_at, c.operation FROM owner_payment_inbox c
                     WHERE c.operation = $3 AND c.domain = $1 AND c.owner = $2 AND c.invoice_recorded
+                      AND c.guest_since IS NOT DISTINCT FROM $4 AND ($4 IS NULL OR c.name = $5)
                 )
              ) ORDER BY p.created_at DESC, p.operation DESC LIMIT 51",
         ).bind(&self.domain).bind(owner.as_slice()).bind(page.before)
+          .bind(guest.map(|g| g.since)).bind(guest.map(|g| g.alias.as_str()))
           .fetch_all(&self.db).await.map_err(|_| InboxError::Unavailable)?;
         let next = if items.len() > 50 {
             items.truncate(50);
@@ -407,7 +449,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
             None
         };
         Ok(
-            serde_json::json!({"payments": items, "next_before": next, "retarget_enabled": !self.recovery_relays.is_empty()}),
+            serde_json::json!({"payments": items, "next_before": next, "retarget_enabled": guest.is_none() && !self.recovery_relays.is_empty()}),
         )
     }
 
@@ -417,21 +459,42 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         operation: Uuid,
         retained: bool,
     ) -> Result<serde_json::Value, InboxError> {
-        let (nonce, ciphertext, gross_msat): (Vec<u8>, Vec<u8>, i64) = sqlx::query_as(
-            "SELECT i.nonce, i.ciphertext, p.amount_msat FROM personal_publication_input i
+        let guest = self.guest.as_ref().filter(|g| g.owns(&owner));
+        let (nonce, ciphertext, gross_msat, admitted, route) = sqlx::query_as::<_,(Vec<u8>,Vec<u8>,i64,Option<i64>,Option<i64>)>(
+            "SELECT i.nonce, i.ciphertext, p.amount_msat, p.guest_admitted_us, p.guest_route_version FROM personal_publication_input i
              JOIN owner_payment_inbox p ON p.operation = i.operation
              WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3
+               AND p.guest_since IS NOT DISTINCT FROM $4::bigint
+               AND ($4 IS NULL OR p.name = $5)
                AND p.paid AND i.kind = 'private_delivery'",
         )
         .bind(operation)
         .bind(&self.domain)
         .bind(owner.as_slice())
+        .bind(guest.map(|g| g.since))
+        .bind(guest.map(|g| g.alias.as_str()))
         .fetch_optional(&self.db)
         .await
         .map_err(|_| InboxError::Unavailable)?
         .ok_or(InboxError::Missing)?;
-        self.export_proofs(operation, nonce, ciphertext, retained.then_some(gross_msat))
-            .await
+        let manual = match (guest, admitted, route) {
+            (Some(g), Some(us), Some(version)) if us >= g.since * 1_000_000 && version > 0 => {
+                Some((
+                    gross_msat,
+                    g.manual_aad(&self.domain, us, version, gross_msat),
+                ))
+            }
+            (None, None, None) => None,
+            _ => return Err(InboxError::Missing),
+        };
+        self.export_proofs(
+            operation,
+            nonce,
+            ciphertext,
+            retained.then_some(gross_msat),
+            manual,
+        )
+        .await
     }
 
     async fn export_proofs(
@@ -440,10 +503,20 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         nonce: Vec<u8>,
         ciphertext: Vec<u8>,
         gross_msat: Option<i64>,
+        manual_guest: Option<(i64, Vec<u8>)>,
     ) -> Result<serde_json::Value, InboxError> {
         let input: PublicationInput = self
             .key
-            .open(b"cas-publication-input-v1", operation, ciphertext, nonce)
+            .open(
+                manual_guest
+                    .as_ref()
+                    .map_or(crate::publication::PUBLICATION_INPUT_AAD, |(_, aad)| {
+                        aad.as_slice()
+                    }),
+                operation,
+                ciphertext,
+                nonce,
+            )
             .map_err(|_| InboxError::Unavailable)?;
         let PublicationInput::Delivery { mint, proofs, .. } = input else {
             return Err(InboxError::Unavailable);
@@ -456,6 +529,16 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         let states = checked_proofs(&self.proof_status, &origin, &proofs)
             .await
             .map_err(|_| InboxError::Unavailable)?;
+        if let Some((msat, _)) = manual_guest {
+            if states.iter().any(|s| *s != SpendState::Unspent) {
+                return Err(InboxError::NoProofs);
+            }
+            retained_terms(
+                msat,
+                &proofs.iter().map(|p| p.amount).collect::<Vec<_>>(),
+                &states,
+            )?;
+        }
         let gross = gross_msat
             .map(|msat| {
                 retained_terms(
@@ -492,7 +575,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     ) -> Result<serde_json::Value, InboxError> {
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM personal_publication_input i JOIN owner_payment_inbox p ON p.operation = i.operation
-             WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.paid AND i.kind = 'private_delivery')",
+             WHERE p.operation = $1 AND p.domain = $2 AND p.owner = $3 AND p.guest_since IS NULL AND p.paid AND i.kind = 'private_delivery')",
         ).bind(operation).bind(&self.domain).bind(owner.as_slice())
           .fetch_one(&self.db).await.map_err(|_| InboxError::Unavailable)?;
         if !allowed {
@@ -520,7 +603,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         let (nonce, ciphertext): (Vec<u8>, Vec<u8>) = sqlx::query_as(
             "SELECT i.nonce, i.ciphertext FROM personal_publication_input i
              JOIN owner_payment_inbox p ON p.operation = i.operation WHERE p.operation=$1
-             AND p.domain=$2 AND p.owner=$3 AND p.paid AND i.kind='private_delivery'",
+             AND p.domain=$2 AND p.owner=$3 AND p.guest_since IS NULL AND p.paid AND i.kind='private_delivery'",
         )
         .bind(target.operation)
         .bind(&self.domain)
