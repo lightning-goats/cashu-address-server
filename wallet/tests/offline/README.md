@@ -46,6 +46,159 @@ background availability. These tests do not exercise the CAS deployment,
 a public Lightning invoice, or a release artifact. They cannot authorize
 an internal melt or a change to fees.
 
+## Private MCP and ordinary Send
+
+See the [operator and agent instructions](../../agent/README.md). This
+separate mode uses the shipped wallet modules. It requires explicit zero
+rates for sender and recipient, with no Lightning fallback. It makes no
+change to the default pilot build or public MCP. Use the patched source in
+[the issuer recipe](https://github.com/lightning-goats/lightning-goats/blob/43b57eb612cdad644feec2e4ab82ad3a3b98a4ad/deploy/breez-reserve/tests/zero-fee.md)
+at that commit, including the accounting fix. Do not mix the older protocol
+harness dependency directory with these issuer tests.
+
+From a clean checkout at the exact branch commit, use a disposable workspace,
+cached npm packages and Node 24 with Web Crypto. Install the matching
+Playwright Chromium headless shell before disconnecting, or pass an isolated
+`CAS_CHROMIUM` executable. Prepare `PYTHON` as the absolute path to the test
+virtualenv interpreter without resolving its final symlink. Use a non-root
+namespace with only loopback enabled, a private temporary home, PostgreSQL
+16 or 18, GNU tar, git, OpenSSL and a new `OUT` directory name. No other
+interfaces, service credentials, user profile, environment files or real
+backups should be available. `CAS_BIN` is the verified, schema-31-capable
+guest recovery executable under [#104](https://github.com/lightning-goats/cashu-address-server/pull/104).
+Use `PG_BIN` for the PostgreSQL bin directory.
+
+```sh
+export PYTHONPATH="$PATCHED:$ISSUER_TESTS"
+for dir in wallet wallet/agent wallet/tests/offline; do
+  npm --prefix "$dir" ci --offline --ignore-scripts --no-audit --no-fund
+done
+npm --prefix wallet test
+npm --prefix wallet/agent test
+node wallet/tests/offline/direct.mjs "$PYTHON"
+bash wallet/tests/offline/mcp.sh "$PYTHON"
+bash wallet/agent/candidate.sh "$OUT"
+(cd "$OUT" && sha256sum --check --strict *.sha256)
+name="cas-internal-wallet-$(git rev-parse HEAD | cut -c1-12)"
+tar -C "$OUT" -xzf "$OUT/$name.tar.gz"
+export CAS_MCP_BUNDLE="$OUT/$name"
+(cd "$CAS_MCP_BUNDLE" && sha256sum --check --strict SHA256SUMS)
+npm --prefix "$CAS_MCP_BUNDLE/wallet/agent" ci --offline --ignore-scripts --no-audit --no-fund
+npm --prefix wallet/agent test
+bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+```
+
+To exercise an independent reader, set `CAS_MCP_PYTHON` to an interpreter
+with `mcp==1.26.0` and `httpx==0.28.1` before the final command. Set
+`CAS_MCP_PYTHONPATH` only if these libraries require a separate import
+directory. Without this option the TypeScript SDK still tests the complete
+return. Compare archive hashes from two independent clean builds and with
+the pinned handoff before extraction. A checksum alone gives no signing
+authority. Never trust a manifest supplied by an untrusted archive.
+
+The protocol test uses the official TypeScript SDK, TLS and WSS over
+loopback, the encrypted vault on a temporary IndexedDB implementation
+and a disconnected mint. It simulates delivery loss and forces
+same-operation recovery.
+
+The SDK starts without a token. Its first POST receives a 401 challenge.
+The TypeScript and optional independent Python readers use their own
+[OAuth clients](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+to discover protected-resource and authorization metadata. A separate
+test-only HTTPS issuer simulates pre-registration and user consent. Both
+clients must present the exact resource, callback, state and S256 proof
+for an authorization code. The issuer accepts no reusable client secret.
+Only the read scope is requested initially, even if the resource advertises
+return capabilities. The reader verifies the credited receipt before a
+separate TypeScript authorization requests the two additional scopes.
+That consent alone leaves the wallet allowance at zero. An independent
+approval inside the encrypted wallet is still required. No token or
+pairing file is printed. Keep the real authorization server independent
+of this disposable test double.
+
+The browser run uses separate desktop and mobile-sized Chromium profiles,
+the packaged web
+service over a local socket, actual database grants, signed route enrollment,
+opt-in, revoked consent, automatic claims, local pairing and the private
+resource from the staged bundle. The local proxy substitutes the expected
+Host only on the isolated SDK leg. Chromium maps the fixed WSS test name
+to loopback. The test allows local network access in those disposable
+profiles only. Wallet, CAS and mint HTTPS fetches are intercepted. Service
+workers are blocked. HTTP ingress, the signer, OAuth provider, reserve and
+receipt relay are fixtures. This does not attest a live client, mobile device,
+current production code, background operation, CAS inbox delivery or physical
+recovery. Keep the browser logs aggregate-only.
+
+Expected results are two reviewed address bindings, two explicit consents,
+no profile writes and no invoices. An incompatible runtime, foreign pairing
+file and withdrawn consent fail before spending. Balances go 1/0 → 0/1 → 1/0,
+with two unique encrypted gifts and four swaps. Both profiles retain one
+debit and one credit on reopen. Expect no reservations, zero fees, unchanged
+backing and zero additional reserve calls. Check external pricing and the
+invoice guard separately with the issuer and protocol controls below.
+
+### Separate offline delivery run
+
+Use a fresh fixture for the ordinary Send fault tests. The executable
+wallet and private service from [the staged candidate](https://github.com/lightning-goats/cashu-address-server/commit/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2)
+can also be tested unchanged. Verify that package against the
+[pinned inventory](https://github.com/lightning-goats/cashu-address-server/pull/103#issuecomment-8291730162)
+before setting `CAS_MCP_BUNDLE`. The same test works with the
+[Goats #223](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c)
+patches on the pinned Nutshell source. Use the corresponding tests and
+collector files from that same commit.
+
+```sh
+CAS_TEST_DELIVERY=yes bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+```
+
+The sender starts with 122 backed test sats. For each of 1, 21 and 100
+sats run ordinary Send and the reverse transfer with the recipient locked.
+Drop the result of the committed sender swap. Reopen the wallet and ledger,
+check the pending send and retry delivery. Require identical encrypted
+publication bytes. Reconnect the recipient, replay the relay history twice,
+lose its committed swap result and reopen both wallet and issuer. Check
+matching receipt references, exact debit and credit, zero fee and no pending
+reservation on both sides after each leg. Expect six unique gifts, 12 swaps,
+12 restores of the original outputs, unchanged backing, zero invoice rows,
+zero profile changes and no external dispatch. This mode never pairs an MCP
+client. The separate agent return remains capped at one sat.
+
+After the measured round trip the browser harness runs a separate equal-value
+control. It adds another 1 sat credit, finds the **older** receipt from the
+original sender's private reference, expires a new review, checks that both
+interfaces withdraw the allowance, then manually returns the extra sat.
+Expect four additional swaps in that control only. No payment references,
+proofs or wallet identifiers belong in evidence logs.
+
+### Recover both backups against the same issuer
+
+Use the [paired rehearsal driver](https://github.com/lightning-goats/cashu-address-server/pull/106)
+with `--coupled` in a loopback-only test environment. Build the wallet from
+the earlier pinned archive revision above. Use this checkout solely as
+the test driver. The harness supplies the mint over an inherited socket
+and requires both SDKs. No application setting selects the control socket.
+
+This run uses **one existing test sat** from the recovered guest receipt.
+Its browser profiles use two fresh synthetic enrollments and a separate
+temporary CAS database. Keep the OAuth and relay fixtures running. Lose
+the mint reply after commitment of the authorized return. Close the two
+profiles, stop the browser CAS web process, verify a base backup plus WAL,
+stop its source database and start the same web binary against a verified
+copy. Compare the exact owners, addresses, encrypted routes and opt-ins.
+Recover the issuer and load six fresh profiles from encrypted downloads.
+
+| Pair of backups | Required result |
+| --- | --- |
+| Before each respective spend | Remove one spent input from each. No inherited connection or unused allowance. |
+| Return reserved | Authenticate both addresses. Restore the one original output, review pending state and manually replay the identical gift twice. Count one collection. A fresh connection may inspect the original status with zero allowance. |
+| After collection and disconnection | Reopen the advanced issuer. Check restored proofs, 1/0 spendable, no reservations, one debit and one credit per wallet with matching receipt references. |
+
+Expect exactly four swaps, one output restore and two unique gifts. No
+additional issuance, fees, outgoing reserve payments or automatic retries.
+This is a financial and browser recovery test with disposable local signers.
+It does not establish recoverability of live owners or real reserve history.
+
 ## NIP-47 and external pricing control
 
 The protocol harness is an isolated experiment, outside the app build.

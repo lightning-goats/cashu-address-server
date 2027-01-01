@@ -1,0 +1,17 @@
+{
+  "name": "cas-private-wallet-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node protocol.test.mjs && node test-service.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "jose": "6.3.1",
+    "ws": "8.23.4"
+  }
+}

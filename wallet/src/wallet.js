@@ -3,6 +3,7 @@ import {Amount, JSONInt, getDecodedToken, hasValidDleq, Mint, OutputData, Paymen
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {nprofileEncode} from "nostr-tools/nip19";
 import {decode, encode, requireReconciled, withWalletWriter} from "./vault.js";
+import {requireFreeSwap, classifyInternal} from "./internal-policy.js";
 
 const encoder = new TextEncoder();
 const hex = data => Array.from(data, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -51,6 +52,27 @@ export async function openMint(origin) {
     return wallet;
 }
 
+export async function internalBalance(state,config) {
+    const wallet = await openMint(config.mint);
+    const {pending} = state;
+    const held = pending?.kind === "melt" ? pending.payload.inputs : pending?.kind === "send" ? pending.inputs : [];
+    const reserved = new Set(held.map(p => p.secret));
+    const free = state.proofs.filter(p => !reserved.has(p.secret));
+    if (state.restoreCheck || reserved.size !== held.length || free.length + reserved.size !== state.proofs.length ||
+        new Set(state.proofs.map(p => p.secret)).size !== state.proofs.length) {
+        throw new Error("Reconcile wallet inputs before reporting a balance.");
+    }
+    if (free.length) {
+        const states = await wallet.checkProofsStates(free);
+        if (!all(states, "UNSPENT", free.length)) throw new Error("Unverified balance.");
+    }
+    const {eligible, output} = await classifyInternal(wallet,free);
+    const spendable_sat = sum(eligible);
+    return {spendable_sat, reserved_sat:sum(held), other_sat:sum(free)-spendable_sat,
+        pending_incoming_sat:pending && !pending.kind ? pending.amount : 0,
+        pending_operation:Boolean(pending), zero_rate_ready:Boolean(output), unit:"sat"};
+}
+
 export function reconcileRestored(session, config) {
     return withWalletWriter(async () => {
         const {box, state} = await session.read();
@@ -85,7 +107,11 @@ export function receiveRequest(state, config) {
 }
 
 export async function receiveFingerprint(state) {
-    const bytes = Uint8Array.from(publicKey(state.spending).match(/../g), pair => Number.parseInt(pair, 16));
+    return lockFingerprint(publicKey(state.spending));
+}
+
+export async function lockFingerprint(key) {
+    const bytes = Uint8Array.from(key.match(/../g), pair => Number.parseInt(pair, 16));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     return hex(digest.subarray(0, 8));
 }
@@ -129,6 +155,16 @@ function readToken(encoded, keysets, config, spending, requireLocked) {
 async function fingerprints(proofs) {
     return Promise.all(proofs.map(async ({secret}) =>
         hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(secret))))));
+}
+
+// Match the exact original locked set on the two devices without sharing a
+// proof, local operation ID, owner, relay identifier or free-form message.
+// Encode a canonical unordered set so that replay and restore agree.
+export async function directReference(mint,proofs) {
+    const ids = await fingerprints(proofs);
+    const value = JSON.stringify(["cas-direct-receipt-v1",mint,ids.sort()]);
+    const digest = await crypto.subtle.digest("SHA-256",encoder.encode(value));
+    return hex(new Uint8Array(digest,0,16));
 }
 
 function freeze(preview, ids) {
@@ -184,6 +220,8 @@ async function commitOutputs(session, box, state, wallet, proofs) {
     const entry = {
         direction: "received", type: state.pending.receipt ? "lightning" : "cashu",
         at: Date.now(), amount: state.pending.amount, fee: state.pending.fees,
+        ...(state.pending.direct && {direct:true, operation:state.pending.operation,
+            reference:await directReference(box.mint,state.pending.inputs)}),
     };
     const next = {...state, pending: null, activity: [...(state.activity ?? []), entry],
         proofs: [...state.proofs, ...proofs.map(stored)], imported: [...state.imported, ...state.pending.ids]};
@@ -213,7 +251,14 @@ export function importToken(session, config, encoded, receipt = false, automatic
         const preview = await wallet.prepareSwapToReceive(token, {requireDleq: true});
         if (locked) preview.inputs = wallet.signP2PKProofs(preview.inputs, state.spending, preview.keepOutputs);
         automaticSignal?.throwIfAborted();
-        const pending = {...freeze(preview, ids), receipt, ...(automaticSignal && {automatic: true})};
+        const direct = Boolean(automaticSignal && requireLocked && !receipt);
+        const pending = {...freeze(preview, ids), receipt, ...(automaticSignal && {automatic: true}),
+            ...(direct && {direct:true, operation:crypto.randomUUID()})};
+        if (config.internalOnly && direct) {
+            pending.internalOnly = true;
+            await requireFreeSwap(wallet,pending);
+            automaticSignal.throwIfAborted();
+        }
         const next = {...state, pending};
         const saved = await session.commit(box, next);
         return submitPending(session, saved, next, wallet);
@@ -244,6 +289,9 @@ export function recoverPending(session, config, automaticSignal) {
         const response = await wallet.mint.restore({outputs: plan.keepOutputs.map(output => output.blindedMessage)});
         if (response.outputs.length !== response.signatures.length) return {kind: "pending"};
         if (response.outputs.length === 0 && all(inputs, "UNSPENT", plan.inputs.length)) {
+            if (state.pending.internalOnly || (config.internalOnly && state.pending.direct)) {
+                await requireFreeSwap(wallet,state.pending);
+            }
             automaticSignal?.throwIfAborted();
             return submitPending(session, box, state, wallet);
         }

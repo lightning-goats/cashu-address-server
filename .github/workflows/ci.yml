@@ -96,6 +96,11 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
           WALLET_RUNTIME_CONFIG=yes npm run build
+      - name: Check private MCP permissions and read-only launch defaults
+        working-directory: wallet/agent
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
       - name: Install fixture host tools
         run: |
           if ! command -v nginx >/dev/null || [[ ! -x /usr/lib/postgresql/16/bin/initdb ]]; then

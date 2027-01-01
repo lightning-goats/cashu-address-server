@@ -110,9 +110,11 @@ export function casClient({cas, owner}) {
         openAutomaticInbox,
         settings: () => signed("settings", {}),
         preview: request => post(cas + "/api/v1/account/preview", JSON.stringify({wallet_request: request})),
-        register: request => signed("register", {
+        register: (request, expected) => signed("register", {
             wallet_request: request, expected_version: 0, disclose_direct_request: false,
-            profile: {visible: false, publish_nip05: false, display_name: "", about: "", website: ""},
+            ...(expected ? {expected_address:expected} : {
+                profile: {visible: false, publish_nip05: false, display_name: "", about: "", website: ""},
+            }),
         }),
         directCashu: (alias, route_version, enabled) => signed("directCashu", {alias, route_version, enabled}),
         list: before => signed("list", before ? {before} : {}),

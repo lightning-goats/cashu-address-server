@@ -52,6 +52,7 @@ function quoteMatches(quote, wanted) {
 }
 
 export async function reviewSpend(session, config, invoice) {
+    if (config.internalOnly) throw new SpendError("This wallet permits only zero-fee internal address payments.");
     const {box, state} = await session.read();
     requireReconciled(state);
     if (state.pending) throw new SpendError("Resolve the pending wallet operation first.");
@@ -85,6 +86,7 @@ export async function reviewSpend(session, config, invoice) {
 
 export function confirmSpend(session, config, review) {
     return withWalletWriter(async () => {
+        if (config.internalOnly) throw new SpendError("This wallet permits only zero-fee internal address payments.");
         const {box, state} = await session.read();
         requireReconciled(state);
         if (state.pending || box.id !== review.vaultId || box.revision !== review.revision) {
@@ -136,7 +138,7 @@ export function recoverSpend(session, config, retry = false) {
         try {
             const wallet = await openMint(config.mint);
             const status = storedQuote(await wallet.mint.checkMeltQuoteBolt11(state.pending.quote.quote));
-            return await reconcile(session, box, state, wallet, status, retry);
+            return await reconcile(session, box, state, wallet, status, retry && !config.internalOnly);
         } catch {
             return {kind:"pending"};
         }

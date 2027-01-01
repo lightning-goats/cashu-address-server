@@ -7,12 +7,14 @@ import {casClient, CasError} from "./cas.js";
 import {drawQr, readQr, scanCamera} from "./qr.js";
 import {lightningAddressQr, paymentInput} from "./payment-input.js";
 import {createVault, restoreVault, unlockVault, walletExists} from "./vault.js";
-import {balance, importToken, newWallet, receiveFingerprint, receiveRequest, reconcileRestored, recoverPending} from "./wallet.js";
+import {balance, importToken, internalBalance, newWallet, receiveFingerprint, receiveRequest, reconcileRestored, recoverPending} from "./wallet.js";
 import {confirmSpend, recoverSpend, releaseExpiredSpend, reviewSpend, SpendError} from "./spend.js";
 import {confirmCashuSend, readCashuHandoff, recoverCashuSend, reviewCashuSend} from "./cashu-send.js";
 import {resolveLightningAddress} from "./lightning-address.js";
 import {findDirectRecipient, parseDirectRequest, sameDirectRecipient} from "./direct-cashu.js";
 import {deliverDirectCashu} from "./direct-delivery.js";
+import {agentPanel} from "./agent-panel.js";
+import {walletBinding} from "./agent-wallet.js";
 
 const node = id => document.getElementById(id);
 const controls = [...document.querySelectorAll("button, select, #spend-quiescent")];
@@ -81,7 +83,7 @@ async function loadRuntimeConfig(base) {
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/json") {
         throw new Error();
     }
-    const {owner, relay, multipleAccounts, deliverySigner, directCashu, automaticInbox} = await response.json();
+    const {owner, relay, multipleAccounts, deliverySigner, directCashu, automaticInbox, internalOnly, privateAgent} = await response.json();
     if (typeof owner !== "string" || !/^[a-f0-9]{64}$/.test(owner) || typeof relay !== "string") {
         throw new Error();
     }
@@ -89,6 +91,10 @@ async function loadRuntimeConfig(base) {
     if (url.protocol !== "wss:" || !url.hostname || url.username || url.password || url.hash || url.search || url.port) {
         throw new Error();
     }
+    if (base.internalOnly && (internalOnly !== true || directCashu !== true || url.href !== base.deliveryRelay)) throw new Error();
+    if (!base.internalOnly && internalOnly === true) throw new Error();
+    if (Boolean(base.agentBridge) !== (privateAgent === true) ||
+        (base.agentBridge && (!base.multipleAccounts || multipleAccounts !== true))) throw new Error();
     return {...base, owner, relay: url.href,
         multipleAccounts: base.multipleAccounts && multipleAccounts === true,
         directCashu: base.directCashu && directCashu === true && url.href === base.deliveryRelay,
@@ -109,6 +115,16 @@ let cas = config.casReceive ? casClient(config) : undefined;
 node("wallet-account").hidden = false;
 node("select-owner").hidden = !baseConfig.multipleAccounts;
 if (baseConfig.directCashu) node("review-address").textContent = "Review payment";
+if (baseConfig.internalOnly) node("review-address").textContent = "Review zero-fee Direct Cashu";
+node("internal-note").hidden = !baseConfig.internalOnly;
+if (baseConfig.internalOnly) {
+    node("invoice-options").hidden = true;
+    node("balance-label").textContent = "Available for zero-fee payments";
+    node("cashu-send-title").textContent = "Saved Cashu transfers";
+}
+const agent = baseConfig.agentBridge && agentPanel({node,action,notice,render,
+    context:() => ({session,config})});
+window.addEventListener("pagehide", () => agent?.close());
 
 function showAutomaticReceipt(active, result) {
     if (session !== active) return;
@@ -177,15 +193,39 @@ async function authorizeOwner() {
         !verifyEvent(event)) throw new Error("The owner signature did not match this wallet.");
 }
 
+let displayRevision = 0;
+async function showInternalBalance(active,box,state,revision) {
+    const label = node("internal-balance");
+    try {
+        const result = await internalBalance(state,config);
+        const current = await active.read();
+        if (revision !== displayRevision || session !== active || current.box.revision !== box.revision) return;
+        node("balance").textContent = String(result.spendable_sat);
+        label.hidden = result.zero_rate_ready && !result.other_sat;
+        label.textContent = (result.zero_rate_ready ? "" : "No verified zero-rate output keyset. ") +
+            result.other_sat + " other sats excluded. No automatic conversion.";
+    } catch {
+        if (revision === displayRevision && session === active) {
+            label.hidden = false;
+            label.textContent = "Balance unavailable. Check the mint and reopen the wallet.";
+        }
+    }
+}
+
 async function render() {
+    const revision = ++displayRevision;
     node("active-owner").textContent = config.owner
         ? npubEncode(config.owner) : "Choose an account in your browser signer.";
     if (!session) {
+        agent?.close();
         closeScanner();
         clearScannedRecipient();
         node("account-host").append(node("wallet-account"));
         node("recent-list").replaceChildren();
         node("pending-balance").hidden = true;
+        node("internal-balance").hidden = true;
+        node("internal-balance").textContent = "";
+        node("balance").textContent = "0";
         node("access").hidden = true;
         node("wallet").hidden = true;
         const exists = config.owner ? await walletExists(config) : false;
@@ -211,12 +251,22 @@ async function render() {
         return;
     }
     const {box, state} = await session.read();
+    const binding = agent && await walletBinding(box);
+    if (revision !== displayRevision) return;
+    agent?.show(state,binding,box);
     const melt = state.pending?.kind === "melt";
     const send = state.pending?.kind === "send";
     const inputs = melt ? state.pending.payload.inputs : send ? state.pending.inputs : [];
     const reserved = sum(inputs);
     const blocked = Boolean(state.pending || state.restoreCheck);
-    node("balance").textContent = state.restoreCheck ? "0" : (balance(state) - reserved).toString();
+    if (config.internalOnly && !state.restoreCheck) {
+        node("balance").textContent = "…";
+        node("internal-balance").hidden = true;
+        void showInternalBalance(session,box,state,revision);
+    } else {
+        node("internal-balance").hidden = true;
+        node("balance").textContent = state.restoreCheck ? "0" : (balance(state) - reserved).toString();
+    }
     const pendingBalance = node("pending-balance");
     pendingBalance.hidden = !state.pending;
     if (state.pending) {
@@ -236,7 +286,7 @@ async function render() {
     spendRelease = melt ? {vaultId:box.id, revision:box.revision, quote:state.pending.quote.quote} : undefined;
     node("restore-proof-check").hidden = !state.restoreCheck;
     node("check-restored-proofs").hidden = Boolean(state.pending);
-    node("cashu-send-form").hidden = blocked;
+    node("cashu-send-form").hidden = blocked || config.internalOnly;
     node("send-pending").hidden = !send;
     node("send-retry").hidden = true;
     if (blocked) {
@@ -277,12 +327,22 @@ function renderActivity(entries) {
         const label = document.createElement("strong");
         label.textContent = `${entry.direction === "sent" ? "Sent" : "Received"} ${entry.amount} sats`;
         const detail = document.createElement("span");
-        detail.textContent = `${entry.type === "lightning" ? "Lightning" : "Cashu"} · ${entry.fee} sats fee`;
+        const method = entry.direct ? "Direct Cashu" : entry.type === "lightning" ? "Lightning" : "Cashu";
+        detail.textContent = `${method} · ${entry.fee} sats fee`;
         const time = document.createElement("time");
         const date = new Date(entry.at);
         time.dateTime = date.toISOString();
         time.textContent = date.toLocaleString();
         row.append(label, detail, time);
+        if (entry.direct && /^[a-f0-9]{32}$/.test(entry.reference)) {
+            const reference = document.createElement("code");
+            reference.textContent = entry.reference;
+            const info = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = "Private receipt reference";
+            info.append(summary,reference);
+            row.append(info);
+        }
         return row;
     };
     const rows = entries.slice(-activityLimit).reverse().map(rowFor);
@@ -405,7 +465,7 @@ node("show-lightning-qr").onclick = () => action(async () => {
 
 function validAddress(value) {
     const domain = new URL(config.cas).hostname;
-    return typeof value === "string" && value.endsWith("@" + domain) && /^[a-z0-9-]{1,63}$/.test(value.split("@")[0]) && value.split("@").length === 2;
+    return typeof value === "string" && value.endsWith("@" + domain) && /^[a-z0-9_-]{1,63}$/.test(value.split("@")[0]) && value.split("@").length === 2;
 }
 
 node("load-address").onclick = () => action(async () => {
@@ -425,21 +485,23 @@ node("load-address").onclick = () => action(async () => {
     if (fingerprint !== await receiveFingerprint(state)) {
         throw new PublicError("The wallet fingerprint did not match the address service preview.");
     }
-    enrollmentRequest = request;
-    node("address-status").textContent = "This account has no Lightning address yet.";
+    const expected = config.internalOnly ? settings.proposed_address : undefined;
+    if (config.internalOnly && !validAddress(expected)) throw new PublicError("No verified invitation for this wallet.");
+    enrollmentRequest = {request,expected};
+    node("address-status").textContent = expected ? "Review " + expected : "This account has no Lightning address yet.";
     node("wallet-fingerprint").textContent = fingerprint;
     node("address-review").hidden = false;
 });
 
 node("save-address").onclick = () => action(async () => {
-    const request = enrollmentRequest;
+    const {request,expected} = enrollmentRequest ?? {};
     enrollmentRequest = undefined;
     node("address-review").hidden = true;
     if (!request || request !== receiveRequest((await session.read()).state, config)) {
         throw new PublicError("Load your address again to review the active receiving wallet.");
     }
-    const saved = await cas.register(request);
-    if (saved.route_version !== 1 || !validAddress(saved.address)) {
+    const saved = await cas.register(request,expected);
+    if (saved.route_version !== 1 || !validAddress(saved.address) || (expected && saved.address !== expected)) {
         throw new PublicError("The address was not confirmed. Load your address before trying again.");
     }
     showAddress(saved.address, saved.route_version);
@@ -749,6 +811,7 @@ function clearScannedRecipient() {
 }
 
 async function prepareDirectTransfer(recipient, amount, scanned = false) {
+    if (config.internalOnly && scanned) throw new SpendError("Enter the verified internal address.");
     const {mint, ...direct} = recipient;
     if (mint && mint !== config.mint) throw new SpendError("The recipient uses a different mint.");
     const swap = await reviewCashuSend(session, config, amount, direct);
@@ -784,6 +847,7 @@ node("address-form").onsubmit = event => {
                 return;
             }
         }
+        if (config.internalOnly) throw new SpendError("This confirmed internal route is unavailable. Nothing was sent.");
         const payee = await resolveLightningAddress(input, amount, config.addressOrigins);
         spendReview = {...await reviewSpend(session, config, payee.invoice),
             address:payee.address, description:payee.description};
@@ -887,7 +951,7 @@ node("confirm-direct").onclick = () => action(async () => {
     directReview = undefined;
     showDirectReview();
     showSpendReview();
-    if (!scanned && !sameDirectRecipient(recipient, await findDirectRecipient(recipient.address, config))) {
+    if (!config.internalOnly && !scanned && !sameDirectRecipient(recipient, await findDirectRecipient(recipient.address, config))) {
         throw new SpendError("This address changed its receiving details. Review a new transfer.");
     }
     const result = await confirmCashuSend(session, config, swap);

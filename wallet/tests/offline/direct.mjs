@@ -1,4 +1,4 @@
-// Run in a clean Node process. Never connect a browser, live mint or real relay.
+// Run in a clean Node process. Never connect a live mint or real relay.
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import {IDBFactory} from "fake-indexeddb";
@@ -13,9 +13,10 @@ import {failure, fixture} from "./fixture.mjs";
 import {choose,recheck} from "./route.mjs";
 
 const mint = "https://mint.invalid", cas = "https://wallet.example.org", relay = "wss://relay.invalid/";
+const localFetch = globalThis.fetch;
 const {rpc, close} = fixture(process.argv[2]);
 const snapshot = () => rpc({op:"snapshot"});
-let stage = "start", loseSwap = false, directory, relayMode;
+let stage = "start", loseSwap = false, directory, relayMode, rateFault, duringSwap;
 const gifts = new Map(), attempts = [];
 
 globalThis.fetch = async (url, {method, body}) => {
@@ -27,6 +28,17 @@ globalThis.fetch = async (url, {method, body}) => {
     }
     assert.equal(url.origin, mint);
     const reply = await rpc({op:"http", method, path:url.pathname, body:body && JSON.parse(body)});
+    if (duringSwap && url.pathname === "/v1/swap") {
+        const check = duringSwap;
+        duringSwap = undefined;
+        await check();
+    }
+    if (rateFault && url.pathname === "/v1/keysets") {
+        for (const k of reply.keysets) {
+            if (rateFault === "missing") delete k.input_fee_ppk;
+            else k.input_fee_ppk = 100;
+        }
+    }
     if (loseSwap && url.pathname === "/v1/swap") {
         loseSwap = false;
         throw new Error("test lost committed swap reply");
@@ -73,7 +85,7 @@ globalThis.WebSocket = class extends EventTarget {
 };
 
 async function account(name, proofs = []) {
-    const config = {owner:getPublicKey(generateSecretKey()), multipleAccounts:true, directCashu:true,
+    const config = {owner:getPublicKey(generateSecretKey()), multipleAccounts:true, directCashu:true, internalOnly:true,
         deliveryRelay:relay, relay, mint, cas};
     const password = crypto.randomUUID();
     const session = await createVault(config, password, {...newWallet(),proofs});
@@ -140,6 +152,7 @@ async function leg(sender, receiver, sats) {
     assert.equal(review.recipientFee,0);
     directory.direct_request = receiveRequest(newWallet(),receiver.config);
     assert(!sameDirectRecipient(recipient,await lookup()));
+    await assert.rejects(confirmCashuSend(sender.session, sender.config, review), /internal route changed/);
     await assert.rejects(recheck(sender.session,sender.config,intent,chosen),/Review required/);
     assert.equal((await sender.session.read()).box.revision, backup.revision);
     assert.deepEqual(await snapshot(),before);
@@ -207,13 +220,14 @@ async function leg(sender, receiver, sats) {
         assert.equal(pending,null);
         assert.equal(activity.length,(original.activity?.length ?? 0)+1);
         const entry = activity.at(-1);
+        assert(entry.direct && entry.operation);
         assert.deepEqual([entry.type,entry.direction,entry.amount,entry.fee],["cashu",direction,sats,0]);
     }
     stage = "issuer accounting";
     assert.deepEqual(await snapshot(), {...before,swaps:before.swaps+2,restores:before.restores+2});
 }
 
-try {
+async function ordinary() {
     for (const sats of [1,21,100]) {
         stage = "synthetic funding";
         const alice = await account("alice",await rpc({op:"fund",sats}));
@@ -226,6 +240,21 @@ try {
     assert.deepEqual([end.outstanding,end.fees,end.backing,end.swaps,end.restores],[122,0,122,12,12]);
     assert.equal(end.calls.created,3);
     console.log("PASS 122 backed, 0 fees, 12 committed swaps, 12 restores, 6 unique gifts");
+}
+
+try {
+    if (process.argv[3] === "--mcp") {
+        const {trial} = await import("../../agent/test-channel.mjs");
+        await trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,
+            configure(opts) {
+                if ("directory" in opts) directory = opts.directory;
+                if ("loseSwap" in opts) loseSwap = opts.loseSwap;
+                if ("relayMode" in opts) relayMode = opts.relayMode;
+                if ("rateFault" in opts) rateFault = opts.rateFault;
+                if ("duringSwap" in opts) duringSwap = opts.duringSwap;
+                if ("stage" in opts) stage = opts.stage;
+            }});
+    } else await ordinary();
 } catch (e) {
     failure(stage,e);
 } finally {
