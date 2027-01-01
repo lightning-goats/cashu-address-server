@@ -196,30 +196,39 @@ def invoice(client, name, event=None):
     return decoded.payment_hash
 
 
-def redeem(mint, proofs, key, wrong):
+def redeem(mint, proofs, key, wrong, rate):
     current = expect(mint.get("/v1/keys"))["keysets"][0]
-    assert current["input_fee_ppk"] == 100
+    assert current["input_fee_ppk"] == rate and rate in (0, 100)
+    denominations = [2, 4, 8] if rate else [1, 2, 4, 8]
 
     def inputs(owner):
         return [{**item, "witness": json.dumps({"signatures": [
             owner.sign_schnorr(hashlib.sha256(item["secret"].encode()).digest()).hex(),
         ]})} for item in proofs]
 
-    outputs, factors = new_outputs(current["id"], [2, 4, 8])
+    outputs, factors = new_outputs(current["id"], denominations)
     data = {"outputs": encode_outputs(outputs)}
     expect(mint.post("/v1/swap", json={**data, "inputs": inputs(wrong)}), 400)
     assert all(wallet_state(mint, item) == "UNSPENT" for item in proofs)
     response = expect(mint.post("/v1/swap", json={**data, "inputs": inputs(key)}))
     credit = [proof(sig, material, current["keys"])
               for sig, material in zip(response["signatures"], factors, strict=True)]
-    assert sum(item["amount"] for item in credit) == 14
+    assert sum(item["amount"] for item in credit) == sum(denominations)
     assert all(wallet_state(mint, item) == "UNSPENT" for item in credit)
     assert all(wallet_state(mint, item) == "SPENT" for item in proofs)
-    outputs, _ = new_outputs(current["id"], [2, 4, 8])
+    outputs, _ = new_outputs(current["id"], denominations)
     expect(mint.post("/v1/swap", json={"inputs": inputs(key), "outputs": encode_outputs(outputs)}), 400)
+    return credit
+
+
+def commitment(proofs):
+    # Retain a comparison value only. Recovery must fetch the original proofs.
+    return hashlib.sha256(json.dumps(proofs, sort_keys=True).encode()).hexdigest()
 
 
 class Rehearsal:
+    rate = 100
+
     def __init__(self, adapter, mint, binary, fallback, directory):
         self.adapter, self.root = adapter, adapter.root
         self.binary, self.fallback, self.directory = binary, fallback, directory
@@ -341,7 +350,7 @@ class Rehearsal:
             self.incumbent, = listing(first, self.owner)
             assert self.incumbent["issued"]
             step("incumbent NUT-07 export")
-            self.incumbent_proofs = export(first, self.owner, self.incumbent["operation"])
+            self.incumbent_digest = commitment(export(first, self.owner, self.incumbent["operation"]))
             step("physical checkpoint before guest binding")
             self.before = backup(self.db, "before")
             step("guest eligibility")
@@ -367,7 +376,7 @@ class Rehearsal:
             step("first guest collection")
             items = listing(next_device, self.guest)
             assert len(items) == 2 and all(p["issued"] and p["paid"] for p in items)
-            self.receipts = {p["operation"]: export(next_device, self.guest, p["operation"]) for p in items}
+            self.receipts = {p["operation"]: commitment(export(next_device, self.guest, p["operation"])) for p in items}
             assert all(op in self.adapter.issued for op in self.receipts)
             self.check_operations(restored=False)
             print("PASS packaged HTTPS enrollment, eligibility, pause, ordinary payment and zap, rotation, three native issuances")
@@ -457,7 +466,7 @@ class Rehearsal:
                         assert not first.get(path).is_success
                     assert not first.post("/api/v1/account/challenge").is_success
                     step("preserve incumbent and isolate owners")
-                    assert export(first, self.owner, self.incumbent["operation"]) == self.incumbent_proofs
+                    assert commitment(export(first, self.owner, self.incumbent["operation"])) == self.incumbent_digest
                     export(first, self.owner, op, 404)
                     export(outsider, self.guest, self.incumbent["operation"], 404)
                     export(outsider, PrivateKey(), op, 401)
@@ -469,18 +478,23 @@ class Rehearsal:
                     status.fault = None
                     step("original guest delivery "+snap.name)
                     assert {p["operation"] for p in listing(second, self.guest)} == set(self.receipts)
-                    for operation, proofs in self.receipts.items():
-                        assert export(second, self.guest, operation) == proofs
+                    recovered_proofs = {}
+                    for operation, digest in self.receipts.items():
+                        proofs = export(second, self.guest, operation)
+                        assert commitment(proofs) == digest
                         assert export(original, self.guest, operation) == proofs
+                        recovered_proofs[operation] = proofs
                     self.check_operations(restored=True)
                     print("PASS",snap.name,"streamed WAL and backup, complete inactive route history, duplicate replay, TLS refusal, fallback, both owner exports")
                     if not bound:
                         step("redeem once under historical lock")
-                        for operation, proofs in self.receipts.items():
-                            redeem(self.adapter.mint, proofs, self.original, self.latest)
+                        self.credits = []
+                        for operation, proofs in recovered_proofs.items():
+                            self.credits.extend(redeem(self.adapter.mint, proofs, self.original, self.latest, self.rate))
                             export(replay, self.guest, operation, 409)
                         self.check_operations(restored=True)
-                        print("PASS 2 original guest receipts redeemed once each, 15 gross to 14 net each at 100 ppk, spent export denied")
+                        net = 14 if self.rate else 15
+                        print(f"PASS 2 original guest receipts redeemed once each, 15 gross to {net} net each at {self.rate} ppk, spent export denied")
 
 
 def main():

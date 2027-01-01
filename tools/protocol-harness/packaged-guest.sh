@@ -3,16 +3,27 @@
 set -euo pipefail
 umask 077
 here=$(cd -- "$(dirname -- "$0")" && pwd)
+test_driver=packaged_guest.py
+goats_commit=43b57eb612cdad644feec2e4ab82ad3a3b98a4ad
+if [[ ${1:-} == --paired ]]; then
+    shift
+    test_driver=paired_guest.py
+    goats_commit=f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c
+fi
 goats=$(realpath -- "${1:?Pinned Lightning Goats checkout}")
 nutshell=$(realpath -- "${2:?Disposable Nutshell checkout with .venv}")
 pg=$(realpath -- "${3:?PostgreSQL bin directory}")
 binary=$(realpath -- "${4:?Verified isolated CAS executable}")
 fallback=$(realpath -- "${5:?Verified compatible web fallback executable}")
 [[ $(id -u) != 0 && $# == 5 && -x "$binary" && -x "$fallback" && -x "$nutshell/.venv/bin/python" ]]
-[[ "$(git -C "$goats" rev-parse HEAD)" == 43b57eb612cdad644feec2e4ab82ad3a3b98a4ad ]]
+[[ "$(git -C "$goats" rev-parse HEAD)" == "$goats_commit" ]]
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 [[ -x "$pg/pg_verifybackup" && -x "$pg/pg_basebackup" ]]
 python3 -IB -c 'import socket; assert [name for _, name in socket.if_nameindex()] == ["lo"]'
+if [[ "$test_driver" == paired_guest.py ]]; then
+    [[ "$(sha256sum < "$binary")" == "11b6710709b639e97cd98d1edb5b0e5e74966abccbc868f54d3aa8428d0018b1  -" ]]
+    [[ "$(sha256sum < "$fallback")" == "aba8174dc41f89753935b535b34844f0a89abf7c6bd7133f52035ae7f576a7d5  -" ]]
+fi
 # A trusted digest/signature from the independent handoff must be checked
 # before extraction. The file inventory is an additional consistency check.
 for exe in "$binary" "$fallback"; do
@@ -38,4 +49,4 @@ cd "$work"
 env -i PATH="$pg:$PATH" LC_ALL=C HOME="$work" PYTHONNOUSERSITE=1 \
     CAS_TEST_GUEST_RECOVERY=1 CAS_TEST_PG_BIN="$pg" \
     PYTHONPATH="$support:$reserve/tests:$reserve/collector" \
-    "$nutshell/.venv/bin/python" -B "$here/packaged_guest.py" "$support" "$binary" "$fallback"
+    "$nutshell/.venv/bin/python" -B "$here/$test_driver" "$support" "$binary" "$fallback"
