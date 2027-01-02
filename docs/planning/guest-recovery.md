@@ -16,8 +16,10 @@ sole financial writer. Keep HOME's journal available and earlier writers fenced.
 
 ## Contract
 
-* Apply `0031_guest_manual_recovery.sql` after the 28 public migrations, then
-  reapply `deploy/native/roles.sql` on a disposable copy. Compare all applied
+* The signed manual recovery pair applies `0031_guest_manual_recovery.sql`
+  after the 28 public migrations. This branch also requires
+  [0032 for optional guest collection](guest-automatic.md). Reapply the
+  matching `deploy/native/roles.sql` on a disposable copy. Compare all applied
   checksums first. Some rehearsal trees used 29 and 30 for different changes.
   Stop on unknown or divergent history. Never renumber it or backfill admission.
 * A fixed incumbent must already be provisioned. The paired configuration adds

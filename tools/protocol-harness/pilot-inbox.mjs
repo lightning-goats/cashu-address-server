@@ -23,11 +23,12 @@ const mint = "https://mint.lightning-goats.com";
 const origin = "https://wallet.lightning-goats.com";
 const relay = "wss://relay.example.com";
 const receipts=Number(process.env.CAS_TEST_INBOX_RECEIPTS);
+const both=process.env.CAS_TEST_INBOX_BOTH==="yes";
 assert([1,54].includes(receipts));
 const automaticSats=receipts*15;
 const deferrals=receipts>1 ? 4 : 0;
 let throttled=false;
-let assets, dropManual=false;
+let assets, dropClaim=false;
 const host = "wallet-agent.example.invalid";
 const click = (page,id) => page.locator("#"+id).click();
 const text = (page,id) => page.locator("#"+id).textContent();
@@ -111,8 +112,8 @@ async function profiles(owners) {
                         "access-control-allow-headers":"content-type"};
                     if (req.method()==="OPTIONS") return route.fulfill({status:204,headers});
                     const data=await rpc({op:"http",method:req.method(),path:u.pathname,body:req.postDataJSON()});
-                    if (index===1 && dropManual && u.pathname==="/v1/swap") {
-                        dropManual=false;
+                    if (index===1 && dropClaim && u.pathname==="/v1/swap") {
+                        dropClaim=false;
                         return route.fulfill({status:502,json:{},headers});
                     }
                     return route.fulfill({json:data,headers});
@@ -194,11 +195,17 @@ async function automaticInbox({pages,open}) {
     await checkHistory(first,receipts);
     assert.equal(count(0,"export",200),receipts);
     console.log("PASS fixed owner signed automatic credits",receipts,"pending deferrals",deferrals,"no duplicate");
-    stage="guest is manual";
+    stage=both?"signed guest session":"guest is manual";
     await open(1);
     await until(async()=>await text(second,"balance")==="0");
-    assert.equal(count(1,"session",401),1);
-    assert(!trace.some(([i,m])=>i===1&&["poll","export"].includes(m)));
+    if (both) {
+        await until(async()=>count(1,"poll",200)>0,50000);
+        assert.equal(count(1,"session",200),1);
+        assert.equal(count(1,"export",200),0);
+    } else {
+        assert.equal(count(1,"session",401),1);
+        assert(!trace.some(([i,m])=>i===1&&["poll","export"].includes(m)));
+    }
     await rpc({op:"check",count:receipts});
 }
 
@@ -320,19 +327,28 @@ async function directTrial({pages,fingers}) {
 
 async function interruptClaim({pages}) {
     const [,second]=pages;
-    stage="guest manual listing";
     await second.evaluate(()=>{location.hash="receive";});
-    await click(second,"load-payments");
-    const claim=second.locator("#address-payments button");
-    await claim.waitFor();
-    assert.equal(await claim.count(),1);
-    stage="guest manual claim";
-    dropManual=true;
-    await claim.click();
+    if (both) {
+        stage="automatic guest claim after revocation";
+        assert.equal(count(1,"export",200),0);
+        dropClaim=true;
+        await rpc({op:"fund-guest"});
+    } else {
+        stage="guest manual listing";
+        await click(second,"load-payments");
+        const claim=second.locator("#address-payments button");
+        await claim.waitFor();
+        assert.equal(await claim.count(),1);
+        stage="guest manual claim";
+        dropClaim=true;
+        await claim.click();
+    }
     // The zero-rate balance refresh finishes asynchronously after the
     // pending label. Require both observations on the same render.
-    await until(async()=>!dropManual&&(await text(second,"pending-balance")).includes("15 sats expected") &&
-        await text(second,"balance")==="0");
+    await until(async()=>!dropClaim&&(await text(second,"pending-balance")).includes("15 sats expected") &&
+        await text(second,"balance")==="0",both?65000:18000);
+    assert.equal(count(1,"export",200),1);
+    if (both) assert(!trace.some(([i,m])=>i===1&&m==="inbox"));
     await rpc({op:"check",count:receipts+5});
     stage="close linked build with pending guest credit";
     for (const page of pages) {
@@ -384,19 +400,24 @@ async function rollback({pages,open},references) {
     for (const [i,page] of pages.entries()) {
         await page.goto(origin+"/new");
         await open(i,fallback);
-        await until(async()=>await text(page,"balance")===String(i?0:automaticSats));
+        // A pending automatic claim is recovered by the wallet on unlock,
+        // even if its browser session has been disabled in the fallback.
+        await until(async()=>await text(page,"balance")===String(i?(both?15:0):automaticSats));
         assert(await page.locator("#agent-panel").evaluate(node=>node.hidden));
         assert.deepEqual(await page.locator("#activity-list code").allTextContents(),references);
     }
-    assert((await text(second,"pending-balance")).includes("15 sats expected"));
-    stage="manual original output restore";
-    await click(second,"recover");
-    await until(async()=>await text(second,"balance")==="15");
+    if (!both) {
+        assert((await text(second,"pending-balance")).includes("15 sats expected"));
+        stage="manual guest output restore";
+        await click(second,"recover");
+        await until(async()=>await text(second,"balance")==="15");
+    }
     await until(async()=>count(0,"export",409)>deferrals);
     assert.equal(count(0,"export",200),receipts);
     assert.equal(count(0,"export",429),deferrals?1:0);
     assert.equal(count(0,"session",200),2);
-    assert.equal(count(1,"session",401),2);
+    assert.equal(count(1,"session",401),both?1:2);
+    assert.equal(count(1,"session",200),both?1:0);
     assert.equal(gifts.size,2);
     console.log("PASS rejected mixed asset pairs, reopened original vaults without link, recovered original pending credit under restricted web fallback");
     await rpc({op:"check",count:receipts+5});
@@ -409,7 +430,8 @@ async function rollback({pages,open},references) {
         assert.equal(await page.locator("#activity-list code").count(),2);
         assert(!await page.isVisible("#pending-balance"));
     }
-    console.log("PASS guest automatic session refused, signed manual guest credit once, fixed zap left unspent");
+    console.log(both?"PASS both automatic inboxes, one interrupted guest claim after revocation, manual-only rollback, fixed zap unspent":
+        "PASS guest automatic session refused, signed manual guest credit once, fixed zap left unspent");
 }
 
 async function run() {

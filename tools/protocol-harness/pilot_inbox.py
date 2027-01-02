@@ -18,9 +18,10 @@ from mint_acceptance import wallet_state
 ORIGIN = "https://lightning-goats.com"
 ISSUER = "https://mint.lightning-goats.com"
 AUTOMATIC = int(os.environ["CAS_TEST_INBOX_RECEIPTS"])
-assert AUTOMATIC in (1, 54)
+BOTH = os.environ["CAS_TEST_INBOX_BOTH"] == "yes"
+assert AUTOMATIC in (1, 54) and (not BOTH or AUTOMATIC == 1)
 RECEIPTS = AUTOMATIC + 2  # Guest ordinary and incumbent zap
-SWAPS = AUTOMATIC + 4 + 1  # Two Direct legs, then the guest manual claim
+SWAPS = AUTOMATIC + 4 + 1  # Two Direct legs, then the guest claim
 FIXED_SATS = 15 * AUTOMATIC
 
 
@@ -52,11 +53,14 @@ def fund(trial, base, services, requests):
                               {"alias": name, "route_version": 1, "enabled": True}, no_content=True)
     assert guest.sql(trial.db, "SELECT count(*) FROM direct_cashu_route") == "2"
     with guest.connect(trial.root, base, 5) as payer:
-        hashes = {guest.invoice(payer, "first", origin=ORIGIN), guest.invoice(payer, "second", origin=ORIGIN),
+        hashes = {guest.invoice(payer, "first", origin=ORIGIN),
                   guest.invoice(payer, "first", guest.zap(trial.owner, trial.signer), origin=ORIGIN)}
-    assert len(hashes) == 3
-    trial.adapter.settlement_requests.put_nowait(3)
-    guest.wait_for(lambda: trial.issued(3), services, "three original test receipts")
+        if not BOTH:
+            hashes.add(guest.invoice(payer, "second", origin=ORIGIN))
+    initial = 2 if BOTH else 3
+    assert len(hashes) == initial
+    trial.adapter.settlement_requests.put_nowait(initial)
+    guest.wait_for(lambda: trial.issued(initial), services, "original test receipts")
     if AUTOMATIC > 1:
         # Build the backlog on the disposable edge socket. These are real
         # claimant and issuer writes, separate from the timed HTTPS reads.
@@ -71,7 +75,7 @@ def fund(trial, base, services, requests):
     trial.pause.touch()
     ids = guest.sql(trial.db, "SELECT operation FROM personal_payment ORDER BY "
                     "zap_event IS NOT NULL, guest_since IS NOT NULL, created_at DESC, operation DESC").splitlines()
-    assert len(ids) == RECEIPTS and set(ids) == set(trial.adapter.issued)
+    assert len(ids) == RECEIPTS - int(BOTH) and set(ids) == set(trial.adapter.issued)
     eligible = guest.sql(trial.db, "SELECT operation FROM owner_payment_inbox "
                          "WHERE automatic_admitted_at IS NOT NULL ORDER BY created_at DESC, operation DESC")
     assert eligible.splitlines() == ids[:AUTOMATIC]
@@ -80,10 +84,29 @@ def fund(trial, base, services, requests):
         if AUTOMATIC > 1:
             with guest.unix_client(trial.root / "edge.sock") as seed:
                 original.extend(guest.export(seed, trial.owner, op, issuer=ISSUER) for op in ids[1:AUTOMATIC])
-        original.append(guest.export(second, trial.guest, ids[-2], issuer=ISSUER))
+        if not BOTH:
+            original.append(guest.export(second, trial.guest, ids[-2], issuer=ISSUER))
         original.append(guest.export(first, trial.owner, ids[-1], issuer=ISSUER))
     assert all(wallet_state(trial.adapter.mint, item) == "UNSPENT" for batch in original for item in batch)
     return original
+
+
+def fund_guest(trial, base, services):
+    # Separate funding after the Direct and revocation checkpoints. The
+    # guest could only use the received 1 sat during the round trip.
+    guest.step("new ordinary guest receipt after revocation")
+    assert trial.issued(2)
+    with guest.connect(trial.root, base, 9) as payer:
+        trial.pause.unlink()
+        try:
+            guest.invoice(payer, "second", origin=ORIGIN)
+        finally:
+            trial.pause.touch()
+        trial.adapter.settlement_requests.put_nowait(1)
+        guest.wait_for(lambda: trial.issued(3), services, "new guest receipt")
+        operation = guest.sql(trial.db, "SELECT operation FROM guest_automatic_inbox")
+        assert operation in trial.adapter.issued
+        return guest.export(payer, trial.guest, operation, issuer=ISSUER)
 
 
 def exercise(trial, base, db, history, stack, status):
@@ -94,10 +117,11 @@ def exercise(trial, base, db, history, stack, status):
     committed = {}
     swaps = restores = 0
     rolled_back = False
+    direct_checked = False
     mint = trial.adapter.mint
 
     def rpc(request):
-        nonlocal swaps, restores, rolled_back
+        nonlocal swaps, restores, rolled_back, direct_checked
         op = request["op"]
         if op == "start":
             return {"owners": [guest.pub(owner) for owner in owners], "signer": guest.pub(trial.signer)}
@@ -113,6 +137,10 @@ def exercise(trial, base, db, history, stack, status):
             guest.step("inbox browsers")
             return True
         assert batches
+        if op == "fund-guest":
+            assert BOTH and direct_checked and swaps == AUTOMATIC + 4 and len(batches) == 2
+            batches.insert(1, fund_guest(trial, base, services))
+            return True
         if op == "sign":
             assert request["index"] in (0, 1)
             return sign(owners[request["index"]], request["event"])
@@ -122,7 +150,11 @@ def exercise(trial, base, db, history, stack, status):
             # lost reply and after recovery. Amounts count inputs consumed.
             assert not pending and status.pending_sets == 0
             consumed = FIXED_SATS + {0: 0, 2: 2, 4: 4, 5: 19}[swaps - AUTOMATIC]
-            paired.reconcile(db, *paired.save_state(trial.adapter), history, spent=consumed, receipts=RECEIPTS)
+            initial = BOTH and swaps < SWAPS
+            assert len(batches) == RECEIPTS - int(initial)
+            paired.reconcile(db, *paired.save_state(trial.adapter), history, spent=consumed, receipts=len(batches))
+            if swaps == AUTOMATIC + 4:
+                direct_checked = True
             for i, batch in enumerate(batches):
                 expected = "SPENT" if i < AUTOMATIC or (i == AUTOMATIC and swaps == SWAPS) else "UNSPENT"
                 assert all(wallet_state(mint, item) == expected for item in batch)
@@ -132,6 +164,9 @@ def exercise(trial, base, db, history, stack, status):
             guest.step("restricted web and no-agent wallet rollback")
             stack.close()
             trial.policy["CAS_DIRECT_CASHU_ENABLED"] = "no"
+            if BOTH:
+                del trial.policy["CAS_GUEST_AUTOMATIC_SINCE_UNIX"]
+                trial.binary = trial.fallback
             stack.enter_context(trial.services(fallback=True))
             assert guest.sql(trial.db, "SELECT count(*) FROM direct_cashu_consent") == "2"
             assert guest.sql(trial.db, "SELECT count(*) FROM address WHERE kind='free'") == "2"
@@ -207,6 +242,8 @@ def main():
             trial.policy.update(CAS_INBOX_AUTOMATIC_ENABLED="yes", CAS_DELIVERY_NEW_SINCE_UNIX=str(int(time.time())-2),
                                 CAS_ORIGIN=ORIGIN, CAS_MINT_URL=ISSUER, CAS_DIRECT_CASHU_ENABLED="yes",
                                 CAS_WALLET_API_ORIGIN="https://wallet.lightning-goats.com")
+            if BOTH:
+                trial.policy["CAS_GUEST_AUTOMATIC_SINCE_UNIX"] = trial.policy["CAS_GUEST_SINCE_UNIX"]
             with guest.disposable_postgres(root, guest.PG, binary.parent), \
                     guest.ingress(root, binary.parent, canonical=True) as base, \
                     guest.local_status(root, trial.adapter.mint, canonical=True) as status:
@@ -217,9 +254,9 @@ def main():
                 with ExitStack() as stack:
                     exercise(trial, base, db, history, stack, status)
             registry, funding = paired.save_state(trial.adapter)
-        guest.step("verify automatic and manual redemptions")
+        guest.step("verify original redemptions")
         paired.reconcile(db, registry, funding, history, spent=FIXED_SATS+19, receipts=RECEIPTS)
-        print(f"PASS original controlled receipts, automatic {FIXED_SATS}, manual 15, zap 15 unspent, "
+        print(f"PASS original receipts, automatic {FIXED_SATS}, guest {'automatic' if BOTH else 'manual'} 15, zap 15 unspent, "
               f"{15*RECEIPTS} backed, {15*RECEIPTS} outstanding, no fee, no outbound payment")
 
 

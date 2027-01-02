@@ -42,6 +42,11 @@ can receive automatically, each can read only their own receipts, and an
 uninvited account cannot register. Repeat the test against the selected
 signed builds and retain a way to drain accepted invoices during rollback.
 
+The [schema 32 guest inbox experiment](planning/guest-automatic.md)
+exercises both owners in isolation with the optional guest permission.
+The existing signed recovery pair remains manual-only for the guest.
+Neither changes the pilot or releases the invitation hold.
+
 [Local monitoring](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7633605800)
 covers the pilot queue and service health. A quiet journal does not establish
 backup freshness or legacy route parity. Check the latest restored pair and

@@ -17,7 +17,10 @@ run_sql fixture postgres -f deploy/native/create-db.sql
 for file in migrations/00{01..28}_*.sql; do
     run_sql cas_migrate cashu_address -f "$file"
 done
-sed '/^GRANT SELECT (guest_since) ON address/d' deploy/native/roles.sql >"$root/roles-28.sql"
+sed -e '/^GRANT SELECT (guest_since) ON address/d' \
+    -e '/^GRANT SELECT ON guest_automatic_inbox TO cas_inbox;$/d' \
+    -e '/^GRANT INSERT ON guest_automatic_permission TO cas_claimant;$/d' \
+    deploy/native/roles.sql >"$root/roles-28.sql"
 echo "e555ef98a477e242a1ee9f7b4b1f3e23c8ff27516cca74c1e0ce5ac24cafecaa  $root/roles-28.sql" | sha256sum --check --status
 run_sql cas_migrate cashu_address -f "$root/roles-28.sql"
 run_sql cas_web cashu_address <<'SQL'

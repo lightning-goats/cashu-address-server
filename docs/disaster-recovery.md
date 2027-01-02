@@ -97,6 +97,18 @@ If recovery does not finish, stop and investigate the target and timeline.
 A logical dump restored into a fresh writable database needs the same
 isolation and data checks but has no paused WAL replay to resume.
 
+For the [optional guest inbox](planning/guest-automatic.md) on schema 32,
+leave guest automatic collection disabled during recovery. Preserve the
+payment, admission, policy, encrypted proof and journal records. Exclude
+the **data only** of `public.guest_automatic_permission` from logical
+exports with `pg_dump --exclude-table-data=public.guest_automatic_permission`.
+The permission table is unlogged. A verified physical restore should also
+have zero rows in it. Check that table and `guest_automatic_inbox` on the
+isolated recovery copy before opening any listener. Stop if either count
+is nonzero. Never backfill permissions or reuse a writable data directory
+as evidence of a clean restore. Confirm signed manual access to the original
+unspent sets before considering any new admission or opt-in.
+
 This creates a writable recovery workspace. Production failover requires
 separate authorization, reconciliation and a controlled return to service.
 Keep the original writers fenced and public access closed throughout.
