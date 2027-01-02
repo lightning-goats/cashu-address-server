@@ -26,6 +26,8 @@ const deliveryTest = process.env.CAS_TEST_DELIVERY === "yes";
 const coupled = process.env.CAS_TEST_COUPLED_FD;
 const pythonReturn = process.env.CAS_TEST_MCP_EDGE==="python";
 const edgeTest = pythonReturn || process.env.CAS_TEST_MCP_EDGE==="yes";
+const principal = process.env.CAS_TEST_PRINCIPAL === "yes";
+if (principal) assert(edgeTest);
 if (edgeTest) assert(bundle && !coupled && !deliveryTest && process.env.CAS_MCP_PYTHON);
 let gateway,writer;
 if (coupled) assert(bundle && !deliveryTest && /^[1-9][0-9]*$/.test(coupled) && Number(coupled)>2);
@@ -42,7 +44,7 @@ const passwords = owners.map(()=>crypto.randomUUID());
 const ids = owners.map(key=>getPublicKey(key));
 const names = ["first","second"];
 const addresses = names.map(n=>n+"@lightning-goats.com");
-const {rpc,close} = coupled ? inheritedMint(Number(coupled)) : fixture(python);
+const {rpc,close} = coupled ? inheritedMint(Number(coupled)) : fixture(python,principal ? "principal" : "direct");
 let stage = "setup", binaryProcess,browser,server,client,oauth;
 const forbidden = [], errors = [], gifts = new Map(), subscriptions = new Map();
 const publications = [];
@@ -380,11 +382,11 @@ async function run() {
         WALLET_AGENT_BRIDGE:"wss://"+authority+"/wallet-link",
     }});
     const funding = [];
-    for (const sats of deliveryTest ? [1,21,100] : [1]) {
+    for (const sats of deliveryTest ? [1,21,100] : principal ? [21] : [1]) {
         funding.push(...await rpc({op:"fund",sats}));
     }
-    const initial = deliveryTest ? 122 : 1;
-    const before = await rpc({op:"snapshot"});
+    const initial = deliveryTest ? 122 : principal ? 0 : 1;
+    let before = await rpc({op:"snapshot"});
     // Only the fixture funds a new, real encrypted vault. The wallet build has
     // no test entry point, balance override or access to fixture controls.
     const bootstrap = (await build({stdin:{contents:
@@ -477,7 +479,7 @@ async function run() {
             await page.goto(walletOrigin+"/seed-fixture");
         }
         stage = "open "+index;
-        feePreview = index === 0;
+        feePreview = index === 0 && !principal;
         await page.goto(walletOrigin+"/#receive");
         await click(page,"select-owner");
         await page.fill("#passphrase",passwords[index]);
@@ -512,6 +514,13 @@ async function run() {
 
     const [first,second] = profiles;
     if (deliveryTest) return deliveryTrial(profiles,before);
+    const context = {first,second,mint,relay,view,click,until,text,rpc,recipient:addresses[1]};
+    if (principal) {
+        stage = "fresh principal beside real positive-rate proofs";
+        const {addPrincipal} = await import("./test-principal.mjs");
+        before = await addPrincipal(context);
+        assert.equal(gifts.size,0);
+    }
     stage = "read-only pairing";
     settings.walletBinding = await text(second,"agent-binding");
     assert.notEqual(settings.walletBinding,await text(first,"agent-binding"));
@@ -587,6 +596,13 @@ async function run() {
     await click(first,"confirm-direct");
     await until(async()=>await text(first,"balance")==="0" && await text(second,"balance")==="1");
     assert.equal((await call("wallet_balance")).spendable_sat,1);
+    if (principal) {
+        stage = "no second spend using old principal";
+        const {checkLegacyOnly} = await import("./test-principal.mjs");
+        await checkLegacyOnly(context);
+        assert.deepEqual(await rpc({op:"snapshot"}),{...before,swaps:before.swaps+2});
+        assert.equal(gifts.size,1);
+    }
     const history = await call("wallet_history");
     assert.equal(history.entries.length,1);
     const credited = await call("wallet_receipt",{operation_id:history.entries[0].operation_id});
@@ -734,9 +750,14 @@ async function run() {
         await page.fill("#passphrase",passwords[index]);
         await click(page,"open");
         await until(async()=>await page.isVisible("#lock") && await text(page,"balance")===String(1-index));
-        assert.equal(await page.locator("#activity-list li").count(),2);
+        const rows = await page.locator("#activity-list li").allTextContents();
+        if (principal && index === 0) {
+            assert.equal(await text(page,"internal-balance"),"21 other sats excluded. No automatic conversion.");
+            assert(rows.pop()?.startsWith("Received 1 satsCashu · 0 sats fee"));
+        }
+        assert.equal(rows.length,2);
         assert.deepEqual(await page.locator("#activity-list code").allTextContents(),[paid.receipt_reference,reference]);
-        for (const row of await page.locator("#activity-list li").allTextContents()) {
+        for (const row of rows) {
             assert(row.includes("Direct Cashu") && row.includes("0 sats fee"));
         }
     }
@@ -744,7 +765,8 @@ async function run() {
     assert.equal(forbidden.length,0);
     assert(errors.every(([kind,n])=>kind==="second" && n===404));
     const end = await rpc({op:"snapshot"});
-    assert.deepEqual(end,{...before,swaps:4});
+    assert.deepEqual(end,{...before,swaps:before.swaps+4});
+    if (principal) console.log("PASS 21 legacy sats unspent at 100 ppk, 1 zero-rate sat round trip, 22 backed and outstanding");
     console.log("PASS one-use MCP return and revocation, one debit and credit each after reopening, no reservations, 4 swaps, 0 fees, unchanged backing, no external dispatch");
 
     if (gateway) return;

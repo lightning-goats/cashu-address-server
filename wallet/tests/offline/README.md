@@ -196,6 +196,63 @@ client account, live endpoint, production gateway acceptance, identity
 provisioning or spending permission follows from the result. Do not use
 the private files, trust roots or nginx fixture in a deployment.
 
+### A new sat alongside older proofs
+
+For [#99](https://github.com/lightning-goats/cashu-address-server/issues/99)
+repeat the [packaged listener test](#run-both-mcp-clients-through-the-packaged-listener)
+with the same versions and dependency pins. Use **only** the temporary
+issuer and reserve. The driver checks SHA-256 of the loaded #223 issuer
+writer, ledger, adapter and funding fixture. A path pointing at the older
+writer must fail before funding. Run both SDK variants on PostgreSQL 16 and 18, one
+fresh process at a time. Do not use the delivery or coupled recovery flags.
+
+```sh
+CAS_TEST_PRINCIPAL=yes CAS_TEST_MCP_EDGE=yes \
+  bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+CAS_TEST_PRINCIPAL=yes CAS_TEST_MCP_EDGE=python \
+  bash wallet/tests/offline/mcp-browser.sh "$PYTHON" "$PG_BIN" "$CAS_BIN"
+```
+
+The [issuer fixture](mint.py) starts at **100 input ppk**. Fund 21 sats as
+1, 4 and 16. Seed only the first disposable vault with those three original
+proofs. Leave the second empty. The first wallet should show 21 other sats
+and zero available. Attempt ordinary Send to the second address and require
+refusal with no swap. This mode leaves the mint's keyset responses intact.
+
+Before measuring the two payments, the fixture activates a fresh zero-rate
+test keyset and reopens the issuer. Confirm the original rate and original
+unspent proofs after the change. The new default would affect every user
+of that keyset. No production setting or rate change is implied.
+
+Use a separate 1 sat simulated inbound settlement for the first wallet's
+actual test spending key. Require the project invoice guard and one NUT-20
+issuance. Restore the same blinded output and compare it with the original.
+The [browser driver](../../agent/test-principal.mjs) presents that locked
+token to the wrong profile first. Refuse it with no balance change. Import
+in the original profile for 1 sat, then present the same token again for
+zero. This one zero-fee import swap precedes the measured window.
+
+| Point | First / second available | Excluded original value | Backed / outstanding |
+| --- | --- | --- | --- |
+| Before new issuance | 0 / 0 | 21 | 21 / 21 |
+| After import | 1 / 0 | 21 | 22 / 22 |
+| After Send | 0 / 1 | 21 | 22 / 22 |
+| After the one-use MCP return, revocation and reopen | 1 / 0 | 21 | 22 / 22 |
+
+After Send require a second 1 sat review from the first wallet to fail,
+even though the old inventory contains a 1 sat proof. Require every input
+and output of the four Direct swaps to use the new keyset for exactly
+1 sat. Require no reserve calls during the measured window. Check
+the three old proof states independently on the issuer, both keyset
+balances and fee totals after reopen. Count the separate funding import
+only in the first profile. Both profiles must retain exactly two Direct
+entries with matching references.
+
+This checks funding separation for the test wallet. It provides no
+conversion, sponsor, credit facility or live source of the new sat.
+Actual historical fee reconciliation and a separately approved, fully
+backed source of zero-rate principal remain required.
+
 ### Separate offline delivery run
 
 Use a fresh fixture for the ordinary Send fault tests. The executable
