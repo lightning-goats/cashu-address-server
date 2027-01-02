@@ -84,6 +84,41 @@ Use each build with its corresponding settings and policy. In production
 the exact approved origin, certificate, identity, content, rollback set
 and operator decision would all require independent verification.
 
+## Packaged browser pair
+
+To reuse the exact #109 browser files across capture, shutdown and
+restoration, run the [offline builder](../../tools/protocol-harness/wallet_pair.py)
+twice. Use a clean pinned driver, Python 3.12 or newer, Node 24 and the
+offline cache above. Run unprivileged with only loopback. Use a private
+output directory. Both output paths must be new.
+
+```sh
+python3 -IB tools/protocol-harness/wallet_pair.py build "$DRIVER_C879C86" "$OUT/first.tar"
+python3 -IB tools/protocol-harness/wallet_pair.py build "$DRIVER_C879C86" "$OUT/second.tar"
+cmp "$OUT/first.tar" "$OUT/second.tar"
+export CAS_TEST_WALLET_PAIR="$OUT/first.tar"
+python3 -IB tools/protocol-harness/wallet_pair.py extract "$CAS_TEST_WALLET_PAIR" "$OUT/check"
+(cd "$OUT/check" && sha256sum --strict --check SHA256SUMS)
+```
+
+HOME's two uncompressed archives were identical, 2,846,720 bytes each,
+with SHA-256 `e520d968e5696869d8f5670204dc23d5b5632b493c8d5f241783f40dc2f4b8cd`.
+This is a pinned **unsigned** local rehearsal archive. The two static
+directories each have 22 files including the matching browser policy.
+The archive also contains the worker retirement script, license, source
+pins and checksum list. It excludes runtime identities, configuration,
+credentials, native executables and the MCP listener. Keep using the
+separately pinned listener and SDK dependencies. No transfer of this
+archive is part of the signed native handoff.
+
+The driver verifies the archive before extracting any content and
+checks both inventories again when serving the files. In HOME's negative
+checks, a byte change, a truncated archive and appended data all failed
+before creating the target. An existing directory was refused. Unset
+`CAS_TEST_WALLET_PAIR` to compare with the separate source build.
+New synthetic settings belong to the matching variant and the same
+two owners across recovery. Never use these files at a public origin.
+
 ## What HOME observed on PostgreSQL 16 and 18
 
 The [browser test](../../tools/protocol-harness/pilot-inbox.mjs) uses one
@@ -184,7 +219,9 @@ This is a two-owner continuity check with local OAuth, signer, delivery
 relay and reserve fixtures. The browser profiles remain on disk or in
 memory in the same test contexts during the switch. Use the separate
 [encrypted restoration drill](paired-rehearsal.md#combined-browser-recovery)
-for fresh profiles after a crash. No check here establishes a current
+for fresh profiles after a crash. For six restores against the original
+bindings after loss of the post-admission database, use the
+[historical wallet rehearsal](historical-wallets.md). No check here establishes a current
 production recovery cutoff, LG1 verification, an authorized zero-rate
 funding source or an attended client result. Stop at any discrepancy.
 Report only aggregate results and artifact pins.

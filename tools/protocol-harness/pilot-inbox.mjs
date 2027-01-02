@@ -14,6 +14,7 @@ import {build} from "esbuild";
 import {chromium} from "playwright";
 import {verifyEvent} from "nostr-tools/pure";
 import {inheritedMint} from "./test-recovery.mjs";
+import {download, downloadWithGrant, freezePair, restorePairs} from "./historical-wallets.mjs";
 import {failure} from "../tests/offline/fixture.mjs";
 
 const [url,cert] = process.argv.slice(2);
@@ -70,7 +71,7 @@ let browser, gateway, oauth, reader, writer, stage="start";
 
 const count=(index,method,status)=>trace.filter(([i,m,s])=>i===index&&m===method&&s===status).length;
 
-async function profiles(owners) {
+async function profiles(owners,empty=false) {
     const starter = (await build({stdin:{contents:
         "import {newWallet,receiveRequest,receiveFingerprint} from './wallet.js';import {createVault} from './vault.js';"+
         "window.createRoute=async(c,p)=>{const s=newWallet();await createVault(c,p,s);return [receiveRequest(s,c),await receiveFingerprint(s)]};",
@@ -79,13 +80,14 @@ async function profiles(owners) {
         const spki = new X509Certificate(readFileSync(file)).publicKey.export({type:"spki",format:"der"});
         return createHash("sha256").update(spki).digest("base64");
     }).join(",");
-    browser = await chromium.launch({headless:true,executablePath:process.env.CAS_CHROMIUM,
+    browser ??= await chromium.launch({headless:true,executablePath:process.env.CAS_CHROMIUM,
         args:["--disable-background-networking","--host-resolver-rules=MAP lightning-goats.com "+
-            new URL(url).host+", MAP wallet.lightning-goats.com "+assets.authority+", MAP "+host+" "+gateway.authority+", MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+            new URL(url).host+", MAP wallet.lightning-goats.com "+assets.authority+
+            (gateway?", MAP "+host+" "+gateway.authority:"")+", MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--ignore-certificate-errors-spki-list="+trusted]});
     const pages=[], routes=[], passwords=[], fingers=[];
     for (const [index,owner] of owners.entries()) {
-        stage="vault creation "+index;
+        stage=(empty?"empty restore profile ":"vault creation ")+index;
         const context=await browser.newContext({serviceWorkers:"allow",
             viewport:index?{width:390,height:840}:{width:1280,height:900}});
         await context.grantPermissions(["local-network-access"],{origin});
@@ -143,16 +145,21 @@ async function profiles(owners) {
         await page.addInitScript(key=>{
             window.nostr={getPublicKey:async()=>key,signEvent:event=>window.signFixture(event)};
         },owner);
+        if (empty) {
+            pages.push(page);
+            continue;
+        }
         await page.goto(origin+"/new");
         await page.addScriptTag({content:starter});
         const password=crypto.randomUUID();
         const [route,finger]=await page.evaluate(({config,password})=>window.createRoute(config,password),
-            {config:{owner,mint,relay,multipleAccounts:index===1},password});
+            {config:{owner,mint,relay:new URL(relay).href,multipleAccounts:index===1},password});
         routes.push(route);
         fingers.push(finger);
         passwords.push(password);
         pages.push(page);
     }
+    if (empty) return pages;
     stage="enroll and settle";
     await rpc({op:"admit",routes});
     const open=async (index,expected=assets.candidate)=>{
@@ -165,7 +172,7 @@ async function profiles(owners) {
         await click(p,"open");
         await p.waitForSelector("#load-payments");
     };
-    return {pages,open,fingers};
+    return {pages,open,fingers,routes,passwords};
 }
 
 async function checkHistory(page,expected) {
@@ -209,7 +216,7 @@ async function automaticInbox({pages,open}) {
     await rpc({op:"check",count:receipts});
 }
 
-async function directTrial({pages,fingers}) {
+async function directTrial({pages,fingers,passwords},stale) {
     const [first,second]=pages;
     stage="private read-only MCP";
     const tls={cert:readFileSync("server.crt"),key:readFileSync("server.key")};
@@ -250,6 +257,7 @@ async function directTrial({pages,fingers}) {
     };
     assert.equal((await reader.listTools()).tools.length,5);
     assert.equal((await read("wallet_balance")).spendable_sat,0);
+    if (stale) stale.push(await download(first));
 
     stage="Direct re-spend before manual collection";
     const reference=async()=>{
@@ -306,6 +314,7 @@ async function directTrial({pages,fingers}) {
     await click(second,"agent-grant");
     await until(async()=>(await text(second,"agent-state")).includes("1 sat allowed"));
     assert.equal((await read("wallet_info")).remaining_sat,0);
+    if (stale) stale.push(await downloadWithGrant(second,passwords[1],mint));
     const operation=await writer.review();
     await until(async()=>await text(first,"balance")===String(automaticSats)&&await text(second,"balance")==="0");
     await writer.received();
@@ -436,12 +445,26 @@ async function rollback({pages,open},references) {
 
 async function run() {
     assert(/^https:\/\/127\.0\.0\.1:[0-9]+$/.test(url));
-    const {owners,signer}=await rpc({op:"start"});
+    const {owners,signer,phase,backup}=await rpc({op:"start"});
+    assert(["pilot","capture","replay"].includes(phase));
+    if (phase==="replay") {
+        assets=await walletOrigin({owners,signer,host,relay,variant:"restored-"});
+        await restorePairs({owners,mint,origin,backup,rpc,until,click,text,count,trace,errors,gifts,lookups,
+            fresh:()=>profiles(owners,true),stageAt:label=>{stage=label;}});
+        return;
+    }
     gateway=await stagedGateway(process.cwd(),process.env.CAS_MCP_BUNDLE);
     assets=await walletOrigin({owners,signer,host,relay});
     const wallets=await profiles(owners);
     await automaticInbox(wallets);
-    const references=await directTrial(wallets);
+    const stale=phase==="capture"?[]:undefined;
+    const references=await directTrial(wallets,stale);
+    if (stale) {
+        stage="capture encrypted backups before source exit";
+        assert.deepEqual(errors,[]);
+        await freezePair({wallets,stale,references,rpc,click,text});
+        return;
+    }
     await interruptClaim(wallets);
     await rollback(wallets,references);
 }

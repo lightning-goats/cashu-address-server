@@ -147,10 +147,10 @@ def pub(key):
     return key.public_key_xonly.format().hex()
 
 
-def request(key):
+def request(key, issuer=MINT):
     transport = nut26._encode_nostr_target(PrivateKey().public_key_xonly.format(), [RELAY])
     return nut18.serialize(PaymentRequest(
-        i="bound-"+secrets.token_hex(12), u="sat", s=False, m=[MINT],
+        i="bound-"+secrets.token_hex(12), u="sat", s=False, m=[issuer],
         t=[Transport(t="nostr", a=transport, g=[["n", "17"]])],
         nut10=NUT10Option(k="P2PK", d=key.public_key.format().hex()),
     ))
@@ -307,6 +307,14 @@ class Rehearsal:
         wait_for(endpoint.is_socket, {command: proc}, command+" startup", timeout=8)
         return proc
 
+    def claimant(self, stack):
+        claimant, ops = self.root / "claimant.sock", self.root / "ops.sock"
+        if ops.is_socket():
+            ops.unlink()
+        env = self.env("claimant", "claimant", **self.claim, CAS_CLAIMANT_ENDPOINT=str(claimant),
+                       CAS_CLAIMANT_OPS_ENDPOINT=str(ops))
+        return self.service(stack, self.binary, "claimant", env, claimant)
+
     @contextmanager
     def services(self, *, fallback=False, wrong_ca=False):
         with ExitStack() as stack:
@@ -315,11 +323,7 @@ class Rehearsal:
                         "CAS_EDGE_ENDPOINT": str(self.root / "edge.sock")}
             if not fallback:
                 claimant, ops = self.root / "claimant.sock", self.root / "ops.sock"
-                if ops.is_socket():
-                    ops.unlink()
-                env = self.env("claimant", "claimant", **self.claim, CAS_CLAIMANT_ENDPOINT=str(claimant),
-                               CAS_CLAIMANT_OPS_ENDPOINT=str(ops))
-                processes["claimant"] = self.service(stack, self.binary, "claimant", env, claimant)
+                processes["claimant"] = self.claimant(stack)
                 settings.update(CAS_CLAIMANT_UPSTREAM=str(claimant), CAS_ENROLLMENT_ENABLED="yes")
                 if not self.pause.exists():
                     with unix_client(ops) as client:
