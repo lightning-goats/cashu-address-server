@@ -243,9 +243,11 @@ async function ordinary() {
 }
 
 try {
-    if (process.argv[3] === "--mcp") {
+    if (["--mcp","--mcp-shared"].includes(process.argv[3])) {
         const {trial} = await import("../../agent/test-channel.mjs");
-        await trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,
+        const apps = process.argv[3] === "--mcp-shared" ?
+            (await import("./protocol/mcp-reservation.mjs")).openApps : undefined;
+        await trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,apps,
             configure(opts) {
                 if ("directory" in opts) directory = opts.directory;
                 if ("loseSwap" in opts) loseSwap = opts.loseSwap;
@@ -254,7 +256,10 @@ try {
                 if ("duringSwap" in opts) duringSwap = opts.duringSwap;
                 if ("stage" in opts) stage = opts.stage;
             }});
-    } else await ordinary();
+    } else {
+        assert.equal(process.argv.length,3);
+        await ordinary();
+    }
 } catch (e) {
     failure(stage,e);
 } finally {

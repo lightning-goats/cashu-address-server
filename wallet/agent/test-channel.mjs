@@ -20,7 +20,7 @@ import {restoreVault, withWalletWriter} from "../src/vault.js";
 
 const read = "wallet:read", write = "wallet:read wallet:prepare wallet:execute";
 
-export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,configure}) {
+export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,configure,apps}) {
     const stage = name => configure({stage:name});
     stage("private TLS setup");
     const tls = process.env.CAS_FIXTURE_TLS;
@@ -48,7 +48,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         scope,exp:Math.floor(Date.now()/1000)+1800,...overrides,
     }).setIssuedAt().setProtectedHeader({alg:"ES256",typ:"at+jwt",kid:"fixture"}).sign(privateKey);
     const clients = [];
-    let link;
+    let link, companions;
     const boundedFetch = (url,options) => {
         assert.equal(new URL(url).origin,origin);
         return localFetch(url,{...options,redirect:"error"});
@@ -124,12 +124,23 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal((await guest.session.read()).box.revision,unopened);
         await attach();
         const get = () => call(reader,"wallet_balance");
-        assert.equal((await get()).spendable_sat,0);
+        const funds = async (spendable,reserved) => {
+            const value = await get();
+            assert.deepEqual([value.spendable_sat,value.reserved_sat,value.pending_operation,
+                value.pending_incoming_sat,value.other_sat,value.zero_rate_ready],
+                [spendable,reserved,reserved>0,0,0,true]);
+        };
+        await funds(0,0);
         assert.equal((await call(reader,"wallet_info")).remaining_sat,0);
         const args = {request_id:crypto.randomUUID(),amount_sat:1,address:sender.address};
         await call(reader,"prepare_payment",args,true);
         console.log("PASS SDK discovery, real HTTPS and WSS, audience, subject, issuer, expiry, client, scopes, one-time pairing, read-only and disconnected denials");
 
+        if (apps) {
+            stage("two NWC grants on the same vault");
+            companions = await apps(guest);
+            await companions.balance(0);
+        }
         stage("ordinary outbound address payment");
         const routeFor = async wallet => ({address:wallet.address,direct_request:receiveRequest(await wallet.state(),wallet.config)});
         const destination = await routeFor(guest);
@@ -154,8 +165,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal((await get()).spendable_sat,0);
         assert.deepEqual(await claim(guest),{kind:"credited",sats:1});
         assert.equal(balance(await sender.state()),0);
-        assert.equal((await get()).spendable_sat,1);
-        assert.equal((await get()).zero_rate_ready,true);
+        await funds(1,0);
         for (const rateFault of ["missing","positive"]) {
             configure({rateFault});
             const held = await get();
@@ -171,6 +181,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.notEqual(receipt.operation_id,sent.id);
         assert.equal(receipt.receipt_reference,(await sender.state()).activity.at(-1).reference);
         await call(reader,"wallet_receipt",{operation_id:sent.id},true);
+        await companions?.balance(1000);
         console.log("PASS ordinary Direct Cashu 1 -> 0 and 0 -> 1, zero receipt fee, wrong-wallet receipt denied");
 
         stage("separate consent after verified credit");
@@ -258,16 +269,25 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         stage("reserved under contention and interrupted swap");
         const {mint:ignored,...direct} = verified;
         const competing = await reviewCashuSend(guest.session,guest.config,1,direct);
-        let contender,lockedBalance;
+        let contender,lockedBalance,guarded;
         configure({loseSwap:true,relayMode:"lost",async duringSwap() {
             lockedBalance = await get();
             contender = assert.rejects(confirmCashuSend(guest.session,guest.config,competing));
+            if (companions) {
+                guarded = companions.reserved(id);
+                await guarded;
+            }
         }});
         const pending = await exec(writer,id);
         assert.equal(pending.status,"reserved");
         await contender;
+        // A swap transport interruption is intentionally recoverable.
+        // Propagate any failed observation outside the transport as well.
+        if (companions) assert.equal(await guarded,true);
         assert.equal(lockedBalance.spendable_sat,0);
         assert.equal(lockedBalance.reserved_sat,1);
+        assert.equal(lockedBalance.pending_operation,true);
+        await funds(0,1);
         assert.equal((await status(id)).status,"reserved");
         assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
         await review({...args,request_id:crypto.randomUUID()},true);
@@ -276,6 +296,9 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await guest.reopen();
         await attach();
         stage("restore and lost delivery acknowledgment");
+        await funds(0,1);
+        assert.equal((await status(id)).status,"reserved");
+        await companions?.reopen(id);
         const restored = await exec(writer,id);
         await allowance("used",0);
         assert.equal(restored.status,"pending_delivery");
@@ -295,9 +318,10 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await revokeAgent(guest.session,principal);
         await exec(writer,id,true);
         assert.equal((await status(id)).status,"redeemed");
-        assert.equal((await get()).spendable_sat,0);
+        await funds(0,0);
         assert.equal(balance(await sender.state()),1);
         assert.equal((await call(reader,"wallet_history")).entries.length,2);
+        await companions?.balance(0);
         console.log("PASS MCP one-use 1 sat return, competing Send denied, lost swap restored under same ID, identical delivery replay, status survives revocation");
         stage("post-revocation, stale backup, durable histories");
         await detach();
@@ -316,11 +340,14 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         const live = globalThis.indexedDB;
         globalThis.indexedDB = new IDBFactory();
         try {
-            const restored = await restoreVault(guest.config,guest.password,new Blob([JSON.stringify(stale)]));
+            const vault = await restoreVault(guest.config,guest.password,new Blob([JSON.stringify(stale)]));
+            const restored = companions ? await companions.restoring(vault) : vault;
             assert.equal((await restored.read()).state.agentAccess,undefined);
             assert.deepEqual(await reconcileRestored(restored,guest.config),{kind:"checked",spent:1});
             assert.equal(balance((await restored.read()).state),0);
+            await companions?.checkRestored(restored);
         } finally { globalThis.indexedDB=live; }
+        await companions?.revoke();
         await attach();
         await exec(writer,id,true);
         linked = false;
@@ -337,6 +364,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         assert.equal(gifts.size,2);
         console.log("PASS balances 1/0 -> 0/1 -> 1/0, two entries per wallet, no reservations, fees 0, 4 swaps, 1 restore, 2 gifts, unchanged backing and reserve calls");
     } finally {
+        companions?.close();
         link?.close();
         await Promise.allSettled(clients.map(client => client.close()));
         oauth.close();

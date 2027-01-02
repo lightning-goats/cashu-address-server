@@ -5,13 +5,13 @@ import {hex} from "@scure/base";
 import {finalizeEvent,getPublicKey,verifyEvent} from "nostr-tools/pure";
 import {v2} from "nostr-tools/nip44";
 
-export async function connect(connection) {
+export async function connect(connection,Socket=WebSocket) {
     const url = new URL(connection);
     assert.equal(url.protocol,"nostr+walletconnect:");
     const secret = hex.decode(url.searchParams.get("secret")), client = getPublicKey(secret);
     const target = url.hostname;
     const key = v2.utils.getConversationKey(secret,target);
-    const wire = new WebSocket(url.searchParams.get("relay"));
+    const wire = new Socket(url.searchParams.get("relay"));
     await once(wire,"open");
     let serial = 0;
     function query(filter,callback,ms=12000) {
