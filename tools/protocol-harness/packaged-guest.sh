@@ -8,14 +8,16 @@ goats_commit=43b57eb612cdad644feec2e4ab82ad3a3b98a4ad
 extra=()
 receipts=1
 both=no
+binding=no
 if [[ ${1:-} == --guest-automatic || ${1:-} == --guest-transition ]]; then
     [[ $# == 6 ]]
     test_driver=guest_automatic.py
     extra=("CAS_TEST_GUEST_MODE=$1")
     shift
 fi
-if [[ ${1:-} == --inbox-both ]]; then
-    both=yes
+if [[ ${1:-} == --binding || ${1:-} == --binding-both || ${1:-} == --inbox-both ]]; then
+    if [[ $1 != --inbox-both ]]; then binding=yes; fi
+    if [[ $1 != --binding ]]; then both=yes; fi
     shift
     set -- --inbox "$@"
 fi
@@ -29,7 +31,8 @@ if [[ ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     test_revision=7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd
     if [[ $1 == --inbox ]]; then
         test_revision=c879c868e716e261d8cd8d5858b2626131b05164
-        if [[ $both == no && $receipts == 1 && $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
+        if [[ $binding == no && $both == no && $receipts == 1 &&
+              $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
             test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
         fi
     fi
@@ -93,6 +96,15 @@ if [[ $test_driver == pilot_inbox.py ]]; then
         npm --prefix "$work/$package" ci --offline --ignore-scripts --no-fund --no-audit
     done
     install -m 0644 "$here"/pilot-{inbox,assets}.mjs "$work/wallet/agent/"
+    install -m 0644 "$here"/historical-wallets.mjs "$work/wallet/agent/"
+    if [[ -n ${CAS_TEST_WALLET_PAIR:-} ]]; then
+        [[ $test_revision == c879c868e716e261d8cd8d5858b2626131b05164 ]]
+        python3 -IB "$here/wallet_pair.py" extract "$CAS_TEST_WALLET_PAIR" "$work/wallet-pair"
+        extra+=("CAS_TEST_PACKAGED_ASSETS=yes")
+    fi
+    if [[ $binding == yes ]]; then
+        test_driver=historical_wallets.py
+    fi
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
         -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com' \
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"

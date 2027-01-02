@@ -235,6 +235,10 @@ def capture(root, dest, binary, fallback):
     crossed[first], crossed[second] = crossed[second], crossed[first]
     refuse("equal-value mismatched funding", dest / "issuer.sqlite3", registry,
            {**funding, "receives": crossed}, history)
+    save_cut(root, dest, trial, registry, funding, history, (trial.before, trial.bound), KEYS)
+
+
+def save_cut(root, dest, trial, registry, funding, history, checkpoints, identities):
     for label, value in (("adapter", registry), ("reserve", funding), ("history", history)):
         (dest / (label+".json")).write_text(json.dumps(value))
     copyfile(root / "mint-seed", dest / "issuer-seed")
@@ -242,7 +246,7 @@ def capture(root, dest, binary, fallback):
     assert {p.stem for p in (dest / "journal").glob("*.json")} == set(registry["issued"])
     for name in HISTORY:
         copyfile(root / name, dest / name)
-    for checkpoint in (trial.before, trial.bound):
+    for checkpoint in checkpoints:
         copytree(checkpoint, dest / checkpoint.name)
     for role in ROLES:
         target = dest / role
@@ -255,7 +259,7 @@ def capture(root, dest, binary, fallback):
     # commitments. Neither receipt nor a pre-existing proof is the source
     # of a later redemption. All transport credentials are regenerated.
     (dest / "fixture.json").write_text(json.dumps(dict(
-        keys={name: getattr(trial, name).to_hex() for name in KEYS},
+        keys={name: getattr(trial, name).to_hex() for name in identities},
         guest_since=trial.policy["CAS_GUEST_SINCE_UNIX"], receipts=trial.receipts,
         incumbent=trial.incumbent["operation"], digest=trial.incumbent_digest,
     )))
@@ -282,29 +286,34 @@ def reopened(root, advanced, funding):
         assert reserve.balance == funding["balance"] and not reserve.sends and reserve.pay_attempts == 0
 
 
+def restore_cut(root, src, trial, identities):
+    for name in HISTORY:
+        copyfile(src / name, root / name)
+    trial.pause.touch()
+    for role in ROLES:
+        for key in (src / role).iterdir():
+            copyfile(key, trial.dirs[role] / key.name)
+    wallet = read(src / "fixture.json")
+    assert set(wallet["keys"]) == set(identities)
+    for name in identities:
+        setattr(trial, name, PrivateKey.from_hex(wallet["keys"][name]))
+    trial.policy.update(CAS_FIXED_FREE_OWNER=guest.pub(trial.owner),
+                        CAS_GUEST_FREE_OWNER=guest.pub(trial.guest),
+                        CAS_GUEST_SINCE_UNIX=wallet["guest_since"])
+    trial.claim["CAS_RECEIPT_PUBLIC_KEY"] = guest.pub(trial.signer)
+    trial.receipts = wallet["receipts"]
+    trial.incumbent = {"operation": wallet["incumbent"]}
+    trial.incumbent_digest = wallet["digest"]
+    trial.before = copytree(src / "before", root / "before")
+
+
 def replay(root, src, binary, fallback):
     guest.step("fresh issuer, journal and service credentials")
     registry = read(src / "adapter.json")
     funding = read(src / "reserve.json")
     reconcile(src / "issuer.sqlite3", registry, funding, read(src / "history.json"))
     with services(root, binary, fallback, src) as (trial, db, history):
-        for name in HISTORY:
-            copyfile(src / name, root / name)
-        trial.pause.touch()
-        for role in ROLES:
-            for key in (src / role).iterdir():
-                copyfile(key, trial.dirs[role] / key.name)
-        wallet = read(src / "fixture.json")
-        for name in KEYS:
-            setattr(trial, name, PrivateKey.from_hex(wallet["keys"][name]))
-        trial.policy.update(CAS_FIXED_FREE_OWNER=guest.pub(trial.owner),
-                            CAS_GUEST_FREE_OWNER=guest.pub(trial.guest),
-                            CAS_GUEST_SINCE_UNIX=wallet["guest_since"])
-        trial.claim["CAS_RECEIPT_PUBLIC_KEY"] = guest.pub(trial.signer)
-        trial.receipts = wallet["receipts"]
-        trial.incumbent = {"operation": wallet["incumbent"]}
-        trial.incumbent_digest = wallet["digest"]
-        trial.before = copytree(src / "before", root / "before")
+        restore_cut(root, src, trial, KEYS)
         trial.bound = copytree(src / "bound", root / "bound")
         with guest.local_status(root, trial.adapter.mint) as status:
             trial.replay(status)
@@ -368,7 +377,7 @@ def phase(action, folder, binary, fallback, control):
         sys.exit(1)
 
 
-def main():
+def main(capture_phase=capture, replay_phase=replay):
     if not __debug__ or os.getuid() == 0 or os.environ.get("CAS_TEST_GUEST_RECOVERY") != "1":
         raise RuntimeError("disposable unprivileged fixture required")
     support, binary, fallback = map(Path, sys.argv[1:])
@@ -390,10 +399,10 @@ def main():
                     sys.exit(1)
                 return incoming.recv()
 
-        pin = invoke(capture)
+        pin = invoke(capture_phase)
         assert inventory(folder) == pin
         print("PASS capture exited, recovery set intact, starting a fresh process")
-        after = invoke(replay)
+        after = invoke(replay_phase)
         assert after == pin
         print("PASS original paired recovery set unchanged")
 

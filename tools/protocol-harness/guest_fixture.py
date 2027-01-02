@@ -7,7 +7,9 @@ import subprocess
 import sys
 
 
-def run(action, *, source="postgres", target="restored", directory=None, socket=None, complete=False, refuse=False):
+def run(action, *, source="postgres", target="restored", directory=None, socket=None, complete=False, refuse=False,
+        domain="addresses.example.com"):
+    assert domain in {"addresses.example.com", "lightning-goats.com"}
     root = Path(os.environ["CAS_TEST_MINT_ROOT"])
     binaries = Path(os.environ["CAS_TEST_PG_BIN"])
     postgres = directory or Path(__file__).resolve().parents[1] / "postgres"
@@ -24,7 +26,7 @@ def run(action, *, source="postgres", target="restored", directory=None, socket=
         return result.stdout
 
     args = [sys.executable, "-IB", postgres / "guest-history.py", action, "--psql", binaries / "psql",
-            "--socket", socket or root, "--domain", "addresses.example.com", "--user", "fixture",
+            "--socket", socket or root, "--domain", domain, "--user", "fixture",
             "--archive", archive]
     if action == "capture":
         invoke("age-keygen", "-o", identity)

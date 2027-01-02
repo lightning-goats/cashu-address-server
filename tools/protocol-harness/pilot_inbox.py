@@ -109,7 +109,7 @@ def fund_guest(trial, base, services):
         return guest.export(payer, trial.guest, operation, issuer=ISSUER)
 
 
-def exercise(trial, base, db, history, stack, status):
+def exercise(trial, base, db, history, stack, status, *, binding=None):
     services = stack.enter_context(trial.services())
     owners = (trial.owner, trial.guest)
     batches = []
@@ -124,11 +124,13 @@ def exercise(trial, base, db, history, stack, status):
         nonlocal swaps, restores, rolled_back, direct_checked
         op = request["op"]
         if op == "start":
-            return {"owners": [guest.pub(owner) for owner in owners], "signer": guest.pub(trial.signer)}
+            return {"owners": [guest.pub(owner) for owner in owners], "signer": guest.pub(trial.signer),
+                    "phase": "capture" if binding else "pilot"}
         if op == "admit":
             assert not batches
             guest.step("native enrollment and funding")
-            batches.extend(fund(trial, base, services, request["routes"]))
+            enroll = binding.fund if binding else fund
+            batches.extend(enroll(trial, base, services, request["routes"]))
             # Defer the four newest entries until after the second page.
             # Match every swap to the exact expected original set in order.
             status.pending_sets = 4 if AUTOMATIC > 1 else 0
@@ -138,8 +140,12 @@ def exercise(trial, base, db, history, stack, status):
             return True
         assert batches
         if op == "fund-guest":
-            assert BOTH and direct_checked and swaps == AUTOMATIC + 4 and len(batches) == 2
+            assert not binding and BOTH and direct_checked and swaps == AUTOMATIC + 4 and len(batches) == 2
             batches.insert(1, fund_guest(trial, base, services))
+            return True
+        if op == "checkpoint":
+            assert binding and direct_checked and swaps == 5 and not restores and not rolled_back
+            binding.freeze(trial, base, services, request)
             return True
         if op == "sign":
             assert request["index"] in (0, 1)
@@ -226,7 +232,8 @@ def exercise(trial, base, db, history, stack, status):
         return result
 
     run_driver(["node", "wallet/agent/pilot-inbox.mjs", base, trial.root / "server.crt"], rpc)
-    assert (swaps, restores, rolled_back) == (SWAPS, 1, True) and not trial.adapter.errors
+    expected = (5, 0, False) if binding else (SWAPS, 1, True)
+    assert (swaps, restores, rolled_back) == expected and not trial.adapter.errors
     assert guest.sql(trial.db, "SELECT count(*) FROM personal_issuance") == str(RECEIPTS)
     assert guest.sql(trial.db, "SELECT count(*) FROM public_profile") == "0"
 

@@ -14,8 +14,9 @@ const types = new Map([
     ["wallet-icon-192.png","image/png"],["wallet-icon-512.png","image/png"],
 ]);
 
-export async function walletOrigin({owners,signer,host,relay}) {
-    const retirement=readFileSync("wallet/operator/retire-worker.js");
+export async function walletOrigin({owners,signer,host,relay,variant=""}) {
+    const packaged=process.env.CAS_TEST_PACKAGED_ASSETS==="yes";
+    const retirement=readFileSync((packaged?"wallet-pair/":"wallet/operator/")+"retire-worker.js");
     assert.equal(createHash("sha256").update(retirement).digest("hex"),
         "2fbba7b6c4f392bf23d42ec56087c72d60e2f20c62f71d284378ba32909f0556");
     // Two disposable runtime builds, with their own CSP and settings. The
@@ -26,9 +27,11 @@ export async function walletOrigin({owners,signer,host,relay}) {
             WALLET_AUTOMATIC_INBOX:"yes", WALLET_INTERNAL_ONLY:"yes", WALLET_DIRECT_CASHU:"yes",
             WALLET_DELIVERY_RELAY:relay};
         if (privateAgent) env.WALLET_AGENT_BRIDGE="wss://"+host+"/wallet-link";
-        execFileSync(process.execPath,["build.mjs"],{env,stdio:"pipe",cwd:"wallet"});
-        const dist="wallet/"+name+"/";
-        renameSync("wallet/dist",dist);
+        const dist=(packaged?"wallet-pair/":"wallet/"+variant)+name+"/";
+        if (!packaged) {
+            execFileSync(process.execPath,["build.mjs"],{env,stdio:"pipe",cwd:"wallet"});
+            renameSync("wallet/dist",dist);
+        }
         const csp=readFileSync(dist+"CONTENT-SECURITY-POLICY.txt","utf8").trim();
         assert.equal(csp.includes(host),privateAgent);
         const runtime={owner:owners[0],relay,multipleAccounts:true,directCashu:true,internalOnly:true,
@@ -36,7 +39,7 @@ export async function walletOrigin({owners,signer,host,relay}) {
         const script=readFileSync(dist+"wallet.js");
         assert.equal(script.includes(host),privateAgent);
         const digest=createHash("sha256").update(script).digest("hex");
-        console.log("Built isolated",name,"wallet.js",digest);
+        console.log(packaged?"Packaged isolated":"Built isolated",name,"wallet.js",digest);
         const inventory = readdirSync(dist).sort().map(path=>{
             assert(lstatSync(dist+path).isFile() && /^[A-Za-z0-9.-]+$/.test(path));
             return createHash("sha256").update(readFileSync(dist+path)).digest("hex")+"  "+path+"\n";

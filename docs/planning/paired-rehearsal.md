@@ -146,7 +146,9 @@ read, swap and restore methods. It cannot issue or melt. OAuth, relay,
 signer and reserve are test fixtures. The browser cluster uses its original
 test route key. This check covers encrypted recovery with the same issuer,
 separately from the pre-admission replay. It does not claim recovery of a
-production signer, wallet, relay or reserve.
+production signer, wallet, relay or reserve. To restore both browser
+vaults against the original pre-admission database and authenticated
+guest history, use [historical wallet recovery](historical-wallets.md).
 
 For a separate two-owner trial that keeps the incumbent automatic inbox
 running with the same CAS identities as ordinary Send and private MCP,

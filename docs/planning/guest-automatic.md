@@ -121,6 +121,7 @@ bash tools/protocol-harness/packaged-guest.sh --inbox-both \
 The two SDKs, native services, local TLS, browser vaults and issuer are
 exercised in isolation. Signer, relay, authorization server, settlement
 and reserve are disposable fixtures. The browser rollback reopens the
-same profiles. It does not establish fresh-profile recovery against a
-reconstructed guest binding. Independent verification, protected current
+same profiles. Use the separate [historical wallet rehearsal](historical-wallets.md)
+with `--binding-both` for fresh-profile recovery against the reconstructed
+guest binding after the Direct return. Independent verification, protected current
 recovery, funding, attended use and operator decisions remain open.
