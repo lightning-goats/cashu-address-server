@@ -282,6 +282,9 @@ async function pay(session,config,call,state) {
             state.pending.quote.request === payment.request, "RESTRICTED");
         await reconcile(session,config);
     } else {
+        // Preserve reconciliation of an older authorized payment above.
+        // A Direct-only wallet cannot start a fresh invoice payment.
+        check(!config.internalOnly,"RESTRICTED");
         check(unexpired(payment.request),"PAYMENT_FAILED");
         check(msat(payment.amount) <= available(state),"INSUFFICIENT_BALANCE");
         let review;

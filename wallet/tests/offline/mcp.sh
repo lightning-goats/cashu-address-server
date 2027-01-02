@@ -8,8 +8,8 @@ cd "$(dirname "$0")"
 test -x "${1:?pass the disposable issuer interpreter}"
 mode=--mcp
 if [[ $# != 1 ]]; then
-    [[ $# == 2 && $2 == --shared ]] || exit 2
-    mode=--mcp-shared
+    [[ $# == 2 && ( $2 == --shared || $2 == --send-first ) ]] || exit 2
+    mode=--mcp-${2#--}
 fi
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT

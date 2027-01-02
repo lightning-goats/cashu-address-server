@@ -243,11 +243,12 @@ async function ordinary() {
 }
 
 try {
-    if (["--mcp","--mcp-shared"].includes(process.argv[3])) {
+    if (["--mcp","--mcp-shared","--mcp-send-first"].includes(process.argv[3])) {
         const {trial} = await import("../../agent/test-channel.mjs");
-        const apps = process.argv[3] === "--mcp-shared" ?
+        const apps = process.argv[3] !== "--mcp" ?
             (await import("./protocol/mcp-reservation.mjs")).openApps : undefined;
         await trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,apps,
+            sendFirst:process.argv[3] === "--mcp-send-first",
             configure(opts) {
                 if ("directory" in opts) directory = opts.directory;
                 if ("loseSwap" in opts) loseSwap = opts.loseSwap;

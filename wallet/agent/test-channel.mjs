@@ -11,7 +11,7 @@ import {privateServer,identity} from "./mcp.mjs";
 import {privateBridge} from "./bridge.mjs";
 import {linkAgent} from "../src/agent-link.js";
 import {authorizeReturn, revokeAgent, walletBinding} from "../src/agent-wallet.js";
-import {reviewCashuSend, confirmCashuSend} from "../src/cashu-send.js";
+import {reviewCashuSend, confirmCashuSend, recoverCashuSend} from "../src/cashu-send.js";
 import {findDirectRecipient} from "../src/direct-cashu.js";
 import {deliverDirectCashu} from "../src/direct-delivery.js";
 import {reviewSpend} from "../src/spend.js";
@@ -20,7 +20,8 @@ import {restoreVault, withWalletWriter} from "../src/vault.js";
 
 const read = "wallet:read", write = "wallet:read wallet:prepare wallet:execute";
 
-export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,configure,apps}) {
+export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempts,IDBFactory,configure,apps,sendFirst=false}) {
+    assert(!sendFirst || apps);
     const stage = name => configure({stage:name});
     stage("private TLS setup");
     const tls = process.env.CAS_FIXTURE_TLS;
@@ -138,7 +139,7 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
 
         if (apps) {
             stage("two NWC grants on the same vault");
-            companions = await apps(guest);
+            companions = await apps(guest,sendFirst);
             await companions.balance(0);
         }
         stage("ordinary outbound address payment");
@@ -269,27 +270,36 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         stage("reserved under contention and interrupted swap");
         const {mint:ignored,...direct} = verified;
         const competing = await reviewCashuSend(guest.session,guest.config,1,direct);
+        assert.notEqual(competing.pending.id,id);
+        const winner = sendFirst ? competing.pending.id : id;
+        const send = () => confirmCashuSend(guest.session,guest.config,competing);
         let contender,lockedBalance,guarded;
         configure({loseSwap:true,relayMode:"lost",async duringSwap() {
             lockedBalance = await get();
-            contender = assert.rejects(confirmCashuSend(guest.session,guest.config,competing));
             if (companions) {
-                guarded = companions.reserved(id);
+                guarded = companions.reserved(winner);
                 await guarded;
-            }
+            } else contender = assert.rejects(send());
         }});
-        const pending = await exec(writer,id);
-        assert.equal(pending.status,"reserved");
-        await contender;
-        // A swap transport interruption is intentionally recoverable.
-        // Propagate any failed observation outside the transport as well.
-        if (companions) assert.equal(await guarded,true);
+        if (companions) {
+            await companions.contend(send,()=>exec(writer,id,sendFirst),funds);
+            // A swap transport interruption is intentionally recoverable.
+            // Propagate any failed observation outside the transport too.
+            assert.equal(await guarded,true);
+        } else {
+            assert.equal((await exec(writer,id)).status,"reserved");
+            await contender;
+        }
         assert.equal(lockedBalance.spendable_sat,0);
         assert.equal(lockedBalance.reserved_sat,1);
         assert.equal(lockedBalance.pending_operation,true);
         await funds(0,1);
-        assert.equal((await status(id)).status,"reserved");
+        assert.equal((await status(winner)).status,"reserved");
         assert.equal((await call(writer,"wallet_info")).remaining_sat,0);
+        if (sendFirst) {
+            await allowance("stale_review",0);
+            assert.equal(await exec(writer,id,true),"review_required");
+        }
         await review({...args,request_id:crypto.randomUUID()},true);
         await detach();
         await rpc({op:"reopen"});
@@ -297,32 +307,47 @@ export async function trial({localFetch,account,claim,rpc,snapshot,gifts,attempt
         await attach();
         stage("restore and lost delivery acknowledgment");
         await funds(0,1);
-        assert.equal((await status(id)).status,"reserved");
-        await companions?.reopen(id);
-        const restored = await exec(writer,id);
-        await allowance("used",0);
+        assert.equal((await status(winner)).status,"reserved");
+        await companions?.reopen(winner);
+        let restored;
+        if (sendFirst) {
+            await allowance("stale_review",0);
+            assert.equal(await exec(writer,id,true),"review_required");
+            const original = await recoverCashuSend(guest.session,guest.config);
+            assert.equal(original.kind,"ready");
+            assert.equal(original.id,winner);
+            await assert.rejects(deliverDirectCashu(guest.session,guest.config,winner));
+            restored = await status(winner);
+        } else {
+            restored = await exec(writer,id);
+            await allowance("used",0);
+        }
         assert.equal(restored.status,"pending_delivery");
         assert.equal(gifts.size,2);
         configure({relayMode:"accept"});
-        assert.equal((await exec(writer,id)).status,"pending_collection");
+        if (sendFirst) await deliverDirectCashu(guest.session,guest.config,winner);
+        else assert.equal((await exec(writer,id)).status,"pending_collection");
+        assert.equal((await status(winner)).status,"pending_collection");
         assert.equal(attempts.at(-1),attempts.at(-2));
         assert.equal((await get()).reserved_sat,0);
         assert.equal(balance(await sender.state()),0);
         assert.deepEqual(await claim(sender),{kind:"credited",sats:1});
         assert.notEqual(restored.receipt_reference,receipt.receipt_reference);
         assert.equal(restored.receipt_reference,(await sender.state()).activity.at(-1).reference);
-        assert.equal((await status(id)).status,"redeemed");
-        assert.equal((await exec(writer,id)).status,"redeemed");
+        assert.equal((await status(winner)).status,"redeemed");
+        if (sendFirst) assert.equal(await exec(writer,id,true),"review_required");
+        else assert.equal((await exec(writer,id)).status,"redeemed");
         await exec(writer,crypto.randomUUID(),true);
         await review({...args,request_id:crypto.randomUUID()},true);
         await revokeAgent(guest.session,principal);
         await exec(writer,id,true);
-        assert.equal((await status(id)).status,"redeemed");
+        assert.equal((await status(winner)).status,"redeemed");
         await funds(0,0);
         assert.equal(balance(await sender.state()),1);
         assert.equal((await call(reader,"wallet_history")).entries.length,2);
         await companions?.balance(0);
-        console.log("PASS MCP one-use 1 sat return, competing Send denied, lost swap restored under same ID, identical delivery replay, status survives revocation");
+        console.log(sendFirst ? "PASS ordinary Send won, MCP review stale, original manual return restored exactly once" :
+            "PASS MCP one-use 1 sat return, competing Send denied, lost swap restored under same ID, identical delivery replay, status survives revocation");
         stage("post-revocation, stale backup, durable histories");
         await detach();
         await rpc({op:"reopen"});
