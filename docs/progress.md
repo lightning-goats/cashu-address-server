@@ -18,6 +18,10 @@ Use the [versioned NIP-47 matrix](wallet-acceptance.md) for the integrated walle
 
 ## Evidence
 
+The [January 1 HOME handoff](planning/agent-handoff.md) records the exact
+recovery and agent wallet candidates, isolated results and blockers for LG1.
+The invitation and live payment gates remain open.
+
 For independent installations, start with the [self-hosting guide](self-hosting.md).
 
 ### December 31, 2026 dependency refresh
