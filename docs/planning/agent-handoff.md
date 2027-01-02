@@ -10,6 +10,28 @@ current fixed pilot operating. The [master goal](CAS-Master-Goal-Mitra.md)
 and [invitation hold](https://github.com/lightning-goats/cashu-address-server/issues/1#issuecomment-7652570104)
 remain in force.
 
+## Decision for the first attended sat
+
+**Hold.** A second wallet has yet to be approved. The public MCP remains
+read-only. Use the [client-neutral card](https://github.com/lightning-goats/cashu-address-server/blob/cb7d1b6bf90460aa737cf23d73d3900691b9c1b2/wallet/agent/README.md#instructions-for-an-authorized-agent)
+only once the dedicated private connection is authorized and ready.
+The proposed [alias](CAS-Master-Goal-Mitra.md#first-working-session)
+still needs private confirmation. No general registration.
+
+| In order | Who acts | Required before proceeding |
+| --- | --- | --- |
+| Independent review | LG1 | Verify the [signed pair](#reproducible-candidate-set) against the existing trust anchor. Record the isolated two-owner result and any missing invitation cases. The two signatures expire 8 January 2027 at 21:28:19 UTC. |
+| Recoverability | HOME and LG1 | Agree on a fenced cutoff. Independently restore all later activity, obligations, signer and wallet history, issuer and reserve against it. Resolve old fee differences. Keep the incumbent running. |
+| Candidate and funding | Owner | Approve exact versions, settings, edge and restricted rollback separately from fresh, fully backed zero-rate funding. A 100 ppk one-sat input cannot fund this test at zero fee. Keep legacy value separate. |
+| Private access | Owner and intended participant | Approve the exact second identity, invitation and read-only pairing. Verify the five read tools and locked, disconnected and revoked states from the actual client. |
+| First leg | Owner | Approve Send to the verified address. Private receipt reference and history must match. Confirm spendable changes of −1 and +1 with zero fees before any further authority. |
+| Return and close | Owner, intended participant and LG1 | Approve a single internal 1 sat allowance to the verified original wallet, zero fee and at most five minutes. Approve execution separately. Require both starting balances, matching histories, zero remaining authority, no duplicate, outstanding work, fee or external dispatch. Obtain independent signoff. |
+
+Stop at any mismatch or unknown outcome. Preserve the original operation
+and follow the [rollback procedure](#decisions-stops-and-rollback). Record
+only aggregate changes, tested revisions and the outstanding decision.
+Keep payment references, signers and recovery records private.
+
 ## Baseline and gaps
 
 | Evidence | What it establishes | What it leaves open |
@@ -124,11 +146,73 @@ pending results and one HTTP 429. The 1 sat round trip took balances
 run on 16 timed out starting the private test listener during concurrent
 jobs, then passed unchanged with fewer jobs.
 
-The [guest invitation matrix](https://github.com/lightning-goats/cashu-address-server/blob/22d693e52d485b427082ec7fc3d2af92d84f11fc/docs/inbox.md#guest-recovery-gate-for-an-invitation-build)
+### Optional guest collection · #1 and #91
+
+The [guest invitation matrix](https://github.com/lightning-goats/cashu-address-server/blob/8a19aa8c46012da47be5fc60d96a1e93dcfad807/docs/inbox.md#guest-recovery-gate-for-an-invitation-build)
 also requires automatic collection of **new ordinary guest** receipts.
 The signed pair allows only manual guest access. Direct Cashu receipt
-by the guest is a separate path. Keep zaps and reconstructed history
-out of automatic collection in any follow-up.
+by the guest is a separate path.
+
+The [#110 opt-in](https://github.com/lightning-goats/cashu-address-server/blob/8a19aa8c46012da47be5fc60d96a1e93dcfad807/docs/planning/guest-automatic.md)
+is a separate **unsigned** local package. Its source is
+`8a19aa8c46012da47be5fc60d96a1e93dcfad807`. Two clean musl builds
+were byte-identical. Archive SHA-256
+`792354e66dcb45c8cf782da233e87ef17752ebaa64ec7ac29fd51960c1f686ab`,
+executable SHA-256
+`06dfa09063f98e3ec9cc0e766004ca9de558fef06bdb9d0fdd5ce39dcdd627b6`.
+Keep it out of the original signed delivery.
+
+HOME passed PostgreSQL 16 and 18 with these additional modes of
+`bash tools/protocol-harness/packaged-guest.sh`. Reproduce with the
+[specified checkouts and preconditions](https://github.com/lightning-goats/cashu-address-server/blob/8a19aa8c46012da47be5fc60d96a1e93dcfad807/docs/planning/guest-automatic.md#reproduction).
+
+| Mode | Result |
+| --- | --- |
+| `--guest-automatic` | Three physical checkpoints with streamed WAL and a filtered logical restore. Zero automatic guest IDs returned after recovery. Both signed manual receipts remained collectible. |
+| `--guest-transition` | Three older or excluded receipts stayed manual. Two pages yielded 51 new ordinary IDs. Duplicate imports gave no extra authority. #104 read the same schema 32 state on rollback. |
+| `--inbox-both` | Automatic polling for both owners. The guest had zero at the start. Send and a private MCP return took balances 15/0 → 14/1 → 15/0 on 30 backing, zero fees and no outgoing payment. After revocation an interrupted guest claim recovered all four original outputs. Final balances 15/15 plus an unspent zap of 15 matched 45 backing and outstanding. |
+
+An early prototype restored an automatic permission with a physical
+backup. Migration 0032 now records that permission separately in an
+unlogged table. Admission and financial records remain durable. Exclude
+permission data from logical backups. A crash or failover can leave
+existing receipts manual-only. Reconstructed history and zaps never
+qualify. Keep the cutoff unset on recovery. For a restricted rollback,
+retain schema 32, both owners and all obligations. Use the compatible
+#104 reader with enrollment, guest automation and new Direct work disabled.
+
+### Restore the original two wallets · #91 and #99
+
+The [#111 historical wallet drill](https://github.com/lightning-goats/cashu-address-server/blob/759db17f64c59b4b8fff0e153e9d5f91b8c9eea6/docs/planning/historical-wallets.md)
+at `759db17f64c59b4b8fff0e153e9d5f91b8c9eea6` uses one CAS history.
+The [offline browser archive](https://github.com/lightning-goats/cashu-address-server/blob/759db17f64c59b4b8fff0e153e9d5f91b8c9eea6/docs/planning/inbox-continuity.md#packaged-browser-pair)
+has SHA-256 `e520d968e5696869d8f5670204dc23d5b5632b493c8d5f241783f40dc2f4b8cd`.
+It contains the two #109 static variants and worker retirement file.
+Both full builds matched. The archive is unsigned and requires the
+separate #103 listener and matching generated settings.
+
+Run `--binding` with the original signed native pair. For the
+separate optional case, run `--binding-both` with #110 and #104.
+Use one immutable checkout and run each test separately. Concurrent
+attempts produced timeouts and a rejected request during memory
+pressure. An edit while a separate backlog script was running invalidated
+its shell result. HOME's four serial packaged recovery runs passed
+on PostgreSQL 16 and 18 with identical frozen test files.
+
+Both signers enrolled before the Direct payment. The backup predates
+the guest and both consents. After the one-use return, rotation and
+source shutdown, replay kept both accounts and all three route versions.
+Six clean browser profiles matched both original receiving requests.
+The guest backup taken while the grant was unused lost that authority
+on restore. Each stale wallet dropped a spent input. The current pair
+retained the completed round trip at 15/0. The guest then signed for
+the two original manual receipts. Final spendable balances were 15/30
+against 45 backed and 45 outstanding, with zero fees or reserve sends.
+The guest remained inactive and no Direct consent was restored.
+This case completes the return before source loss. Keep #106 for the
+interrupted return.
+
+### Independent verification
 
 **LG1** needs trusted access to both exact packages, then an independent
 isolated repeat with owner isolation, role denials, recovery, pending
@@ -260,8 +344,10 @@ and any change to default pricing separate in the operator decision.
    missing acknowledgment, pending state or ledger discrepancy. Reconcile
    the original operation. Freeze admission and new dispatch, revoke wallet
    access and retain both vaults and all financial obligations. The tested
-   restricted rollback keeps schema 31, the new inbox and both owners while
-   serving the previous compatible web package. Retain multi-account
+   restricted rollback for the signed pair keeps schema 31, the new inbox
+   and both owners while serving the previous compatible web package.
+   For the experimental schema 32 build follow the separate rollback above.
+   Retain multi-account
    wallet support even after removing the private bridge. Check the
    browser policy, runtime config, worker and encrypted state together.
    Never rewind to a one-owner database. Obtain LG1 review of aggregate
