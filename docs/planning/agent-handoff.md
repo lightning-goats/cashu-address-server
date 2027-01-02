@@ -1,6 +1,6 @@
 # One sat each way · HOME handoff to LG1
 
-**1 January 2027 · Development only · Invitation on hold.** The nearest
+**2 January 2027 UTC · Development only · Invitation on hold.** The nearest
 gate is independent verification of the two-owner recovery packages and a
 current paired financial restore. LG1 has reviewed source and run a partial
 database exercise. HOME verified rehearsal signatures on the native
@@ -87,11 +87,16 @@ include two negative controls at each checkpoint. Substitute a spent
 input or cross signed outputs without changing amounts. The independent
 exchange witness must reject either change before starting an issuer.
 
-The [#108 inbox and rollback drill](https://github.com/lightning-goats/cashu-address-server/blob/bc6f25607c7befd338e1f28849e2addb72393438/docs/planning/inbox-continuity.md)
-at `bc6f25607c7befd338e1f28849e2addb72393438` keeps the same two
+The [#108 inbox and rollback drill](https://github.com/lightning-goats/cashu-address-server/blob/22d693e52d485b427082ec7fc3d2af92d84f11fc/docs/planning/inbox-continuity.md)
+at `22d693e52d485b427082ec7fc3d2af92d84f11fc` keeps the same two
 identities and CAS cluster throughout. Use `--inbox` with the Goats
 checkout and arguments from `--paired`. Set `CAS_TEST_WALLET_ROOT`
-to the clean #107 driver at `81ed158ead7d4281bff307b61f961eae4dd7f2c9`.
+to the clean [#109 driver](https://github.com/lightning-goats/cashu-address-server/commit/c879c868e716e261d8cd8d5858b2626131b05164)
+at `c879c868e716e261d8cd8d5858b2626131b05164`. Set `npm_config_cache`
+to a preloaded private cache covering both wallet lockfiles. The short
+run also passed with #107 at `81ed158ead7d4281bff307b61f961eae4dd7f2c9`.
+Use the corrected inventories. Earlier hashes at `bc6f256` depended on
+the path of an external dependency directory.
 The guide pins the linked and restricted wallet file inventories,
 retirement worker and SDK dependencies. Both wallet variants are
 unsigned isolated builds. The earlier #103 archive supplies the unchanged
@@ -109,6 +114,21 @@ settings refused to open. The compatible restricted pair preserved both
 histories and restored the pending 15 sats with the original four
 signatures and no new swap. The separate zap remained unspent. This
 is a functional inbox test. Host capacity still needs measurement.
+
+With #109 and [`--inbox-pages`](https://github.com/lightning-goats/cashu-address-server/blob/22d693e52d485b427082ec7fc3d2af92d84f11fc/docs/planning/inbox-continuity.md#two-pages-of-signed-receipts)
+both majors reached all 54 automatic receipts despite four injected
+pending results and one HTTP 429. The 1 sat round trip took balances
+810/0 → 809/1 → 810/0. Restricted recovery then yielded 810/15 with
+15 in the separate unspent zap. All 59 swaps reconciled to the originals,
+840 backed and outstanding, zero fees and no external payment. A short
+run on 16 timed out starting the private test listener during concurrent
+jobs, then passed unchanged with fewer jobs.
+
+The [guest invitation matrix](https://github.com/lightning-goats/cashu-address-server/blob/22d693e52d485b427082ec7fc3d2af92d84f11fc/docs/inbox.md#guest-recovery-gate-for-an-invitation-build)
+also requires automatic collection of **new ordinary guest** receipts.
+The signed pair allows only manual guest access. Direct Cashu receipt
+by the guest is a separate path. Keep zaps and reconstructed history
+out of automatic collection in any follow-up.
 
 **LG1** needs trusted access to both exact packages, then an independent
 isolated repeat with owner isolation, role denials, recovery, pending
