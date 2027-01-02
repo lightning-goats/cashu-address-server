@@ -67,6 +67,8 @@ GRANT SELECT, INSERT, UPDATE ON personal_payment TO cas_claimant;
 GRANT SELECT (operation, domain, paid_at) ON personal_payment TO cas_delivery, cas_signer;
 GRANT SELECT (owner, name, zap_event, delivery_admitted_at) ON personal_payment TO cas_delivery;
 GRANT SELECT ON owner_payment_inbox TO cas_inbox;
+GRANT SELECT ON guest_automatic_inbox TO cas_inbox;
+GRANT INSERT ON guest_automatic_permission TO cas_claimant;
 GRANT SELECT, INSERT ON personal_issuance TO cas_claimant;
 GRANT SELECT (operation) ON personal_issuance TO cas_inbox;
 GRANT SELECT, INSERT, UPDATE ON personal_payment_job TO cas_claimant;

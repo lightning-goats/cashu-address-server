@@ -34,7 +34,8 @@ python3 tools/benchmark/sample.py "$target/release/examples/capacity_fixture" \
 snapshot > "$root/after.json"
 
 start=$(date +%s%N)
-"$pg_bin/pg_dump" -h "$root" -U cas_test -d postgres --format=custom --file="$root/fixture.dump"
+"$pg_bin/pg_dump" -h "$root" -U cas_test -d postgres --format=custom \
+    --exclude-table-data=public.guest_automatic_permission --file="$root/fixture.dump"
 python3 -c 'import os,sys; f=open(sys.argv[1],"rb"); os.fsync(f.fileno())' "$root/fixture.dump"
 backup_ns=$(( $(date +%s%N) - start ))
 "${psql[@]}" -c 'CREATE DATABASE cas_restore_fixture' >/dev/null
@@ -44,6 +45,8 @@ restore_ns=$(( $(date +%s%N) - start ))
 original=$("${psql[@]}" -Atc 'SELECT count(*) FROM personal_issuance')
 restored=$("$pg_bin/psql" -h "$root" -U cas_test -d cas_restore_fixture -Atc 'SELECT count(*) FROM personal_issuance')
 [[ "$original" == "$restored" ]]
+[[ $("$pg_bin/psql" -h "$root" -U cas_test -d cas_restore_fixture -Atc \
+     'SELECT count(*) FROM guest_automatic_permission') == 0 ]]
 revision=$(git rev-parse HEAD)
 dirty=false
 if [[ -n "$(git status --porcelain)" ]]; then dirty=true; fi

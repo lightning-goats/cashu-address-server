@@ -333,6 +333,7 @@ impl PaymentStore {
         }
 
         // Take the admission instant only after rotation and suspension are serialized.
+        let mut automatic = None;
         if let Some(guest) = self.enrollment.guest.as_ref()
             && (guest.owns(&capsule.owner) || guest.alias == capsule.name)
         {
@@ -373,6 +374,22 @@ impl PaymentStore {
                 admitted_us,
                 since: guest.since,
             });
+            // Only this original, serialized admission may authorize browser
+            // collection. Recovery retains the manual envelope independently.
+            if capsule.zap_event.is_none()
+                && let Some(aad) = guest.automatic_aad(
+                    &capsule.domain,
+                    admitted_us,
+                    capsule.route_version,
+                    capsule.amount_msat as i64,
+                )
+            {
+                let delivery = self.delivery.as_ref().ok_or(PaymentError::Unavailable)?;
+                let (nonce, seal) = delivery
+                    .seal(&aad, capsule.operation, &())
+                    .map_err(|_| PaymentError::Storage)?;
+                automatic = Some((guest.automatic_since, nonce, seal));
+            }
         }
         let record = self.seal(&capsule)?;
         let digest = record.digest();
@@ -380,9 +397,9 @@ impl PaymentStore {
             "INSERT INTO personal_payment
              (operation, domain, name, owner, route_version, mint, amount_msat, keyset_id, redemption_fee,
               description_hash, zap_event, journal_key_id, journal_nonce, encrypted_capsule, journal_digest,
-              delivery_admitted_at, guest_admitted_us, guest_since)
+              delivery_admitted_at, guest_admitted_us, guest_since, guest_auto_since)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
-                     CASE WHEN $16::bigint IS NULL THEN clock_timestamp() END, $16, $17)
+                     CASE WHEN $16::bigint IS NULL THEN clock_timestamp() END, $16, $17, $18)
              ON CONFLICT DO NOTHING",
         ).bind(intent.operation).bind(&capsule.domain).bind(&capsule.name).bind(capsule.owner.as_slice())
           .bind(capsule.route_version).bind(&capsule.mint).bind(intent.amount_msat as i64)
@@ -390,7 +407,21 @@ impl PaymentStore {
           .bind(intent.verified_zap.as_ref().map(<[u8; 32]>::as_slice))
           .bind(&record.key_id).bind(record.nonce.as_slice()).bind(&record.ciphertext).bind(digest.as_slice())
           .bind(capsule.guest.as_ref().map(|a| a.admitted_us)).bind(capsule.guest.as_ref().map(|a| a.since))
+          .bind(automatic.as_ref().and_then(|a| a.0))
           .execute(&mut *tx).await.map_err(|_| PaymentError::Storage)?;
+        // Never recreate a lost permission on a retry, conflict or restore.
+        if inserted.rows_affected() == 1
+            && let Some((_, nonce, seal)) = automatic
+        {
+            sqlx::query("INSERT INTO guest_automatic_permission (operation,guest_auto_nonce,guest_auto_seal)
+                         VALUES ($1,$2,$3)")
+                .bind(capsule.operation)
+                .bind(nonce.as_slice())
+                .bind(seal)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| PaymentError::Storage)?;
+        }
         tx.commit().await.map_err(|_| PaymentError::Storage)?;
         if inserted.rows_affected() != 1 {
             let row = self

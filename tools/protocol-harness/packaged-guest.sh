@@ -7,6 +7,18 @@ test_driver=packaged_guest.py
 goats_commit=43b57eb612cdad644feec2e4ab82ad3a3b98a4ad
 extra=()
 receipts=1
+both=no
+if [[ ${1:-} == --guest-automatic || ${1:-} == --guest-transition ]]; then
+    [[ $# == 6 ]]
+    test_driver=guest_automatic.py
+    extra=("CAS_TEST_GUEST_MODE=$1")
+    shift
+fi
+if [[ ${1:-} == --inbox-both ]]; then
+    both=yes
+    shift
+    set -- --inbox "$@"
+fi
 if [[ ${1:-} == --inbox-pages ]]; then
     receipts=54
     shift
@@ -17,7 +29,7 @@ if [[ ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     test_revision=7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd
     if [[ $1 == --inbox ]]; then
         test_revision=c879c868e716e261d8cd8d5858b2626131b05164
-        if [[ $receipts == 1 && $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
+        if [[ $both == no && $receipts == 1 && $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
             test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
         fi
     fi
@@ -48,7 +60,15 @@ fallback=$(realpath -- "${5:?Verified compatible web fallback executable}")
 [[ "$(git -C "$nutshell" rev-parse HEAD)" == 3ab0137b0c6b214cecc2f883be606a668ae74e60 ]]
 [[ -x "$pg/pg_verifybackup" && -x "$pg/pg_basebackup" ]]
 python3 -IB -c 'import socket; assert [name for _, name in socket.if_nameindex()] == ["lo"]'
-if [[ "$test_driver" != packaged_guest.py ]]; then
+if [[ $test_driver == guest_automatic.py || $both == yes ]]; then
+    [[ ${CAS_TEST_GUEST_SHA256:?Expected checksum of the isolated opt-in binary} =~ ^[a-f0-9]{64}$ ]]
+    [[ "$(sha256sum < "$binary")" == "$CAS_TEST_GUEST_SHA256  -" ]]
+    if [[ ${extra[0]} == CAS_TEST_GUEST_MODE=--guest-transition || $both == yes ]]; then
+        [[ "$(sha256sum < "$fallback")" == "11b6710709b639e97cd98d1edb5b0e5e74966abccbc868f54d3aa8428d0018b1  -" ]]
+    else
+        [[ "$(sha256sum < "$fallback")" == "aba8174dc41f89753935b535b34844f0a89abf7c6bd7133f52035ae7f576a7d5  -" ]]
+    fi
+elif [[ "$test_driver" != packaged_guest.py ]]; then
     [[ "$(sha256sum < "$binary")" == "11b6710709b639e97cd98d1edb5b0e5e74966abccbc868f54d3aa8428d0018b1  -" ]]
     [[ "$(sha256sum < "$fallback")" == "aba8174dc41f89753935b535b34844f0a89abf7c6bd7133f52035ae7f576a7d5  -" ]]
 fi
@@ -78,7 +98,7 @@ if [[ $test_driver == pilot_inbox.py ]]; then
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
     extra[0]="CAS_TEST_WALLET_ROOT=$work"
     extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt" "CAS_TEST_INBOX_RECEIPTS=$receipts"
-            "CAS_TEST_WALLET_REVISION=$test_revision")
+            "CAS_TEST_WALLET_REVISION=$test_revision" "CAS_TEST_INBOX_BOTH=$both")
 fi
 support="$work/mint"
 mkdir "$support"

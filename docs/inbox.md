@@ -111,14 +111,15 @@ valid session. Every manual read requires a fresh authorized signature.
 | Reconstructed payment with independently authenticated original admission at or after cutoff | Eligible | Denied |
 | Missing, contradictory or pre-cutoff evidence, or a different owner or route | Denied | Denied |
 
-**Open invitation criterion.** The [manual recovery candidate](planning/guest-recovery.md)
-retains the automatic Lightning inbox for the fixed owner only. Even a new
-ordinary guest receipt requires an authenticated manual claim in this build.
-The guest cannot open the fixed owner's automatic session. The first row's
-automatic eligibility remains unmet. Keep the invitation closed. A Direct
-Cashu delivery to an opted-in wallet follows the separate encrypted,
-recipient-locked path. Success on that path does not grant access to the
-automatic Lightning inbox.
+The signed schema 31 [manual recovery candidate](planning/guest-recovery.md)
+retains the automatic Lightning inbox for the fixed owner only. The
+[schema 32 experiment](planning/guest-automatic.md) adds the first row
+under a separate opt-in for newly admitted ordinary payments. By default
+the guest retains signed manual access only. A guest session cannot open
+the fixed owner's inbox. In the opt-in case at most eight of the 32
+session slots may belong to the guest. Neither Direct Cashu consent nor
+a private MCP grant gives access to the automatic Lightning inbox.
+Keep the invitation closed pending independent review.
 
 The schema 28 invitation rehearsal failed the second and third manual cases.
 Keep the invitation closed until a tested release proves both. An eligible

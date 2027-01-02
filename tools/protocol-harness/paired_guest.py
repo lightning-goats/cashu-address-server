@@ -55,7 +55,7 @@ def inventory(root):
 def reconcile(db, registry, reserve, history, spent=0, *, receipts=3):
     # Reconcile identity *and* amounts. Matching aggregates can hide a lost
     # operation and a different payment of exactly the same denomination.
-    assert receipts in (3, 56)
+    assert receipts in (2, 3, 56)
     backing = 15 * receipts
     assert len(registry["issued"]) == len(set(registry["issued"])) == receipts
     assert set(registry["quotes"]) == set(registry["issued"])

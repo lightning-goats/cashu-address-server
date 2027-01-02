@@ -272,6 +272,7 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
     ) -> Result<Router, &'static str> {
         if let Some(g) = &guest
             && (Some(g.incumbent) != fixed_owner
+                || (g.automatic_since.is_some() && automatic.is_none())
                 || automatic
                     .as_ref()
                     .is_some_and(|a| a.alias != g.incumbent_alias))
@@ -402,8 +403,12 @@ impl<S: ProofStatus + Send + Sync + 'static> Inbox<S> {
         let key = authorize(header, url.as_str(), body, now).ok_or(InboxError::Auth)?;
         // A guest can never mint an incumbent session or trigger relay delivery.
         if self.fixed_owner.is_some_and(|owner| owner != key)
-            && !(matches!(action, Action::List | Action::Export)
-                && self.guest.as_ref().is_some_and(|g| g.owner == key))
+            && !self.guest.as_ref().is_some_and(|g| {
+                g.owner == key
+                    && (matches!(action, Action::List | Action::Export)
+                        || (matches!(action, Action::AutomaticSession)
+                            && g.automatic_since.is_some()))
+            })
         {
             return Err(InboxError::Auth);
         }

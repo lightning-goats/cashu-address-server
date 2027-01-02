@@ -1,4 +1,6 @@
-//! Opt-in, short-lived browser access to new ordinary payments for one alias.
+//! Short-lived browser access to new ordinary payments for one signed owner.
+
+mod guest;
 
 use std::{
     collections::HashMap,
@@ -33,6 +35,13 @@ pub(super) const PATHS: [&str; 4] = [CHALLENGE, SESSION, POLL, EXPORT];
 const SESSION_IDLE_LIMIT: Duration = Duration::from_secs(600);
 const SESSION_ABSOLUTE_LIMIT: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_SESSIONS: usize = 32;
+const MAX_GUEST_SESSIONS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Principal {
+    Incumbent,
+    Guest,
+}
 
 pub struct AutomaticInbox {
     pub(super) alias: String,
@@ -50,22 +59,32 @@ struct Automatic<S> {
 struct Sessions(Mutex<HashMap<[u8; 32], Deadlines>>);
 
 struct Deadlines {
+    principal: Principal,
     idle: Instant,
     absolute: Instant,
 }
 
 impl Sessions {
-    fn issue(&self, now: Instant) -> Result<String, InboxError> {
+    fn issue(&self, now: Instant, principal: Principal) -> Result<String, InboxError> {
         let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
         sessions.retain(|_, deadline| deadline.idle > now);
         let secret: [u8; 32] = rand::random();
         let digest = Sha256::digest(secret).into();
-        if sessions.len() >= MAX_SESSIONS || sessions.contains_key(&digest) {
+        if sessions.len() >= MAX_SESSIONS
+            || sessions.contains_key(&digest)
+            || (principal == Principal::Guest
+                && sessions
+                    .values()
+                    .filter(|s| s.principal == principal)
+                    .count()
+                    >= MAX_GUEST_SESSIONS)
+        {
             return Err(InboxError::Unavailable);
         }
         sessions.insert(
             digest,
             Deadlines {
+                principal,
                 idle: now + SESSION_IDLE_LIMIT,
                 absolute: now + SESSION_ABSOLUTE_LIMIT,
             },
@@ -73,7 +92,11 @@ impl Sessions {
         Ok(URL_SAFE_NO_PAD.encode(secret))
     }
 
-    fn check(&self, headers: &HeaderMap, now: Instant) -> Result<[u8; 32], InboxError> {
+    fn check(
+        &self,
+        headers: &HeaderMap,
+        now: Instant,
+    ) -> Result<([u8; 32], Principal), InboxError> {
         let mut headers = headers.get_all(header::AUTHORIZATION).iter();
         let token = headers
             .next()
@@ -89,8 +112,8 @@ impl Sessions {
         let mut sessions = self.0.lock().map_err(|_| InboxError::Unavailable)?;
         sessions.retain(|_, deadline| deadline.idle > now);
         sessions
-            .contains_key(&digest)
-            .then_some(digest)
+            .get(&digest)
+            .map(|s| (digest, s.principal))
             .ok_or(InboxError::SessionAuth)
     }
 
@@ -252,7 +275,7 @@ async fn session<S: ProofStatus + Send + Sync + 'static>(
     respond(
         async {
             empty_object(&body)?;
-            automatic
+            let owner = automatic
                 .inbox
                 .authorize(
                     Action::AutomaticSession,
@@ -262,7 +285,19 @@ async fn session<S: ProofStatus + Send + Sync + 'static>(
                     &body,
                 )
                 .await?;
-            let token = automatic.sessions.issue(Instant::now())?;
+            let principal = if owner == automatic.owner {
+                Principal::Incumbent
+            } else if automatic
+                .inbox
+                .guest
+                .as_ref()
+                .is_some_and(|g| g.owns(&owner) && g.automatic_since.is_some())
+            {
+                Principal::Guest
+            } else {
+                return Err(InboxError::Auth);
+            };
+            let token = automatic.sessions.issue(Instant::now(), principal)?;
             Ok(json!({"token": token, "expires_in": SESSION_IDLE_LIMIT.as_secs()}))
         }
         .await,
@@ -277,13 +312,16 @@ async fn poll<S: ProofStatus + Send + Sync + 'static>(
 ) -> Response {
     respond(
         async {
-            let digest = automatic.sessions.check(&headers, Instant::now())?;
+            let (digest, principal) = automatic.sessions.check(&headers, Instant::now())?;
             if uri.query().is_some() {
                 return Err(InboxError::Request);
             }
             let page: Page=parse_object(&body)?;
             super::custody_mode(page.custody.as_deref())?;
-            let (operations, next_before) = automatic.poll(page).await?;
+            let (operations, next_before) = match principal {
+                Principal::Incumbent => automatic.poll(page).await?,
+                Principal::Guest => automatic.guest_poll(page).await?,
+            };
             let expires_in = automatic.sessions.refresh(digest, Instant::now())?;
             Ok(json!({"operations": operations, "next_before": next_before, "expires_in": expires_in}))
         }
@@ -299,12 +337,25 @@ async fn export<S: ProofStatus + Send + Sync + 'static>(
 ) -> Response {
     respond(
         async {
-            automatic.sessions.check(&headers, Instant::now())?;
+            let session = automatic.sessions.check(&headers, Instant::now())?;
             if uri.query().is_some() {
                 return Err(InboxError::Request);
             }
             let input: ExportInput = parse_object(&body)?;
-            automatic.export(input.operation, input.retained()?).await
+            let response = match session.1 {
+                Principal::Incumbent => automatic.export(input.operation, input.retained()?).await,
+                Principal::Guest => {
+                    automatic
+                        .guest_export(input.operation, input.retained()?)
+                        .await
+                }
+            }?;
+            // Mint status can finish after the signed session expires.
+            // An export never extends either deadline.
+            if automatic.sessions.check(&headers, Instant::now())? != session {
+                return Err(InboxError::SessionAuth);
+            }
+            Ok(response)
         }
         .await,
     )
@@ -315,17 +366,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guest_principals_cannot_consume_all_incumbent_sessions() {
+        let sessions = Sessions::default();
+        let now = Instant::now();
+        let mut headers = HeaderMap::new();
+        for _ in 0..MAX_GUEST_SESSIONS {
+            let token = sessions.issue(now, Principal::Guest).unwrap();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            let (digest, principal) = sessions.check(&headers, now).unwrap();
+            assert_eq!(principal, Principal::Guest);
+            assert!(sessions.refresh(digest, now).is_ok());
+            assert_eq!(sessions.check(&headers, now).unwrap(), (digest, principal));
+        }
+        assert_eq!(
+            sessions.issue(now, Principal::Guest),
+            Err(InboxError::Unavailable)
+        );
+        let token = sessions.issue(now, Principal::Incumbent).unwrap();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert_eq!(
+            sessions.check(&headers, now).unwrap().1,
+            Principal::Incumbent
+        );
+        assert!(
+            sessions
+                .issue(now + SESSION_IDLE_LIMIT, Principal::Guest)
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn sessions_are_bounded_and_expire_at_the_deadline() {
         let sessions = Sessions::default();
         let now = Instant::now();
-        let token = sessions.issue(now).unwrap();
+        let token = sessions.issue(now, Principal::Incumbent).unwrap();
         assert_eq!(token.len(), 43);
         let mut headers = HeaderMap::new();
         headers.insert(
             header::AUTHORIZATION,
             format!("Bearer {token}").parse().unwrap(),
         );
-        let digest = sessions
+        let (digest, _) = sessions
             .check(&headers, now + SESSION_IDLE_LIMIT - Duration::from_secs(1))
             .unwrap();
         assert_eq!(
@@ -333,9 +420,12 @@ mod tests {
             Err(InboxError::SessionAuth)
         );
         for _ in 1..MAX_SESSIONS {
-            sessions.issue(now).unwrap();
+            sessions.issue(now, Principal::Incumbent).unwrap();
         }
-        assert_eq!(sessions.issue(now), Err(InboxError::Unavailable));
+        assert_eq!(
+            sessions.issue(now, Principal::Incumbent),
+            Err(InboxError::Unavailable)
+        );
         let expired = now + SESSION_IDLE_LIMIT;
         assert_eq!(
             sessions.refresh(digest, expired),
@@ -345,14 +435,14 @@ mod tests {
             sessions.check(&headers, expired),
             Err(InboxError::SessionAuth)
         );
-        assert!(sessions.issue(expired).is_ok());
+        assert!(sessions.issue(expired, Principal::Incumbent).is_ok());
     }
 
     #[test]
     fn active_polls_extend_idle_expiry_until_the_absolute_limit() {
         let sessions = Sessions::default();
         let issued = Instant::now();
-        let token = sessions.issue(issued).unwrap();
+        let token = sessions.issue(issued, Principal::Guest).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             header::AUTHORIZATION,
@@ -362,7 +452,7 @@ mod tests {
         let poll_interval = 5 * 60;
         for elapsed in (poll_interval..limit).step_by(poll_interval as usize) {
             let now = issued + Duration::from_secs(elapsed);
-            let digest = sessions.check(&headers, now).unwrap();
+            let (digest, _) = sessions.check(&headers, now).unwrap();
             assert_eq!(
                 sessions.refresh(digest, now),
                 Ok((limit - elapsed).min(SESSION_IDLE_LIMIT.as_secs()))
@@ -370,7 +460,7 @@ mod tests {
         }
         let absolute_deadline = issued + SESSION_ABSOLUTE_LIMIT;
         let last_second = absolute_deadline - Duration::from_secs(1);
-        let digest = sessions.check(&headers, last_second).unwrap();
+        let (digest, _) = sessions.check(&headers, last_second).unwrap();
         assert_eq!(sessions.refresh(digest, last_second), Ok(1));
         assert_eq!(
             sessions.refresh(digest, absolute_deadline),

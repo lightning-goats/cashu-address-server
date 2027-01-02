@@ -1020,7 +1020,8 @@ fn guest_configuration() -> Result<Option<cashu_address_server::guest::Guest>, &
         "CAS_GUEST_FREE_ALIAS",
         "CAS_GUEST_SINCE_UNIX",
     ];
-    if keys.iter().all(|key| env::var_os(key).is_none()) {
+    let auto = "CAS_GUEST_AUTOMATIC_SINCE_UNIX";
+    if keys.iter().all(|key| env::var_os(key).is_none()) && env::var_os(auto).is_none() {
         return Ok(None);
     }
     if organization_origin() {
@@ -1028,14 +1029,20 @@ fn guest_configuration() -> Result<Option<cashu_address_server::guest::Guest>, &
     }
     let read = |key: &'static str| env::var(key).map_err(|_| key);
     let parse = |name| read(name)?.parse().map_err(|_| name);
-    cashu_address_server::guest::Guest::new(
+    let guest = cashu_address_server::guest::Guest::new(
         parse("CAS_FIXED_FREE_OWNER")?,
         read("CAS_FIXED_FREE_ALIAS")?,
         parse(keys[0])?,
         read(keys[1])?,
         read(keys[2])?.parse().map_err(|_| keys[2])?,
-    )
-    .map(Some)
+    )?;
+    match env::var(auto) {
+        Ok(value) => guest
+            .with_automatic_since(value.parse().map_err(|_| auto)?)
+            .map(Some),
+        Err(env::VarError::NotPresent) => Ok(Some(guest)),
+        Err(_) => Err(auto),
+    }
 }
 
 fn web_enrollment(db: sqlx::PgPool) -> Result<Enrollment, &'static str> {

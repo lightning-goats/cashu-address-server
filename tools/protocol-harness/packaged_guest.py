@@ -96,6 +96,9 @@ class StatusHandler(BaseHTTPRequestHandler):
         assert set(query) == {"Ys"} and 1 <= len(query["Ys"]) <= 64
         reply = expect(self.server.mint.post(self.path, json=query))
         self.server.count += 1
+        if self.server.on_status:
+            callback, self.server.on_status = self.server.on_status, None
+            callback()
         if self.server.pending_sets:
             self.server.pending_sets -= 1
             for state in reply["states"]:
@@ -131,6 +134,7 @@ def local_status(root, mint, *, canonical=False):
         server.hostname = hostname
         server.mint, server.count, server.fault = mint, 0, None
         server.pending_sets = 0
+        server.on_status = None
         name.chmod(0o600)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(root / "status.crt", root / "status.key")
@@ -187,6 +191,10 @@ def export(client, owner, operation, error=None, *, issuer=MINT):
                          {"action": "export"}, expected_error=error)
     if error:
         return
+    return exported_proofs(result, issuer)
+
+
+def exported_proofs(result, issuer=MINT):
     assert result["sats"] == 15 and result["token"].startswith("cashuA")
     payload = json.loads(base64.urlsafe_b64decode(result["token"][6:]))
     entry, = payload["token"]
@@ -343,12 +351,15 @@ class Rehearsal:
         guest_fixture.run("capture" if capture else "restore", source=DATABASE, target=DATABASE,
                           directory=self.directory, socket=self.db, complete=complete)
 
-    def initial(self, base):
+    def migrate(self, version):
         step("schema and native roles")
         run(self.binary, "migrate", env=self.env("migrate"))
         run(PG / "psql", "-Xqw", "-h", self.db, "-U", "cas_migrate", "-d", DATABASE,
             "-v", "ON_ERROR_STOP=1", "-f", self.binary.parent / "deploy/native/roles.sql")
-        assert sql(self.db, "SELECT max(version) FROM _sqlx_migrations WHERE success") == "31"
+        assert sql(self.db, "SELECT max(version) FROM _sqlx_migrations WHERE success") == str(version)
+
+    def initial(self, base, *, automatic=None):
+        self.migrate(32 if automatic else 31)
         with self.services() as processes, ExitStack() as stack:
             first, second, other, payer, next_device = [
                 stack.enter_context(connect(self.root, base, i)) for i in (2, 3, 4, 5, 6)]
@@ -379,11 +390,16 @@ class Rehearsal:
             hashes.add(invoice(payer, "second", zap(self.guest, self.signer)))
             assert len(hashes) == 3
             self.pause.touch()
+            if automatic:
+                automatic.before_rotation(self, base, processes)
             step("guest rotation and independent encrypted history")
             bind(second, self.guest, "second", self.latest, version=1)
             self.history(capture=True)
-            self.adapter.settlement_requests.put_nowait(2)
-            wait_for(lambda: self.issued(3), processes, "both issuances")
+            if automatic:
+                automatic.after_rotation(self, base)
+            else:
+                self.adapter.settlement_requests.put_nowait(2)
+                wait_for(lambda: self.issued(3), processes, "both issuances")
             step("first guest collection")
             items = listing(next_device, self.guest)
             assert len(items) == 2 and all(p["issued"] and p["paid"] for p in items)
@@ -412,7 +428,7 @@ class Rehearsal:
         assert len(self.adapter.issued) == len(self.adapter.quotes) == 3
         assert self.adapter.reserve.pay_attempts == 0 and not self.adapter.errors
 
-    def replay(self, status):
+    def replay(self, status, *, automatic=None):
         assert self.pause.exists()
         op = next(iter(self.receipts))
         for snap in (self.bound, self.before):
@@ -470,6 +486,8 @@ class Rehearsal:
                 assert status.count == count
                 step("fallback "+snap.name)
                 with self.services(fallback=True), ExitStack() as stack:
+                    if automatic:
+                        automatic.after_recovery(self, base)
                     first, second, outsider, incomplete, original, replay = [
                         stack.enter_context(connect(self.root, base, i)) for i in (11, 12, 13, 14, 15, 16)]
                     for path in ["/.well-known/lnurlp/second","/lnurlp/second/callback?amount=15000",
