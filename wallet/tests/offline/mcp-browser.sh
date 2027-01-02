@@ -10,6 +10,10 @@ test -x "$python"
 bin=$(realpath "${2:?PostgreSQL bin directory}")
 cas=$(realpath "${3:?packaged CAS executable}")
 : "${PYTHONPATH:?pass pinned issuer and fixture sources}"
+if [[ -n ${CAS_TEST_PRINCIPAL:-} ]]; then
+    [[ $CAS_TEST_PRINCIPAL == yes && -n ${CAS_TEST_MCP_EDGE:-} && -z ${CAS_TEST_DELIVERY:-} &&
+          -z ${CAS_TEST_COUPLED_FD:-} ]]
+fi
 if [[ -n ${CAS_TEST_MCP_EDGE:-} ]]; then
     [[ $CAS_TEST_MCP_EDGE == yes || $CAS_TEST_MCP_EDGE == python ]]
     [[ $(id -u) != 0 && -x ${CAS_MCP_PYTHON:?} && -n ${CAS_MCP_BUNDLE:?} ]]
