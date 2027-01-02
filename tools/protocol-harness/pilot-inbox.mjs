@@ -17,6 +17,8 @@ import {inheritedMint} from "./test-recovery.mjs";
 import {download, downloadWithGrant, freezePair, restorePairs} from "./historical-wallets.mjs";
 import {Delivery,sendBothWays} from "./full-value.mjs";
 import {reserveReturn} from "./pending-return.mjs";
+import {relayEdge} from "./relay-edge.mjs";
+import {observeRelay} from "./observe-relay.mjs";
 import {failure} from "../tests/offline/fixture.mjs";
 
 const [url,cert] = process.argv.slice(2);
@@ -75,7 +77,7 @@ function relaySocket(ws) {
         else errors.push("unexpected relay method");
     });
 }
-let browser, gateway, oauth, reader, writer, stage="start";
+let browser, gateway, oauth, reader, writer, edge,observer,stage="start";
 
 const count=(index,method,status)=>trace.filter(([i,m,s])=>i===index&&m===method&&s===status).length;
 
@@ -91,6 +93,7 @@ async function profiles(owners,empty=false) {
     browser ??= await chromium.launch({headless:true,executablePath:process.env.CAS_CHROMIUM,
         args:["--disable-background-networking","--host-resolver-rules=MAP lightning-goats.com "+
             new URL(url).host+", MAP wallet.lightning-goats.com "+assets.authority+
+            (edge?", MAP relay.example.com "+edge.authority:"")+
             (gateway?", MAP "+host+" "+gateway.authority:"")+", MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             "--ignore-certificate-errors-spki-list="+trusted]});
     const pages=[], routes=[], passwords=[], fingers=[];
@@ -99,7 +102,7 @@ async function profiles(owners,empty=false) {
         const context=await browser.newContext({serviceWorkers:"allow",
             viewport:index?{width:390,height:840}:{width:1280,height:900}});
         await context.grantPermissions(["local-network-access"],{origin});
-        await context.routeWebSocket(relay+"/**",relaySocket);
+        if (!edge) await context.routeWebSocket(relay+"/**",relaySocket);
         await context.route("**/*",async route=>{
             const req=route.request(), u=new URL(req.url());
             try {
@@ -134,6 +137,7 @@ async function profiles(owners,empty=false) {
             return route.abort();
         });
         const page=await context.newPage();
+        observer?.attach(page,index);
         page.setDefaultTimeout(10000);
         page.on("pageerror",()=>errors.push("page"));
         page.on("response",response=>{
@@ -356,7 +360,7 @@ async function directTrial({pages,fingers,passwords},stale) {
     await disconnect();
     await rpc({op:"check",count:receipts+4});
     console.log("PASS authorized fixture re-spend through MCP, first restored to",automaticSats,
-        "guest to 0, duplicate relay delivery, no second spend after revocation");
+        "guest to 0,",edge?"independent relay,":"duplicate relay delivery,","no second spend after revocation");
     return {references:[paid.receipt_reference,outbound]};
 }
 
@@ -473,6 +477,12 @@ async function run() {
     assert(/^https:\/\/127\.0\.0\.1:[0-9]+$/.test(url));
     const {owners,signer,phase,backup}=await rpc({op:"start"});
     assert(["pilot","capture","replay"].includes(phase));
+    if (process.env.CAS_TEST_NAK) {
+        assert(process.env.CAS_TEST_PACKAGED_ASSETS==="yes");
+        stage="start independent loopback relay";
+        edge=await relayEdge();
+        observer=observeRelay({subscriptions,gifts,delivery:()=>delivery,origin:relay});
+    }
     if (phase==="replay") {
         assets=await walletOrigin({owners,signer,host,relay,variant:"restored-"});
         assert.equal(Boolean(backup.pending),interrupted);
@@ -512,12 +522,22 @@ async function run() {
     await rollback(wallets,references);
 }
 
-try { await run(); }
+try {
+    await run();
+    if (edge) {
+        stage="verify browser publications, responses and subscriptions";
+        edge.verify();
+        if (interrupted) observer.check(1,delivery.publications.length ? 2 : 1);
+        else if (receipts===8) observer.check(10,18);
+        else observer.check(2,2);
+    }
+}
 catch(error) {
     failure(stage,error);
     console.error("Classifications only",JSON.stringify(trace.slice(-12)),errors.length);
 } finally {
     if (browser) await browser.close();
+    await edge?.close();
     assets?.close();
     await writer?.close();
     await reader?.close();
