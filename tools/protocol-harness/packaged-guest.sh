@@ -10,6 +10,19 @@ receipts=1
 both=no
 binding=no
 interrupted=no
+network_relay=no
+if [[ ${1:-} == --nak ]]; then
+    [[ $# == 7 ]]
+    case "$2" in
+        --inbox|--inbox-both|--delivery|--binding-return|--binding-return-both) ;;
+        *) exit 2 ;;
+    esac
+    : "${CAS_TEST_WALLET_PAIR:?Use the verified offline browser pair}"
+    [[ ${CAS_TEST_NAK:?Path to reviewed nak} == /* && -x $CAS_TEST_NAK && ! -L $CAS_TEST_NAK ]]
+    [[ ${CAS_TEST_NAK_SHA256:?Independent pin for nak} =~ ^[a-f0-9]{64}$ ]]
+    network_relay=yes
+    shift
+fi
 if [[ ${1:-} == --binding-return || ${1:-} == --binding-return-both ]]; then
     : "${CAS_TEST_WALLET_PAIR:?Use the verified offline browser pair}"
     interrupted=yes
@@ -112,6 +125,7 @@ if [[ $test_driver == pilot_inbox.py ]]; then
     install -m 0644 "$here"/historical-wallets.mjs "$work/wallet/agent/"
     install -m 0644 "$here"/full-value.mjs "$work/wallet/agent/"
     install -m 0644 "$here"/pending-return.mjs "$work/wallet/agent/"
+    install -m 0644 "$here"/{relay-edge,observe-relay}.mjs "$work/wallet/agent/"
     if [[ -n ${CAS_TEST_WALLET_PAIR:-} ]]; then
         [[ $test_revision == c879c868e716e261d8cd8d5858b2626131b05164 ]]
         python3 -IB "$here/wallet_pair.py" extract "$CAS_TEST_WALLET_PAIR" "$work/wallet-pair"
@@ -120,8 +134,13 @@ if [[ $test_driver == pilot_inbox.py ]]; then
     if [[ $binding == yes ]]; then
         test_driver=historical_wallets.py
     fi
+    names=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com
+    if [[ $network_relay == yes ]]; then
+        names+=,DNS:relay.example.com
+        extra+=("CAS_TEST_NAK=$CAS_TEST_NAK" "CAS_TEST_NAK_SHA256=$CAS_TEST_NAK_SHA256")
+    fi
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-        -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com' \
+        -subj /CN=localhost -addext "subjectAltName=$names" \
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
     extra[0]="CAS_TEST_WALLET_ROOT=$work"
     extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt" "CAS_TEST_INBOX_RECEIPTS=$receipts"
@@ -135,7 +154,24 @@ git -C "$nutshell" archive HEAD | tar -xf - -C "$support"
 reserve="$work/deploy/breez-reserve"
 (
     cd "$support"
-    git apply "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
+    # A temporary path below a worktree can make git apply silently
+    # skip every upstream path. Pin each patched file, including the
+    # one that differs between the two allowed Goats revisions.
+    GIT_CEILING_DIRECTORIES="$(dirname "$PWD")" git apply \
+        "$reserve/mint/nutshell.patch" "$reserve/mint/runtime-deps.patch"
+    case "$goats_commit" in
+        43b57eb612cdad644feec2e4ab82ad3a3b98a4ad) write=d63c6897b9457b29c17fd1da915e99b97c38c6d8a8fa8ca2f46b5a4f752880d8 ;;
+        f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c) write=a72db7ecfe72dac472fc090ff9f534c1e0acba1ae4d42a80e1462bf926651a09 ;;
+        *) exit 2 ;;
+    esac
+    sha256sum --check --strict --quiet <<EOF
+$write  cashu/mint/db/write.py
+ab91cc9cb4af2d990b6f6cd5e5bfe5f3e32d6ab731ecf7d5d03cb4c7e757c091  cashu/mint/ledger.py
+35562475467f2141af8632fd44d964956d3aa4f2cffa91d5405208a7659be96f  cashu/mint/watchdog.py
+862e8e44110788ffb3969f9f9a57292a1ce0226bc54b8e47cabce5e2dac5fac9  cashu/lightning/__init__.py
+c9653f0f42e66a097d74d77d7309a705ea775d56d4e83b3fc66505931f4d5a5e  pyproject.toml
+effedf14f87f2238172f3b2251ef515075c9ff927f9edcf3ca7cc437e044742c  poetry.lock
+EOF
 )
 install -m 0644 "$reserve/mint/adapter.py" "$support/cashu/lightning/goats_reserve.py"
 install -m 0644 "$reserve/mint/"{goats_watchdog,goats_fee_conversion}.py "$support/cashu/lightning/"

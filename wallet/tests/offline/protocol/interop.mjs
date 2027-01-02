@@ -5,6 +5,7 @@ import {hex} from "@scure/base";
 import {finalizeEvent,verifyEvent} from "nostr-tools/pure";
 import {encrypt as legacyFixture} from "nostr-tools/nip04";
 import {failure} from "../fixture.mjs";
+import {balance} from "../../../src/wallet.js";
 import {collect, methods, now, pair, revoke, sha} from "./account.mjs";
 import {connect} from "./client.mjs";
 import {lab} from "./lab.mjs";
@@ -31,7 +32,7 @@ async function roundTrip(value) {
     assert.equal(read?.text,value);
     return read.text;
 }
-async function run() {
+async function run(network) {
     const wallet = await lab(process.argv[2]);
     const {config,rpc,snapshot} = wallet;
     const wires = [];
@@ -121,10 +122,21 @@ async function run() {
         stage = "lost NWC response";
         const second = await rpc({op:"order",msat:21000});
         const event = client.request("pay_invoice",{invoice:second.invoice,amount:21000});
-        loseNextReply();
-        assert.equal(await client.send(event,true),null);
-        for (let i=0;i<200 && !metrics.dropped;i++) await new Promise(resolve=>setTimeout(resolve,25));
-        assert.equal(metrics.dropped,1);
+        if (network) {
+            await network.leaveUnread(client.wire,event,b.id);
+        } else {
+            loseNextReply();
+            assert.equal(await client.send(event,true),null);
+            for (let i=0;i<200 && !metrics.dropped;i++) await new Promise(resolve=>setTimeout(resolve,25));
+            assert.equal(metrics.dropped,1);
+        }
+        const committed = await snapshot();
+        assert.equal(committed.calls.dispatch,2);
+        assert.equal(committed.calls.settled,2);
+        assert.equal(committed.melts,2);
+        assert.equal(committed.backing,254);
+        assert.equal(committed.outstanding,254);
+        assert.equal(committed.fees,0);
         await wallet.reopen();
         client.wire.close();
         client = await connect(pairingUri(b));
@@ -132,6 +144,7 @@ async function run() {
         const paid = (await client.send(event)).result;
         await verifyPayment(paid,second,1000);
         assert.deepEqual(await ok("pay_invoice",{invoice:second.invoice}),paid);
+        assert.deepEqual(await snapshot(),committed);
         assert.equal((await ok("get_balance")).balance,254000);
         const found = await ok("lookup_invoice",{payment_hash:second.payment_hash,invoice:second.invoice});
         assert.equal(found.preimage,paid.preimage);
@@ -218,8 +231,15 @@ async function run() {
         assert.equal(await response(wallet,b.id,spoof),undefined);
         assert.equal(await response(wallet,a.id,event),undefined);
         assert.equal(await response(wallet,b.id,{...event,content:"changed"}),undefined);
-        assert.equal(await client.send({...event,content:"changed"},true),null);
-        assert.equal(metrics.rejected,1);
+        // A fresh ID ensures refusal cannot be attributed to a duplicate.
+        const changed = {...client.request("get_balance"),content:"changed"};
+        assert.equal(await response(wallet,b.id,changed),undefined);
+        if (network) {
+            await network.refused(client.wire,changed);
+        } else {
+            assert.equal(await client.send(changed,true),null);
+            assert.equal(metrics.rejected,1);
+        }
         for (const phase of ["locked","background","closed","disconnected"]) {
             wallet.live = false;
             const prior = (await wallet.session.read()).box.revision;
@@ -232,7 +252,11 @@ async function run() {
         assert.equal(await info(wallet,b.id),undefined);
         assert.equal(await client.send(event,true),null);
         assert.equal((await sdk.getBalance()).balance,254000);
-        assert.equal((await snapshot()).calls.dispatch,2);
+        const final = await wallet.state();
+        assert.equal(final.pending,null);
+        assert.equal(balance(final),254);
+        assert.deepEqual(await snapshot(),counts);
+        console.log("PASS wallet and issuer 254 sats, two mock external sends charged one sat each");
         assert.equal(wallet.errors,0);
         console.log("PASS signer, correlation, encryption refusal, expiration, lifecycle flags, durable revocation");
     } finally {
@@ -245,4 +269,18 @@ async function assertNoSelfPayment(client,invoice) {
     const reply = await client.call("pay_invoice",{invoice:invoice.invoice});
     assert.equal(reply.error.code,"RESTRICTED");
 }
-await run().catch(e=>failure(stage,e));
+let network;
+try {
+    if (process.argv[3] === "--nak") {
+        stage = "independent loopback relay";
+        const {loopback} = await import("./loopback.mjs");
+        network = await loopback();
+    }
+    stage = "wallet";
+    await run(network);
+    network?.verify();
+} catch (error) {
+    failure(stage,error);
+} finally {
+    await network?.close();
+}

@@ -50,11 +50,12 @@ an internal melt or a change to fees.
 
 The protocol harness is an isolated experiment, outside the app build.
 Use the same patched source and interpreter. The protocol tests also
-need the client dependencies pinned in `protocol/package.json`. Use an
-isolated test dependency tree, or point `NODE_PATH` at matching, already
-available client packages. No client package is a product requirement.
+need the client dependencies in [the protocol lockfile](protocol/package-lock.json).
+Use a separate offline dependency tree. No client package is a product
+requirement.
 
 ```sh
+npm --prefix protocol ci --offline --ignore-scripts --no-audit --no-fund
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/writer.mjs "$PYTHON"
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/interop.mjs "$PYTHON"
 PYTHONPATH="$PATCHED:$ISSUER_TESTS" node protocol/lifecycle.mjs "$PYTHON"
@@ -134,6 +135,11 @@ any upgrade. An ephemeral certificate is trusted only by the test clients
 and never written to disk. The streams stay in memory. No DNS lookup,
 TCP listener, external relay, proxy or system trust change is involved.
 Test connection counts only cover the local relay.
+
+For the two-client test over real loopback TCP, see the
+[independent relay exercise](../../../docs/planning/loopback-relay.md#two-nwc-clients).
+That optional mode requires a separate pinned test executable and a
+network namespace with only loopback. Keep it outside the app build.
 
 ## Simulated same-mint invoice outcome
 

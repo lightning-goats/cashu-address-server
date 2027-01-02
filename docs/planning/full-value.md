@@ -99,7 +99,9 @@ version make that recovery necessary.
 ## Limits
 
 The normal signed-session limits apply. Allow time for each browser
-to reconnect. Stop on any mismatch. The [cold historical recovery](historical-wallets.md)
+to reconnect. Stop on any mismatch. For a separate relay process and
+browser WebSockets over TLS, see the [loopback relay exercise](loopback-relay.md).
+The [cold historical recovery](historical-wallets.md)
 and [interrupted MCP return](paired-rehearsal.md#combined-browser-recovery)
 cover different failure points. Signer, relay, authorization server,
 settlement and backing are disposable. Independent LG1 verification and
