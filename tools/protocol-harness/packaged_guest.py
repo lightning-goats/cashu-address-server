@@ -96,7 +96,11 @@ class StatusHandler(BaseHTTPRequestHandler):
         assert set(query) == {"Ys"} and 1 <= len(query["Ys"]) <= 64
         reply = expect(self.server.mint.post(self.path, json=query))
         self.server.count += 1
-        if self.server.fault == "pending":
+        if self.server.pending_sets:
+            self.server.pending_sets -= 1
+            for state in reply["states"]:
+                state["state"] = "PENDING"
+        elif self.server.fault == "pending":
             reply["states"][0]["state"] = "PENDING"
         elif self.server.fault == "short":
             reply["states"].pop()
@@ -126,6 +130,7 @@ def local_status(root, mint, *, canonical=False):
     with ThreadingUnixStreamServer(str(name), StatusHandler) as server:
         server.hostname = hostname
         server.mint, server.count, server.fault = mint, 0, None
+        server.pending_sets = 0
         name.chmod(0o600)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(root / "status.crt", root / "status.key")

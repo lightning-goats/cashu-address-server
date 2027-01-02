@@ -6,12 +6,18 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 test_driver=packaged_guest.py
 goats_commit=43b57eb612cdad644feec2e4ab82ad3a3b98a4ad
 extra=()
+receipts=1
+if [[ ${1:-} == --inbox-pages ]]; then
+    receipts=54
+    shift
+    set -- --inbox "$@"
+fi
 if [[ ${1:-} == --coupled || ${1:-} == --inbox ]]; then
     wallet=$(realpath -- "${CAS_TEST_WALLET_ROOT:?}")
     test_revision=7767b034e4f21ebb51c8b5bf8dc143aec0b3a2cd
     if [[ $1 == --inbox ]]; then
         test_revision=c879c868e716e261d8cd8d5858b2626131b05164
-        if [[ $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
+        if [[ $receipts == 1 && $(git -C "$wallet" rev-parse HEAD) == 81ed158ead7d4281bff307b61f961eae4dd7f2c9 ]]; then
             test_revision=81ed158ead7d4281bff307b61f961eae4dd7f2c9
         fi
     fi
@@ -71,7 +77,7 @@ if [[ $test_driver == pilot_inbox.py ]]; then
         -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1,DNS:wallet-agent.example.invalid,DNS:wallet.lightning-goats.com' \
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
     extra[0]="CAS_TEST_WALLET_ROOT=$work"
-    extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt"
+    extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt" "CAS_TEST_INBOX_RECEIPTS=$receipts"
             "CAS_TEST_WALLET_REVISION=$test_revision")
 fi
 support="$work/mint"

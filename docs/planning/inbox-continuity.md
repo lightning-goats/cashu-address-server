@@ -93,6 +93,9 @@ fund the exercise before the round trip. The fixed owner's ordinary
 receipt is the only one eligible for automatic collection. Its zap stays
 unspent. The guest's ordinary receipt remains uncollected until **after**
 the payment and revocation. Its presence cannot fund the return.
+This test requires the current fixed-owner boundary. Automatic collection
+of a new ordinary guest payment in the [invitation matrix](../inbox.md#guest-recovery-gate-for-an-invitation-build)
+remains open.
 
 | Checkpoint | Fixed / guest spendable | Cumulative swap inputs in sats |
 | --- | --- | --- |
@@ -111,6 +114,48 @@ The two histories must agree on both distinct receipt references. Separate
 read and return authorization use the private listener. A one-use local
 allowance enables the Python SDK return. The TypeScript client retains
 read access only. A retry or a new ID must never create another debit.
+
+## Two pages of signed receipts
+
+Use the #109 driver and the same command with `--inbox-pages` in place
+of `--inbox`. Allow several minutes per run. The real browser uses
+its normal pacing and the packaged nginx limits. This checks progress
+through a backlog. It cannot predict LG1 throughput.
+
+1. Start with the three HTTPS receipts above. Populate 53 more ordinary
+   fixed-owner payments through the disposable native web socket, with
+   the same claimant, journal, issuer and simulated backing. Capture the
+   exact original proof sets by signed manual export for comparison.
+   Leave both the guest and zap uncollected. There are 56 issuances
+   backed by 840 test sats and 54 eligible operations on two pages.
+2. The local status fixture reports the newest four complete proof sets
+   as pending once. Require four deferrals and no partial credit. The
+   browser test supplies a single HTTP 429 on the export after the first
+   deferral. Browser listing and collection use signed-session HTTPS
+   with the packaged CAS services. No server limit changes.
+3. Check every original input and signature at the mint. Reach all 50
+   other eligible receipts, including four on the second page, before
+   revisiting the first four. Require the exact 54 credits, continued
+   polling without duplication and full history in the Activity view.
+4. Require 810/0 → 809/1 → 810/0 through Send and private MCP. Revoke
+   before starting the manual claim. Apply the same rollback procedure
+   below. Require 810/15 after the manual restoration, 15 still unspent
+   in the original zap and no new issue. Check all 59 swaps and 829 sats
+   of cumulative swap inputs against the spend witness. Require 840
+   backed, 840 outstanding, zero fees and zero outbound attempts at
+   every financial checkpoint.
+
+Both PostgreSQL 16 and 18 passed with #109. At the first four poll
+responses the cumulative export counts were 0, 46, 50 and 54. A later
+attempt to collect a spent receipt after the restricted restart returned
+409. The count stayed at 54. The grant remained revoked. Each browser
+showed both Direct entries, and restoring the guest claim returned all
+four original outputs even with a reordered request.
+
+One separate `--inbox` run on 16 exceeded the test gateway's five-second
+listener startup wait during concurrent test runs. It stopped before
+Direct. The unchanged test passed with fewer concurrent jobs. Run the
+browser drills one at a time when measuring availability separately.
 
 ## Rollback sequence and limits
 

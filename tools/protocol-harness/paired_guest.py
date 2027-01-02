@@ -52,19 +52,21 @@ def inventory(root):
     return guest.commitment(files)
 
 
-def reconcile(db, registry, reserve, history, spent=0):
+def reconcile(db, registry, reserve, history, spent=0, *, receipts=3):
     # Reconcile identity *and* amounts. Matching aggregates can hide a lost
     # operation and a different payment of exactly the same denomination.
-    assert len(registry["issued"]) == len(set(registry["issued"])) == 3
+    assert receipts in (3, 56)
+    backing = 15 * receipts
+    assert len(registry["issued"]) == len(set(registry["issued"])) == receipts
     assert set(registry["quotes"]) == set(registry["issued"])
     assert reserve["attempts"] == 0 and not reserve["sends"]
-    assert len(reserve["receives"]) == len(reserve["paid"]) == 3
+    assert len(reserve["receives"]) == len(reserve["paid"]) == receipts
     funding = {reply["payment_hash"]: reply["amount_sat"]
                for request, reply in reserve["receives"].values()
                if request["amount_sat"] == reply["amount_sat"] == 15}
-    assert len(funding) == 3
+    assert len(funding) == receipts
     assert set(funding) == set(registry["settled_at"]) == set(reserve["paid"])
-    assert sum(funding.values()) == reserve["balance"] == 45
+    assert sum(funding.values()) == reserve["balance"] == backing
     for request, quote in registry["quotes"].values():
         ident = str(uuid.uuid5(uuid.NAMESPACE_URL, "lightning-goats/mint/receive/"+quote["quote"]))
         assert ident in reserve["receives"]
@@ -80,13 +82,13 @@ def reconcile(db, registry, reserve, history, spent=0):
                     for op, (request, quote) in registry["quotes"].items()
                     if request["operation"] == quote["operation"] == op
                     and request["amount_sat"] == 15 and quote["quote"] == "cas-"+op}
-        assert len(rows) == len(expected) == 3 and set(rows) == expected
+        assert len(rows) == len(expected) == receipts and set(rows) == expected
         assert {row[1] for row in rows} == set(funding)
         assert conn.execute("SELECT id, input_fee_ppk, balance, fees_paid FROM keysets "
                             "WHERE active OR balance!=0 OR fees_paid!=0").fetchall() == [
-            (registry["keyset"], 0, 45, 0)]
+            (registry["keyset"], 0, backing, 0)]
         assert conn.execute("SELECT coalesce(sum(amount),0) FROM proofs_used").fetchone() == (spent,)
-        assert conn.execute("SELECT sum(amount) FROM promises WHERE c_ IS NOT NULL").fetchone() == (45+spent,)
+        assert conn.execute("SELECT sum(amount) FROM promises WHERE c_ IS NOT NULL").fetchone() == (backing+spent,)
         for table in ("proofs_pending", "melt_quotes"):
             assert conn.execute("SELECT count(*) FROM "+table).fetchone() == (0,)
         proof_history.compare(conn, history)

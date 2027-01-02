@@ -22,12 +22,18 @@ const cas = "https://lightning-goats.com";
 const mint = "https://mint.lightning-goats.com";
 const origin = "https://wallet.lightning-goats.com";
 const relay = "wss://relay.example.com";
+const receipts=Number(process.env.CAS_TEST_INBOX_RECEIPTS);
+assert([1,54].includes(receipts));
+const automaticSats=receipts*15;
+const deferrals=receipts>1 ? 4 : 0;
+let throttled=false;
 let assets, dropManual=false;
 const host = "wallet-agent.example.invalid";
 const click = (page,id) => page.locator("#"+id).click();
 const text = (page,id) => page.locator("#"+id).textContent();
-const until = async condition => {
-    for (let i=0;i<180;i++) {
+const until = async (condition, timeoutMs=18000) => {
+    const deadline=Date.now()+timeoutMs;
+    while (Date.now()<deadline) {
         if (await condition()) return;
         await pause(100);
     }
@@ -93,6 +99,11 @@ async function profiles(owners) {
                     return route.continue();
                 }
                 if (u.origin===cas && /^\/api\/v1\/inbox(\/automatic)?(\/(challenge|session|poll|export))?$/.test(u.pathname)) {
+                    if (deferrals && !throttled && index===0 && req.method()==="POST" &&
+                        u.pathname==="/api/v1/inbox/automatic/export" && count(0,"export",409)===1) {
+                        throttled=true;
+                        return route.fulfill({status:429,headers:{"access-control-allow-origin":origin},body:""});
+                    }
                     return route.continue();
                 }
                 if (u.origin===mint && /^\/v1\/(info|keys|keysets|keys\/[a-f0-9]+|swap|restore|checkstate)$/.test(u.pathname)) {
@@ -118,6 +129,14 @@ async function profiles(owners) {
             if (u.origin!==cas || response.request().method()!=="POST") return;
             const label=u.pathname.split("/").at(-1);
             trace.push([index,["session","challenge","inbox","export","poll"].includes(label)?label:"unknown",response.status()]);
+            if (deferrals && index===0 && label==="poll") {
+                console.log("Automatic poll",count(0,"poll",200),"exports",count(0,"export",200));
+            }
+            if (deferrals && index===0 && label==="export" &&
+                (response.status()!==200 || count(0,"export",200)%10===0)) {
+                console.log("Automatic inbox totals",count(0,"export",200),"exported",
+                    count(0,"export",409),"deferred",count(0,"export",429),"throttled");
+            }
         });
         await page.exposeFunction("signFixture",event=>rpc({op:"sign",index,event}));
         await page.addInitScript(key=>{
@@ -148,25 +167,39 @@ async function profiles(owners) {
     return {pages,open,fingers};
 }
 
+async function checkHistory(page,expected) {
+    const activity=page.locator("#activity-list li");
+    if (expected>10) {
+        await page.evaluate(()=>{location.hash="activity";});
+        for (let shown=10;shown<expected;shown+=10) {
+            await click(page,"show-earlier-activity");
+            await until(async()=>await activity.count()===Math.min(shown+10,expected));
+        }
+    }
+    assert.equal(await activity.count(),expected);
+}
+
 async function automaticInbox({pages,open}) {
     const [first,second]=pages;
     stage="automatic fixed collection";
     await open(0);
-    await until(async()=>await text(first,"balance")==="15");
+    await until(async()=>await text(first,"balance")===String(automaticSats),deferrals?500000:18000);
     assert.equal(count(0,"session",200),1);
-    assert.equal(count(0,"export",200),1);
-    await rpc({op:"check",count:1});
-    stage="normal second poll";
-    await until(async()=>count(0,"poll",200)>=2);
-    assert.equal(await first.locator("#activity-list li").count(),1);
-    assert.equal(count(0,"export",200),1);
-    console.log("PASS fixed owner signed automatic poll and one exact credit, next poll did not duplicate");
+    assert.equal(count(0,"export",200),receipts);
+    assert.equal(count(0,"export",429),deferrals?1:0);
+    assert.equal(count(0,"export",409),deferrals);
+    await rpc({op:"check",count:receipts});
+    stage="follow-up poll";
+    await until(async()=>count(0,"poll",200)>=(deferrals?4:2));
+    await checkHistory(first,receipts);
+    assert.equal(count(0,"export",200),receipts);
+    console.log("PASS fixed owner signed automatic credits",receipts,"pending deferrals",deferrals,"no duplicate");
     stage="guest is manual";
     await open(1);
     await until(async()=>await text(second,"balance")==="0");
     assert.equal(count(1,"session",401),1);
     assert(!trace.some(([i,m])=>i===1&&["poll","export"].includes(m)));
-    await rpc({op:"check",count:1});
+    await rpc({op:"check",count:receipts});
 }
 
 async function directTrial({pages,fingers}) {
@@ -227,8 +260,8 @@ async function directTrial({pages,fingers}) {
         assert.equal(await text(first,key),value);
     }
     await click(first,"confirm-direct");
-    await until(async()=>await text(first,"balance")==="14"&&await text(second,"balance")==="1");
-    await rpc({op:"check",count:3});
+    await until(async()=>await text(first,"balance")===String(automaticSats-1)&&await text(second,"balance")==="1");
+    await rpc({op:"check",count:receipts+2});
     const outbound=await reference();
     assert.equal(gifts.size,1);
     const history=(await read("wallet_history")).entries;
@@ -267,7 +300,7 @@ async function directTrial({pages,fingers}) {
     await until(async()=>(await text(second,"agent-state")).includes("1 sat allowed"));
     assert.equal((await read("wallet_info")).remaining_sat,0);
     const operation=await writer.review();
-    await until(async()=>await text(first,"balance")==="15"&&await text(second,"balance")==="0");
+    await until(async()=>await text(first,"balance")===String(automaticSats)&&await text(second,"balance")==="0");
     await writer.received();
     const paid=await read("payment_status",operation);
     assert.equal(paid.receipt_reference,await reference());
@@ -279,8 +312,9 @@ async function directTrial({pages,fingers}) {
     await until(async()=>(await text(second,"agent-state")).includes("Read only"));
     await writer.revoked();
     await disconnect();
-    await rpc({op:"check",count:5});
-    console.log("PASS authorized fixture re-spend through MCP, 15/0 to 14/1 to 15/0, duplicate relay delivery, no second spend after revocation");
+    await rpc({op:"check",count:receipts+4});
+    console.log("PASS authorized fixture re-spend through MCP, first restored to",automaticSats,
+        "guest to 0, duplicate relay delivery, no second spend after revocation");
     return [paid.receipt_reference,outbound];
 }
 
@@ -299,7 +333,7 @@ async function interruptClaim({pages}) {
     // pending label. Require both observations on the same render.
     await until(async()=>!dropManual&&(await text(second,"pending-balance")).includes("15 sats expected") &&
         await text(second,"balance")==="0");
-    await rpc({op:"check",count:6});
+    await rpc({op:"check",count:receipts+5});
     stage="close linked build with pending guest credit";
     for (const page of pages) {
         await page.evaluate(()=>{location.hash="settings";});
@@ -350,7 +384,7 @@ async function rollback({pages,open},references) {
     for (const [i,page] of pages.entries()) {
         await page.goto(origin+"/new");
         await open(i,fallback);
-        await until(async()=>await text(page,"balance")===String(i?0:15));
+        await until(async()=>await text(page,"balance")===String(i?0:automaticSats));
         assert(await page.locator("#agent-panel").evaluate(node=>node.hidden));
         assert.deepEqual(await page.locator("#activity-list code").allTextContents(),references);
     }
@@ -358,19 +392,20 @@ async function rollback({pages,open},references) {
     stage="manual original output restore";
     await click(second,"recover");
     await until(async()=>await text(second,"balance")==="15");
-    await until(async()=>count(0,"export",409)===1);
-    assert.equal(count(0,"export",200),1);
+    await until(async()=>count(0,"export",409)>deferrals);
+    assert.equal(count(0,"export",200),receipts);
+    assert.equal(count(0,"export",429),deferrals?1:0);
     assert.equal(count(0,"session",200),2);
     assert.equal(count(1,"session",401),2);
     assert.equal(gifts.size,2);
     console.log("PASS rejected mixed asset pairs, reopened original vaults without link, recovered original pending credit under restricted web fallback");
-    await rpc({op:"check",count:6});
+    await rpc({op:"check",count:receipts+5});
     assert.equal(count(1,"export",200),1);
     assert(!trace.some(([i,m,s])=>s>=400 &&
-        !(i===1 && m==="session" && s===401) && !(i===0 && m==="export" && s===409)));
+        !(i===1 && m==="session" && s===401) && !(i===0 && m==="export" && [409,429].includes(s))));
     assert.deepEqual(errors,[]);
-    for (const page of pages) {
-        assert.equal(await page.locator("#activity-list li").count(),3);
+    for (const [i,page] of pages.entries()) {
+        await checkHistory(page,i?3:receipts+2);
         assert.equal(await page.locator("#activity-list code").count(),2);
         assert(!await page.isVisible("#pending-balance"));
     }
