@@ -19,6 +19,7 @@ from mint_acceptance import wallet_state
 
 DOMAIN = "lightning-goats.com"
 IDENTITIES = ("owner", "guest", "signer")
+CAPTURE_SPENT = 18 if pilot.INTERRUPTED else 19
 
 
 def fingerprint(value):
@@ -62,6 +63,13 @@ class Source:
     def __init__(self, dest):
         self.dest = dest
         self.routes = None
+        self.pending = None
+
+    def observe_return(self, body, promise):
+        assert pilot.INTERRUPTED and self.pending is None
+        output, = body["outputs"]
+        assert output["amount"] == 1
+        self.pending = [output["id"], output["B_"], promise]
 
     def fund(self, trial, base, services, requests):
         assert self.routes is None and len(set(requests)) == len(requests) == 2
@@ -103,7 +111,12 @@ class Source:
 
     def freeze(self, trial, base, services, request):
         guest.step("freeze verified encrypted browser backups and rotate guest")
-        assert request["routes"] == self.routes and len(set(request["references"])) == 2
+        assert request["routes"] == self.routes
+        assert len(set(request["references"])) == len(request["references"]) == (1 if pilot.INTERRUPTED else 2)
+        assert bool(request.get("pending")) == pilot.INTERRUPTED
+        if pilot.INTERRUPTED:
+            assert isinstance(request["pending"], str) and self.pending
+            request["return_output"] = self.pending
         for field in ("stale", "current", "passwords", "bindings"):
             assert len(request[field]) == 2 and all(isinstance(value, str) and value for value in request[field])
         assert trial.pause.exists()
@@ -134,13 +147,15 @@ def capture(root, dest, binary, fallback):
                 guest.local_status(root, trial.adapter.mint, canonical=True) as status:
             trial.migrate(32 if pilot.BOTH else 31)
             with ExitStack() as stack:
-                pilot.exercise(trial, base, db, witness, stack, status, binding=Source(dest))
+                spent = pilot.exercise(trial, base, db, witness, stack, status, binding=Source(dest))
+                assert spent == CAPTURE_SPENT
         registry, reserve = paired.save_state(trial.adapter)
     assert (dest/"browser.json").is_file()
     paired.snapshot(db, dest/"issuer.sqlite3")
-    paired.reconcile(dest/"issuer.sqlite3", registry, reserve, witness, spent=19)
+    paired.reconcile(dest/"issuer.sqlite3", registry, reserve, witness, spent=CAPTURE_SPENT)
     paired.save_cut(root, dest, trial, registry, reserve, witness, (trial.before,), IDENTITIES)
-    print("PASS fixed credit, Direct return and revocation, two untouched historical obligations, pre-invitation physical backup")
+    print("PASS fixed credit, return", "reserved" if pilot.INTERRUPTED else "completed",
+          "and revoked, two original obligations, pre-invitation backup")
 
 
 def verify_identity(trial, browser):
@@ -212,11 +227,15 @@ def recover_wallets(trial, base, db, witness, browser):
     phase = "stale"
     initial = paired.save_state(trial.adapter)
     redeemed = []
+    restored = delivered = False
+    assert bool(browser.get("return_output")) == bool(browser.get("pending")) == pilot.INTERRUPTED
+    if pilot.INTERRUPTED:
+        assert witness["promises"].count(browser["return_output"][2]) == 1
 
     def check(count):
         assert len(redeemed) == count and len(batches) == 2-count
         assert paired.save_state(trial.adapter) == initial
-        paired.reconcile(db, *initial, witness, spent=19+15*count)
+        paired.reconcile(db, *initial, witness, spent=CAPTURE_SPENT + int(delivered) + 15*count)
         for batch in batches.values():
             assert all(wallet_state(mint, p) == "UNSPENT" for p in batch)
         for batch in redeemed:
@@ -224,7 +243,7 @@ def recover_wallets(trial, base, db, witness, browser):
         verify_identity(trial, browser)
 
     def rpc(request):
-        nonlocal phase
+        nonlocal phase, restored, delivered
         op = request["op"]
         if op == "start":
             return {"phase": "replay", "owners": list(map(guest.pub, owners)),
@@ -234,15 +253,48 @@ def recover_wallets(trial, base, db, witness, browser):
             return pilot.sign(owners[request["index"]], request["event"])
         if op == "verified":
             assert request["phase"] == phase
-            check({"stale": 0, "current": 0, "claiming": 2, "final": 2}[phase])
-            phase = {"stale": "current", "current": "claiming", "claiming": "final", "final": "done"}[phase]
+            if phase == "current":
+                assert restored == pilot.INTERRUPTED and not delivered
+            if phase == "delivered":
+                assert restored and delivered
+            check({"stale": 0, "current": 0, "delivered": 0, "claiming": 2, "final": 2}[phase])
+            phase = {"stale": "current", "current": "delivered" if pilot.INTERRUPTED else "claiming",
+                     "delivered": "claiming", "claiming": "final", "final": "done"}[phase]
             return True
         assert op == "http"
         path, method, body = request["path"], request["method"], request.get("body")
         assert (method == "GET" and re.fullmatch(r"/v1/(info|keys|keysets|keys/[a-f0-9]{16,66})", path)
-                or method == "POST" and path in {"/v1/checkstate", "/v1/swap"})
+                or method == "POST" and path in {"/v1/checkstate", "/v1/swap", "/v1/restore"})
+        if path == "/v1/restore":
+            assert phase == "current" and pilot.INTERRUPTED and not restored and request["wallet"] == 1
+            keyset, blinded, expected = browser["return_output"]
+            wanted, = body["outputs"]
+            assert (wanted["id"], wanted["amount"], wanted["B_"]) == (keyset, 1, blinded)
+            response = mint.post(path, json=body)
+            assert response.is_success
+            result = response.json()
+            output, = result["outputs"]
+            signature, = result["signatures"]
+            assert (output["id"], output["amount"], output["B_"]) == (keyset, 1, blinded)
+            assert (signature["id"], signature["amount"]) == (keyset, 1)
+            assert proof_history.promise(None, 0, keyset, 1, blinded, signature["C_"]) == expected
+            restored = True
+            check(0)
+            print("PASS recovered the original return output, no new signing or redemption")
+            return result
+        if path == "/v1/swap" and phase == "delivered":
+            assert restored and not delivered and request["wallet"] == 0
+            coin, = body["inputs"]
+            output, = body["outputs"]
+            assert coin["amount"] == output["amount"] == 1 and json.loads(coin["secret"])[0] == "P2PK"
+            assert wallet_state(mint, coin) == "UNSPENT"
+            response = mint.post(path, json=body)
+            assert response.is_success and wallet_state(mint, coin) == "SPENT"
+            delivered = True
+            check(0)
+            return response.json()
         if path == "/v1/swap":
-            assert phase == "claiming"
+            assert phase == "claiming" and request["wallet"] == 1
             members = tuple(sorted(map(proof_history.spent, body["inputs"])))
             assert members in batches and sum(output["amount"] for output in body["outputs"]) == 15
         response = mint.request(method, path, json=body)
@@ -255,7 +307,7 @@ def recover_wallets(trial, base, db, witness, browser):
     guest.step("fresh profiles against reconstructed addresses")
     check(0)
     run_driver(["node", "wallet/agent/pilot-inbox.mjs", base, trial.root/"server.crt"], rpc)
-    assert phase == "done"
+    assert phase == "done" and restored == delivered == pilot.INTERRUPTED
     check(2)
     with guest.connect(trial.root, base, 16) as client:
         for operation in trial.receipts:
@@ -267,7 +319,7 @@ def replay(root, src, binary, fallback):
     guest.step("recover the source issuer and signer bindings")
     browser = paired.read(src/"browser.json")
     registry, reserve = paired.read(src/"adapter.json"), paired.read(src/"reserve.json")
-    paired.reconcile(src/"issuer.sqlite3", registry, reserve, paired.read(src/"history.json"), spent=19)
+    paired.reconcile(src/"issuer.sqlite3", registry, reserve, paired.read(src/"history.json"), spent=CAPTURE_SPENT)
     with paired.services(root, binary, fallback, src) as (trial, db, witness):
         paired.restore_cut(root, src, trial, IDENTITIES)
         policy(trial, source=False, since=browser["since"])
@@ -284,6 +336,10 @@ def replay(root, src, binary, fallback):
         assert paired.inventory(root/"journal") == paired.inventory(src/"journal")
         assert paired.save_state(trial.adapter) == (registry, reserve)
     paired.reconcile(db, registry, reserve, witness, spent=49)
+    if pilot.INTERRUPTED:
+        with paired.reopened(root, root / "mint", reserve):
+            paired.reconcile(db, registry, reserve, witness, spent=49)
+        print("PASS final cold issuer restart with the same spent inputs and issued outputs")
     print("PASS one recovered cluster, 15/30 spendable, 45 backed, 45 outstanding, 3 original issuances, 0 fees, 0 reserve sends")
 
 

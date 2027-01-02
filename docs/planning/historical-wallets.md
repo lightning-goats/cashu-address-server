@@ -119,12 +119,68 @@ Discard those results. Use one immutable checkout and run one case at a
 time. Keep the normal server limits and proof checks. Stop on an unknown
 result in an attended trial. Disposable retries use fresh test histories.
 
+## Source loss during the private return
+
+To interrupt the same payment after the guest's swap commits, use the
+same verified packages and `CAS_TEST_WALLET_PAIR`. Keep the same
+network isolation, test wallets and dependency pins as above.
+
+```sh
+bash tools/protocol-harness/packaged-guest.sh --binding-return \
+  "$GOATS_F8B4AD9" "$NUTSHELL_WITH_TEST_VENV" "$PG_BIN" \
+  "$CAS_104_BIN" "$CAS_102_BIN"
+```
+
+For a **separate** run with the unsigned schema 32 option, repeat
+the `--binding-both` setup and use `--binding-return-both`. Do not
+mix the binaries or restore permission data from a logical backup.
+
+1. Require the private TypeScript and Python readers to observe
+   the 1 sat spendable guest receipt at 14/1. Pair again under
+   the separate disposable approval. Here the TypeScript SDK
+   [executes the return](../../tools/protocol-harness/pending-return.mjs).
+   Verify the price at review. Drop the committed swap response.
+   The original operation must report 1 sat reserved, 0 spendable,
+   no fee and no returned gift. Deny another request, revoke the
+   consumed grant, deny execution and disconnect. Confirm both
+   current backups still show only the outbound reference.
+2. Preserve the blinded output and its signature commitment in the
+   private trial inventory. The guest route is rotated after the
+   outgoing swap. Shut down the original processes and reconstruct
+   the original identities and all three encrypted route versions
+   from the earlier database and authenticated later history. Keep
+   new work closed. Compare the independent exchange history with
+   the issuer ledger, including the 18 sats in spent inputs.
+3. Restore and discard both stale vaults. Restore the current pair.
+   Require the guest's exact pending operation ID in the decrypted
+   wallet and no restored agent access. Check the original outputs
+   before checking the remaining wallet proofs. Require one NUT-09
+   restore with the original keyset, amount, blinded message, output
+   position and signature. The recipient still has 14, the guest 0.
+   No new lookup, commitment, approval, grant or gift is allowed here.
+4. After reconciling the restored wallet, manually release the
+   existing recipient-locked gift and repeat that delivery. Compare
+   the complete encrypted publications. Only the original fixed
+   recipient may redeem it. Check 15/0, the matching second reference
+   and 19 sats in cumulative inputs. The active controller remains
+   disconnected. This action finishes delivery of an existing
+   commitment. Do not authorize a fresh payment or resolve an alias
+   to replace the recipient.
+5. Recover the same two unspent guest obligations as in the first
+   drill. In the last two clean profiles check 15/30 and require one
+   sent entry and one retained delivery for that original return ID.
+   Check 49 sats in cumulative inputs with 45 backed and outstanding
+   across another issuer restart. Keep all operation data private.
+
 ## Limits
 
-This exercise completes the return **before** losing the source. Use the
-[separate interrupted return](paired-rehearsal.md#combined-browser-recovery)
-for loss during the return, and [inbox rollback](inbox-continuity.md)
-for an interrupted claim. The browser talks to an isolated TLS edge with
+The first two modes complete the return **before** source loss. The
+two interrupted modes keep the original bindings throughout. Use the
+[other interrupted return](paired-rehearsal.md#combined-browser-recovery)
+for a separate post-enrollment browser cluster and its read-only
+relink. Use [inbox rollback](inbox-continuity.md) for an interrupted
+claim and [ordinary Send](full-value.md) for spending change with
+the recipient offline. The browser talks to an isolated TLS edge with
 a disposable issuer. Signing devices, OAuth issuer, relay, settlement and
 reserve are fixtures. Independent LG1 execution, a current protected
 restore, approved zero-rate funding and the attended client remain open.

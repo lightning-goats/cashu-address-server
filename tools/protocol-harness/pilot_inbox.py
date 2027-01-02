@@ -22,6 +22,8 @@ AUTOMATIC = int(os.environ["CAS_TEST_INBOX_RECEIPTS"])
 BOTH = os.environ["CAS_TEST_INBOX_BOTH"] == "yes"
 assert AUTOMATIC in (1, 8, 54) and (not BOTH or AUTOMATIC == 1)
 DELIVERY = AUTOMATIC == 8
+INTERRUPTED = os.environ.get("CAS_TEST_INTERRUPT_RETURN") == "yes"
+assert not INTERRUPTED or AUTOMATIC == 1
 RECEIPTS = AUTOMATIC + 2  # Guest ordinary and incumbent zap
 SWAPS = AUTOMATIC + 4 + 1  # Two Direct legs, then the guest claim
 FIXED_SATS = 15 * AUTOMATIC
@@ -112,6 +114,8 @@ def fund_guest(trial, base, services):
 
 
 def exercise(trial, base, db, history, stack, status, *, binding=None):
+    assert not INTERRUPTED or binding
+    direct_swaps = 3 if INTERRUPTED else 4
     services = stack.enter_context(trial.services())
     owners = (trial.owner, trial.guest)
     batches = []
@@ -153,7 +157,7 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             batches.insert(1, fund_guest(trial, base, services))
             return True
         if op == "checkpoint":
-            assert binding and direct_checked and swaps == 5 and not restores and not rolled_back
+            assert binding and direct_checked and swaps == AUTOMATIC + direct_swaps and not restores and not rolled_back
             binding.freeze(trial, base, services, request)
             return True
         if op == "sign":
@@ -164,11 +168,11 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             # Check both ledgers before Direct, after each leg, at the
             # lost reply and after recovery. Amounts count inputs consumed.
             assert not pending and status.pending_sets == 0
-            consumed = FIXED_SATS + {0: 0, 2: 2, 4: 4, 5: 19}[swaps - AUTOMATIC]
+            consumed = FIXED_SATS + {0: 0, 2: 2, 3: 3, 4: 4, 5: 19}[swaps - AUTOMATIC]
             initial = BOTH and swaps < SWAPS
             assert len(batches) == RECEIPTS - int(initial)
             paired.reconcile(db, *paired.save_state(trial.adapter), history, spent=consumed, receipts=len(batches))
-            if swaps == AUTOMATIC + 4:
+            if swaps == AUTOMATIC + direct_swaps:
                 direct_checked = True
             for i, batch in enumerate(batches):
                 expected = "SPENT" if i < AUTOMATIC or (i == AUTOMATIC and swaps == SWAPS) else "UNSPENT"
@@ -208,12 +212,17 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             else:
                 assert [item["amount"] for item in body["inputs"]] == [1]
                 assert [item["amount"] for item in body["outputs"]] == [1]
+                if INTERRUPTED:
+                    # Original Send, guest collection, guest return commitment.
+                    assert request["wallet"] == (0, 1, 1)[swaps - AUTOMATIC]
             swaps += 1
         if path == "/v1/restore":
             assert rolled_back and restores == 0
         answer = mint.request(method, path, json=body)
         assert answer.is_success
         result = answer.json()
+        if INTERRUPTED and path == "/v1/swap" and swaps == AUTOMATIC + direct_swaps:
+            binding.observe_return(body, history["promises"][-1])
         if path == "/v1/swap" and swaps == SWAPS:
             # The SDK can sort the wire outputs when it submits a swap.
             # Bind each restore to its index at issuance, not its position
@@ -243,13 +252,13 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
         return result
 
     run_driver(["node", "wallet/agent/pilot-inbox.mjs", base, trial.root / "server.crt"], rpc)
-    expected = (AUTOMATIC+4, 0, False) if binding or DELIVERY else (SWAPS, 1, True)
+    expected = (AUTOMATIC+direct_swaps, 0, False) if binding or DELIVERY else (SWAPS, 1, True)
     assert (swaps, restores, rolled_back) == expected and not trial.adapter.errors
     assert guest.sql(trial.db, "SELECT count(*) FROM personal_issuance") == str(RECEIPTS)
     assert guest.sql(trial.db, "SELECT count(*) FROM public_profile") == "0"
     if DELIVERY:
         return delivery.finish()
-    return FIXED_SATS+19
+    return FIXED_SATS+(direct_swaps if binding else 19)
 
 
 def main():

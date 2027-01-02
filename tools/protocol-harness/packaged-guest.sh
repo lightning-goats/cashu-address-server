@@ -9,6 +9,14 @@ extra=()
 receipts=1
 both=no
 binding=no
+interrupted=no
+if [[ ${1:-} == --binding-return || ${1:-} == --binding-return-both ]]; then
+    : "${CAS_TEST_WALLET_PAIR:?Use the verified offline browser pair}"
+    interrupted=yes
+    mode=${1/-return/}
+    shift
+    set -- "$mode" "$@"
+fi
 if [[ ${1:-} == --guest-automatic || ${1:-} == --guest-transition ]]; then
     [[ $# == 6 ]]
     test_driver=guest_automatic.py
@@ -103,6 +111,7 @@ if [[ $test_driver == pilot_inbox.py ]]; then
     install -m 0644 "$here"/pilot-{inbox,assets}.mjs "$work/wallet/agent/"
     install -m 0644 "$here"/historical-wallets.mjs "$work/wallet/agent/"
     install -m 0644 "$here"/full-value.mjs "$work/wallet/agent/"
+    install -m 0644 "$here"/pending-return.mjs "$work/wallet/agent/"
     if [[ -n ${CAS_TEST_WALLET_PAIR:-} ]]; then
         [[ $test_revision == c879c868e716e261d8cd8d5858b2626131b05164 ]]
         python3 -IB "$here/wallet_pair.py" extract "$CAS_TEST_WALLET_PAIR" "$work/wallet-pair"
@@ -116,7 +125,8 @@ if [[ $test_driver == pilot_inbox.py ]]; then
         -keyout "$work/server.key" -out "$work/server.crt" 2>"$work/openssl.log"
     extra[0]="CAS_TEST_WALLET_ROOT=$work"
     extra+=("NODE_EXTRA_CA_CERTS=$work/server.crt" "CAS_TEST_INBOX_RECEIPTS=$receipts"
-            "CAS_TEST_WALLET_REVISION=$test_revision" "CAS_TEST_INBOX_BOTH=$both")
+            "CAS_TEST_WALLET_REVISION=$test_revision" "CAS_TEST_INBOX_BOTH=$both"
+            "CAS_TEST_INTERRUPT_RETURN=$interrupted")
 fi
 support="$work/mint"
 mkdir "$support"

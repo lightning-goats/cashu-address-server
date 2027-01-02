@@ -78,6 +78,24 @@ and all observed change to get the cumulative swap input total. This
 reuse of funds leaves 150 sats backed and 150 outstanding throughout,
 including 30 sats still unclaimed.
 
+## HOME result
+
+On PostgreSQL 16 and 18 the packaged #109 pair and verified #104 and
+#102 inputs reached all nine checkpoints. Each run spent 3 sats of
+change in the final return. The issuer recorded 619 sats of cumulative
+inputs across 28 swaps. The 16 restores repeated the original signed
+outputs without another swap. Both histories retained the same ten
+references, with 120/0 spendable before shutdown. A cold issuer restart
+confirmed 150 backed and outstanding, zero fees and zero outgoing
+reserve payments.
+
+The initial run checked the balance too early after disconnect, while
+the wallet was still checking its proofs. Wait for the computed amount
+and verify the pending display separately. A simpler six-leg control
+passed on 16 using exact denominations with **zero change**. It could
+not show change recovery. The two intervening 1 sat sends in this
+version make that recovery necessary.
+
 ## Limits
 
 The normal signed-session limits apply. Allow time for each browser

@@ -16,6 +16,7 @@ import {verifyEvent} from "nostr-tools/pure";
 import {inheritedMint} from "./test-recovery.mjs";
 import {download, downloadWithGrant, freezePair, restorePairs} from "./historical-wallets.mjs";
 import {Delivery,sendBothWays} from "./full-value.mjs";
+import {reserveReturn} from "./pending-return.mjs";
 import {failure} from "../tests/offline/fixture.mjs";
 
 const [url,cert] = process.argv.slice(2);
@@ -26,6 +27,7 @@ const origin = "https://wallet.lightning-goats.com";
 const relay = "wss://relay.example.com";
 const receipts=Number(process.env.CAS_TEST_INBOX_RECEIPTS);
 const both=process.env.CAS_TEST_INBOX_BOTH==="yes";
+const interrupted=process.env.CAS_TEST_INTERRUPT_RETURN==="yes";
 assert([1,8,54].includes(receipts));
 const automaticSats=receipts*15;
 const deferrals=receipts===54 ? 4 : 0;
@@ -308,11 +310,17 @@ async function directTrial({pages,fingers,passwords},stale) {
     await disconnect();
     console.log("PASS ordinary Send, native address resolution and recheck, both private SDKs saw exact 1 sat credit before manual claim");
 
-    stage="independent SDK return";
+    stage="private return connection";
     await pair(true);
-    oauth.approvePythonReturn();
-    writer=pythonClient(input);
-    await writer.ready();
+    if (interrupted) {
+        assert(stale);
+        writer=await oauth.connect("wallet:read wallet:prepare wallet:execute");
+        assert.equal((await writer.listTools()).tools.length,7);
+    } else {
+        oauth.approvePythonReturn();
+        writer=pythonClient(input);
+        await writer.ready();
+    }
     oauth.verify();
     await second.click("#agent-allowance summary");
     await second.fill("#agent-destination","first@lightning-goats.com");
@@ -322,6 +330,17 @@ async function directTrial({pages,fingers,passwords},stale) {
     await until(async()=>(await text(second,"agent-state")).includes("1 sat allowed"));
     assert.equal((await read("wallet_info")).remaining_sat,0);
     if (stale) stale.push(await downloadWithGrant(second,passwords[1],mint));
+    if (interrupted) {
+        stage="lose committed return before delivery and revoke";
+        delivery=new Delivery();
+        const pending=await reserveReturn({writer,read,second,click,until,text,delivery});
+        await disconnect();
+        assert.equal(gifts.size,1);
+        assert.deepEqual(lookups,[[0,"second"],[0,"second"],[1,"first"],[1,"first"],[1,"first"],[1,"first"]]);
+        await rpc({op:"check",count:receipts+3});
+        console.log("PASS committed private return, reply lost, grant consumed and revoked, no return published");
+        return {references:[outbound],pending};
+    }
     const operation=await writer.review();
     await until(async()=>await text(first,"balance")===String(automaticSats)&&await text(second,"balance")==="0");
     await writer.received();
@@ -338,7 +357,7 @@ async function directTrial({pages,fingers,passwords},stale) {
     await rpc({op:"check",count:receipts+4});
     console.log("PASS authorized fixture re-spend through MCP, first restored to",automaticSats,
         "guest to 0, duplicate relay delivery, no second spend after revocation");
-    return [paid.receipt_reference,outbound];
+    return {references:[paid.receipt_reference,outbound]};
 }
 
 async function interruptClaim({pages}) {
@@ -456,8 +475,10 @@ async function run() {
     assert(["pilot","capture","replay"].includes(phase));
     if (phase==="replay") {
         assets=await walletOrigin({owners,signer,host,relay,variant:"restored-"});
+        assert.equal(Boolean(backup.pending),interrupted);
+        if (interrupted) delivery=new Delivery();
         await restorePairs({owners,mint,origin,backup,rpc,until,click,text,count,trace,errors,gifts,lookups,
-            fresh:()=>profiles(owners,true),stageAt:label=>{stage=label;}});
+            delivery,fresh:()=>profiles(owners,true),stageAt:label=>{stage=label;}});
         return;
     }
     gateway=await stagedGateway(process.cwd(),process.env.CAS_MCP_BUNDLE);
@@ -465,7 +486,7 @@ async function run() {
     const wallets=await profiles(owners);
     await automaticInbox(wallets);
     const stale=phase==="capture"?[]:undefined;
-    const references=await directTrial(wallets,stale);
+    const {references,pending}=await directTrial(wallets,stale);
     if (receipts===8) {
         assert.equal(phase,"pilot");
         await writer.close();
@@ -484,7 +505,7 @@ async function run() {
     if (stale) {
         stage="capture encrypted backups before source exit";
         assert.deepEqual(errors,[]);
-        await freezePair({wallets,stale,references,rpc,click,text});
+        await freezePair({wallets,stale,references,pending,rpc,click,text,until});
         return;
     }
     await interruptClaim(wallets);
