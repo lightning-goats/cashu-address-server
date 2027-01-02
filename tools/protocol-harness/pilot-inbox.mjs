@@ -15,6 +15,7 @@ import {chromium} from "playwright";
 import {verifyEvent} from "nostr-tools/pure";
 import {inheritedMint} from "./test-recovery.mjs";
 import {download, downloadWithGrant, freezePair, restorePairs} from "./historical-wallets.mjs";
+import {Delivery,sendBothWays} from "./full-value.mjs";
 import {failure} from "../tests/offline/fixture.mjs";
 
 const [url,cert] = process.argv.slice(2);
@@ -25,9 +26,10 @@ const origin = "https://wallet.lightning-goats.com";
 const relay = "wss://relay.example.com";
 const receipts=Number(process.env.CAS_TEST_INBOX_RECEIPTS);
 const both=process.env.CAS_TEST_INBOX_BOTH==="yes";
-assert([1,54].includes(receipts));
+assert([1,8,54].includes(receipts));
 const automaticSats=receipts*15;
-const deferrals=receipts>1 ? 4 : 0;
+const deferrals=receipts===54 ? 4 : 0;
+let delivery;
 let throttled=false;
 let assets, dropClaim=false;
 const host = "wallet-agent.example.invalid";
@@ -46,22 +48,26 @@ const subscriptions = new Map(), gifts = new Set();
 
 function relaySocket(ws) {
     const send = frame=>ws.send(JSON.stringify(frame));
+    const replay=(sub,value)=>{
+        if (value.tags.some(([tag,p])=>tag==="p"&&sub.allowed.includes(p))) {
+            sub.send(["EVENT",sub.id,value]);
+            sub.send(["EVENT",sub.id,value]);
+        }
+    };
     ws.onClose(()=>subscriptions.delete(ws));
     ws.onMessage(raw=>{
         const [method,value,filter]=JSON.parse(raw);
         if (method==="REQ") {
             assert.deepEqual(filter.kinds,[1059]);
-            subscriptions.set(ws,{send,id:value,allowed:filter["#p"]});
+            const sub={send,id:value,allowed:filter["#p"]};
+            subscriptions.set(ws,sub);
+            if (delivery) for (const event of delivery.stored.values()) replay(sub,event);
             send(["EOSE",value]);
         } else if (method==="EVENT") {
             assert(value.kind===1059 && verifyEvent(value));
             gifts.add(value.id);
-            for (const sub of subscriptions.values()) {
-                if (value.tags.some(([tag,p])=>tag==="p"&&sub.allowed.includes(p))) {
-                    sub.send(["EVENT",sub.id,value]);
-                    sub.send(["EVENT",sub.id,value]);
-                }
-            }
+            delivery?.record(value,raw);
+            for (const sub of subscriptions.values()) replay(sub,value);
             send(["OK",value.id,true,""]);
         } else if (method==="CLOSE") subscriptions.delete(ws);
         else errors.push("unexpected relay method");
@@ -113,7 +119,8 @@ async function profiles(owners,empty=false) {
                     const headers={"access-control-allow-origin":origin,"access-control-allow-methods":"GET, POST",
                         "access-control-allow-headers":"content-type"};
                     if (req.method()==="OPTIONS") return route.fulfill({status:204,headers});
-                    const data=await rpc({op:"http",method:req.method(),path:u.pathname,body:req.postDataJSON()});
+                    const data=await rpc({op:"http",wallet:index,method:req.method(),path:u.pathname,body:req.postDataJSON()});
+                    if (u.pathname==="/v1/swap" && delivery?.drop(index)) return route.fulfill({status:502,json:{},headers});
                     if (index===1 && dropClaim && u.pathname==="/v1/swap") {
                         dropClaim=false;
                         return route.fulfill({status:502,json:{},headers});
@@ -191,7 +198,7 @@ async function automaticInbox({pages,open}) {
     const [first,second]=pages;
     stage="automatic fixed collection";
     await open(0);
-    await until(async()=>await text(first,"balance")===String(automaticSats),deferrals?500000:18000);
+    await until(async()=>await text(first,"balance")===String(automaticSats),receipts>1?500000:18000);
     assert.equal(count(0,"session",200),1);
     assert.equal(count(0,"export",200),receipts);
     assert.equal(count(0,"export",429),deferrals?1:0);
@@ -459,6 +466,21 @@ async function run() {
     await automaticInbox(wallets);
     const stale=phase==="capture"?[]:undefined;
     const references=await directTrial(wallets,stale);
+    if (receipts===8) {
+        assert.equal(phase,"pilot");
+        await writer.close();
+        writer=undefined;
+        await reader.close();
+        reader=undefined;
+        oauth.close();
+        oauth=undefined;
+        await gateway.close();
+        gateway=undefined;
+        delivery=new Delivery();
+        await sendBothWays({delivery,wallets,references,rpc,until,click,text,gifts,subscriptions,
+            trace,lookups,errors,stageAt:label=>{stage=label;}});
+        return;
+    }
     if (stale) {
         stage="capture encrypted backups before source exit";
         assert.deepEqual(errors,[]);
