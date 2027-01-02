@@ -221,7 +221,9 @@ memory in the same test contexts during the switch. Use the separate
 [encrypted restoration drill](paired-rehearsal.md#combined-browser-recovery)
 for fresh profiles after a crash. For six restores against the original
 bindings after loss of the post-admission database, use the
-[historical wallet rehearsal](historical-wallets.md). No check here establishes a current
+[historical wallet rehearsal](historical-wallets.md). For ordinary Send
+in both directions, offline replay and spending recovered change, use the
+[full-value exercise](full-value.md). No check here establishes a current
 production recovery cutoff, LG1 verification, an authorized zero-rate
 funding source or an attended client result. Stop at any discrepancy.
 Report only aggregate results and artifact pins.

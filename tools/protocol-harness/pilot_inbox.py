@@ -13,13 +13,17 @@ import packaged_guest as guest
 import paired_guest as paired
 import proof_history
 from coupled_wallet import run_driver
+from full_value import Transfers
 from mint_acceptance import wallet_state
 
 ORIGIN = "https://lightning-goats.com"
 ISSUER = "https://mint.lightning-goats.com"
 AUTOMATIC = int(os.environ["CAS_TEST_INBOX_RECEIPTS"])
 BOTH = os.environ["CAS_TEST_INBOX_BOTH"] == "yes"
-assert AUTOMATIC in (1, 54) and (not BOTH or AUTOMATIC == 1)
+assert AUTOMATIC in (1, 8, 54) and (not BOTH or AUTOMATIC == 1)
+DELIVERY = AUTOMATIC == 8
+INTERRUPTED = os.environ.get("CAS_TEST_INTERRUPT_RETURN") == "yes"
+assert not INTERRUPTED or AUTOMATIC == 1
 RECEIPTS = AUTOMATIC + 2  # Guest ordinary and incumbent zap
 SWAPS = AUTOMATIC + 4 + 1  # Two Direct legs, then the guest claim
 FIXED_SATS = 15 * AUTOMATIC
@@ -110,6 +114,8 @@ def fund_guest(trial, base, services):
 
 
 def exercise(trial, base, db, history, stack, status, *, binding=None):
+    assert not INTERRUPTED or binding
+    direct_swaps = 3 if INTERRUPTED else 4
     services = stack.enter_context(trial.services())
     owners = (trial.owner, trial.guest)
     batches = []
@@ -118,10 +124,11 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
     swaps = restores = 0
     rolled_back = False
     direct_checked = False
+    delivery = None
     mint = trial.adapter.mint
 
     def rpc(request):
-        nonlocal swaps, restores, rolled_back, direct_checked
+        nonlocal swaps, restores, rolled_back, direct_checked, delivery
         op = request["op"]
         if op == "start":
             return {"owners": [guest.pub(owner) for owner in owners], "signer": guest.pub(trial.signer),
@@ -133,18 +140,24 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             batches.extend(enroll(trial, base, services, request["routes"]))
             # Defer the four newest entries until after the second page.
             # Match every swap to the exact expected original set in order.
-            status.pending_sets = 4 if AUTOMATIC > 1 else 0
+            status.pending_sets = 4 if AUTOMATIC == 54 else 0
             fixed = batches[:AUTOMATIC]
             pending.extend(fixed[status.pending_sets:] + fixed[:status.pending_sets])
             guest.step("inbox browsers")
             return True
         assert batches
+        if op == "delivery-start":
+            assert DELIVERY and not binding and direct_checked and not delivery and swaps == AUTOMATIC + 4
+            delivery = Transfers(trial, db, history, batches)
+            return True
+        if op == "delivery-check":
+            return delivery.confirm(request["step"])
         if op == "fund-guest":
             assert not binding and BOTH and direct_checked and swaps == AUTOMATIC + 4 and len(batches) == 2
             batches.insert(1, fund_guest(trial, base, services))
             return True
         if op == "checkpoint":
-            assert binding and direct_checked and swaps == 5 and not restores and not rolled_back
+            assert binding and direct_checked and swaps == AUTOMATIC + direct_swaps and not restores and not rolled_back
             binding.freeze(trial, base, services, request)
             return True
         if op == "sign":
@@ -155,11 +168,11 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             # Check both ledgers before Direct, after each leg, at the
             # lost reply and after recovery. Amounts count inputs consumed.
             assert not pending and status.pending_sets == 0
-            consumed = FIXED_SATS + {0: 0, 2: 2, 4: 4, 5: 19}[swaps - AUTOMATIC]
+            consumed = FIXED_SATS + {0: 0, 2: 2, 3: 3, 4: 4, 5: 19}[swaps - AUTOMATIC]
             initial = BOTH and swaps < SWAPS
             assert len(batches) == RECEIPTS - int(initial)
             paired.reconcile(db, *paired.save_state(trial.adapter), history, spent=consumed, receipts=len(batches))
-            if swaps == AUTOMATIC + 4:
+            if swaps == AUTOMATIC + direct_swaps:
                 direct_checked = True
             for i, batch in enumerate(batches):
                 expected = "SPENT" if i < AUTOMATIC or (i == AUTOMATIC and swaps == SWAPS) else "UNSPENT"
@@ -186,6 +199,8 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
         method, path, body = request["method"], request["path"], request.get("body")
         assert (method == "GET" and re.fullmatch(r"/v1/(info|keys|keysets|keys/[a-f0-9]{16,66})", path)
                 or method == "POST" and path in {"/v1/checkstate", "/v1/swap", "/v1/restore"})
+        if delivery and path in {"/v1/swap", "/v1/restore"}:
+            return delivery.exchange(request["wallet"], path, body)
         if path == "/v1/swap":
             assert swaps < SWAPS
             if swaps < AUTOMATIC or swaps == SWAPS - 1:
@@ -197,12 +212,17 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
             else:
                 assert [item["amount"] for item in body["inputs"]] == [1]
                 assert [item["amount"] for item in body["outputs"]] == [1]
+                if INTERRUPTED:
+                    # Original Send, guest collection, guest return commitment.
+                    assert request["wallet"] == (0, 1, 1)[swaps - AUTOMATIC]
             swaps += 1
         if path == "/v1/restore":
             assert rolled_back and restores == 0
         answer = mint.request(method, path, json=body)
         assert answer.is_success
         result = answer.json()
+        if INTERRUPTED and path == "/v1/swap" and swaps == AUTOMATIC + direct_swaps:
+            binding.observe_return(body, history["promises"][-1])
         if path == "/v1/swap" and swaps == SWAPS:
             # The SDK can sort the wire outputs when it submits a swap.
             # Bind each restore to its index at issuance, not its position
@@ -232,10 +252,13 @@ def exercise(trial, base, db, history, stack, status, *, binding=None):
         return result
 
     run_driver(["node", "wallet/agent/pilot-inbox.mjs", base, trial.root / "server.crt"], rpc)
-    expected = (5, 0, False) if binding else (SWAPS, 1, True)
+    expected = (AUTOMATIC+direct_swaps, 0, False) if binding or DELIVERY else (SWAPS, 1, True)
     assert (swaps, restores, rolled_back) == expected and not trial.adapter.errors
     assert guest.sql(trial.db, "SELECT count(*) FROM personal_issuance") == str(RECEIPTS)
     assert guest.sql(trial.db, "SELECT count(*) FROM public_profile") == "0"
+    if DELIVERY:
+        return delivery.finish()
+    return FIXED_SATS+(direct_swaps if binding else 19)
 
 
 def main():
@@ -259,10 +282,16 @@ def main():
                 guest.run(guest.PG / "psql", "-Xqw", "-h", root, "-U", "cas_migrate", "-d", guest.DATABASE,
                           "-v", "ON_ERROR_STOP=1", "-f", binary.parent / "deploy/native/roles.sql")
                 with ExitStack() as stack:
-                    exercise(trial, base, db, history, stack, status)
+                    spent = exercise(trial, base, db, history, stack, status)
             registry, funding = paired.save_state(trial.adapter)
         guest.step("verify original redemptions")
-        paired.reconcile(db, registry, funding, history, spent=FIXED_SATS+19, receipts=RECEIPTS)
+        paired.reconcile(db, registry, funding, history, spent=spent, receipts=RECEIPTS)
+        if DELIVERY:
+            with paired.reopened(root, root / "mint", funding):
+                paired.reconcile(db, registry, funding, history, spent=spent, receipts=RECEIPTS)
+            print("PASS final issuer restart, 120/0 spendable, 30 unclaimed, 150 backed and owed,"
+                  " zero fees and no outbound payment")
+            return
         print(f"PASS original receipts, automatic {FIXED_SATS}, guest {'automatic' if BOTH else 'manual'} 15, zap 15 unspent, "
               f"{15*RECEIPTS} backed, {15*RECEIPTS} outstanding, no fee, no outbound payment")
 
