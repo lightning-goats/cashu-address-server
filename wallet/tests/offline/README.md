@@ -137,6 +137,77 @@ debit and one credit on reopen. Expect no reservations, zero fees, unchanged
 backing and zero additional reserve calls. Check external pricing and the
 invoice guard separately with the issuer and protocol controls below.
 
+### Two NWC grants during a private MCP return
+
+Run the same [private MCP check](#private-mcp-and-ordinary-send) with
+two additional NWC connections. Use Goats
+[#223](https://github.com/lightning-goats/lightning-goats/commit/f8b4ad9b4ddef5f993b6185ccce78bd20a145a7c)
+and the [patched test mint](#a-new-sat-alongside-older-proofs) for this
+run. Use a new unprivileged loopback namespace, a fresh private home,
+Node 24 and a preloaded npm cache. Neither a browser nor PostgreSQL is
+required here. From the repository root use
+
+```sh
+set -eu
+export PYTHONPATH="$PATCHED:$ISSUER_TESTS:$ISSUER_TESTS/../collector"
+for dir in wallet wallet/agent wallet/tests/offline wallet/tests/offline/protocol; do
+  npm --prefix "$dir" ci --offline --ignore-scripts --no-audit --no-fund
+done
+bash wallet/tests/offline/mcp.sh "$PYTHON" --shared
+bash wallet/tests/offline/mcp.sh "$PYTHON" --send-first
+```
+
+The [two grants](protocol/mcp-reservation.mjs) use separate clients,
+keys and subscriptions with the same wire implementation. Each has a
+1,000 msat ceiling. Each advertises `get_balance`, `list_transactions`
+and `pay_invoice`. An independent fixture generates two distinct signed
+unroutable test invoices and stops before the clients start. Neither is
+an invoice for the Direct transfer. The wallet remains internal-only.
+
+| Point in the same encrypted guest vault | MCP available / reserved, sats | Available to each NWC connection, msat |
+| --- | --- | --- |
+| Before ordinary Send | 0 / 0 | 0 |
+| After verified spendable receipt | 1 / 0 | 1,000 |
+| Both Direct actions queued for the same revision | 1 / 0 | 1,000 |
+| After issuer commitment with the return reply held | 0 / 1 | 0 |
+| Reopened before recovering the original output | 0 / 1 | 0 |
+| After recovery, collection and MCP revocation | 0 / 0 | 0 |
+
+An MCP SDK client exercises HTTP over TLS and the WSS link. A second
+unlock of the same encrypted vault serves both signed NWC requests.
+Hold the writer, queue both real Direct callers and wait until both
+exclusive requests appear in the Web Locks queue. While the sat is
+still available, both NWC payments must report `RESTRICTED`. The
+reference service refuses new invoice payments on an internal-only
+wallet. It retains reconciliation of existing payments.
+
+Release the lock. In `--shared` the SDK request enters first and the
+competing ordinary Send fails. In `--send-first` ordinary Send enters
+first and the SDK review goes stale. Require zero remaining allowance
+in either case. After the winner's committed swap loses its reply,
+reopen the issuer and both sessions. Only the winning operation can
+recover the original output. If Send won, the SDK must keep refusing
+its stale review. This control cannot count as an agent return.
+
+Repeat both original signed invoice requests during the reservation
+and on reopening. Submit fresh signed request IDs for the same terms
+at each checkpoint as well. Require `RESTRICTED` in every case.
+Each check preserves the original reservation, revision and operation.
+No invoice history appears on either connection. Check that revoking
+one grant leaves the other reader working. Reopen and verify both
+revocations. Separately, restore an old encrypted backup in a new test
+database. Require zero agent authority, unavailable app grants during
+reconciliation, no remaining server keys afterward and zero added value.
+
+Expected totals per run are one debit and credit per wallet, 1/0 → 0/1 → 1/0,
+two gifts, four swaps, one restore, zero fees and unchanged reserve calls.
+Only Direct sends can commit in this mode. The
+[separate writer test](protocol/writer.mjs) races four invoice payments
+on an external-enabled test wallet with a simulated reserve.
+The NWC service, relay, IndexedDB environment and OAuth issuer here are
+test fixtures. This check cannot establish real client availability,
+external settlement or an attended run.
+
 ### Run both MCP clients through the packaged listener
 
 For [#100](https://github.com/lightning-goats/cashu-address-server/issues/100),
